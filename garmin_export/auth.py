@@ -1,6 +1,9 @@
 """Garmin login with token-cache resume and interactive MFA."""
+import logging
 import os
 from dotenv import load_dotenv
+
+logger = logging.getLogger(__name__)
 
 TOKEN_DIR = os.path.expanduser("~/.garmin_export")
 
@@ -20,13 +23,17 @@ def get_client(token_dir: str = TOKEN_DIR, mfa_prompt=input,
         client = factory()
         client.login(tokenstore=token_dir)
         return client
-    except Exception:  # noqa: BLE001 - any resume failure -> fresh login
-        pass
+    except Exception as exc:  # noqa: BLE001 - any resume failure -> fresh login
+        logger.debug("Token resume failed, falling back to fresh login: %s", exc)
 
     # 2. Fresh login using credentials, handling MFA via prompt callback.
     load_dotenv()
-    email = os.environ["GARMIN_EMAIL"]
-    password = os.environ["GARMIN_PASSWORD"]
+    email = os.environ.get("GARMIN_EMAIL")
+    password = os.environ.get("GARMIN_PASSWORD")
+    if not email or not password:
+        raise RuntimeError(
+            "GARMIN_EMAIL and GARMIN_PASSWORD must be set (e.g. in a .env file)"
+        )
     client = factory(email=email, password=password, prompt_mfa=mfa_prompt)
     client.login()
     client.garth_dump(token_dir)

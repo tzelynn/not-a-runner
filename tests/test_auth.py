@@ -54,3 +54,17 @@ def test_fresh_login_when_no_tokens(tmp_path, monkeypatch):
     assert client.email == "e@x.com"
     assert client.password == "pw"
     assert client.dumped_to == str(tmp_path)
+
+
+def test_missing_credentials_raises_runtimeerror(tmp_path, monkeypatch):
+    import pytest
+    FakeGarmin.instances.clear()
+    monkeypatch.delenv("GARMIN_EMAIL", raising=False)
+    monkeypatch.delenv("GARMIN_PASSWORD", raising=False)
+    monkeypatch.setattr(auth, "load_dotenv", lambda *a, **k: None)
+    with pytest.raises(RuntimeError):
+        auth.get_client(
+            token_dir=str(tmp_path),
+            garmin_factory=_factory(token_missing=True),
+            mfa_prompt=lambda _: "123456",
+        )
