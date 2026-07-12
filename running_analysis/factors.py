@@ -49,7 +49,9 @@ def attribute_factors(
 ) -> FactorResult:
     df = feature_table.sort_values(time_col).dropna(subset=[target_col]).reset_index(drop=True)
     feat_cols = [c for c in df.columns if c not in {target_col, time_col}]
-    x_all = df[feat_cols].apply(pd.to_numeric, errors="coerce").fillna(df[feat_cols].median(numeric_only=True))
+    x_coerced = df[feat_cols].apply(pd.to_numeric, errors="coerce")
+    x_coerced = x_coerced.dropna(axis="columns", how="all")  # all-NaN after coercion: no median to fill with
+    x_all = x_coerced.fillna(x_coerced.median())
     keep, dropped = _cluster_collinear(x_all, cfg.attr_corr_threshold)
     keep = keep[: cfg.attr_max_predictors]
     x = x_all[keep].to_numpy(dtype=float)
