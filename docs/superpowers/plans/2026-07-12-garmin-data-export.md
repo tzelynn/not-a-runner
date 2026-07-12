@@ -1264,7 +1264,7 @@ Expected: FAIL (no `cli` module).
 import argparse
 import os
 import time
-from datetime import date
+from datetime import date, timedelta
 
 from garmin_export import activities as A
 from garmin_export import wellness as W
@@ -1334,8 +1334,19 @@ def run_pull(garmin, data_dir: str, state_path: str, today: str,
         sleep(1.0)
 
     # --- Daily wellness ---
+    # First run backfills wellness from the earliest activity's date (so every
+    # training day has matching recovery data); later runs resume from the
+    # watermark. iter_dates starts at since+1 day, so we pass (earliest - 1 day)
+    # to make the earliest activity's own day inclusive.
     wellness_csv = os.path.join(data_dir, "wellness_daily.csv")
     since_well = S.get_last_wellness_date(st)
+    if since_well is None:
+        earliest_ts = raw_acts[0].get("startTimeLocal") if raw_acts else None
+        if earliest_ts:
+            anchor = date.fromisoformat(earliest_ts[:10]) - timedelta(days=1)
+        else:
+            anchor = date.fromisoformat(today) - timedelta(days=1)
+        since_well = anchor.isoformat()
     for day in W.iter_dates(since_well, today):
         try:
             payloads = W.fetch_day(garmin, day)

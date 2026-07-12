@@ -64,7 +64,12 @@ def run_pull(garmin, data_dir: str, state_path: str, today: str,
                 logger(f"ERROR stream {aid}: {exc}")
                 summary["errors"] += 1
 
-        # Advance activity watermark only past a fully-processed activity.
+        # Advance the activity watermark once the summary row is written.
+        # Splits/stream errors above are logged and counted but do NOT block
+        # progress (avoids a single broken activity stalling every future run).
+        # To backfill detail for activities that errored, delete .sync_state.json
+        # and re-run: writes dedupe and existing stream files are skipped, so
+        # only the missing detail is re-fetched.
         ts = act.get("startTimeLocal")
         if ts:
             S.set_last_activity_start(st, ts)
