@@ -14,17 +14,19 @@ def performance_index(
 ) -> float | None:
     if profile.hr_max is None or profile.hr_rest is None:
         return None
-    avg_hr = activity_row.get("avg_hr") if hasattr(activity_row, "get") else activity_row["avg_hr"]
+    avg_hr = activity_row.get("avg_hr")
     if avg_hr is None or pd.isna(avg_hr):
         return None
     reserve = profile.hr_max - profile.hr_rest
+    if reserve <= 0:
+        return None
     hr_frac = (float(avg_hr) - profile.hr_rest) / reserve
-    if reserve <= 0 or hr_frac <= 0:
+    if hr_frac <= 0:
         return None
     gp = gap_pace(stream, cfg)
     if gp is None or gp <= 0:
         return None
-    temp = activity_row.get("temperature_c") if hasattr(activity_row, "get") else activity_row["temperature_c"]
+    temp = activity_row.get("temperature_c")
     if temp is not None and pd.notna(temp):
         gp = neutralize_pace_for_temp(gp, float(temp), cfg)
     v_ref = 1000.0 / gp  # m/s flat + temp-neutral

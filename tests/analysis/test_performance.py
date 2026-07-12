@@ -31,6 +31,12 @@ def test_index_higher_when_lower_hr_same_speed():
     assert low > high
 
 
+def test_zero_reserve_returns_none():
+    prof = AthleteProfile(hr_max=150.0, hr_rest=150.0, vdot=50.0, hr_zones={}, pace_zones={})
+    row = {"temperature_c": 10.0, "avg_hr": 150.0}
+    assert performance.performance_index(row, _flat_stream(), prof) is None
+
+
 def test_performance_table_drops_unscorable(tmp_path):
     prof = _profile()
     activities = pd.DataFrame(
