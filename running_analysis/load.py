@@ -18,8 +18,10 @@ def trimp_from_stream(
     if reserve <= 0:
         return None
     x = np.clip((hr - hr_rest) / reserve, 0.0, 1.0)
-    a = cfg.trimp_a if cfg.sex.upper() == "M" else 0.86
-    b = cfg.trimp_b if cfg.sex.upper() == "M" else 1.67
+    if cfg.sex.upper() == "F":
+        a, b = 0.86, 1.67
+    else:
+        a, b = cfg.trimp_a, cfg.trimp_b
     dt_min = np.diff(t) / 60.0
     x_mid = (x[:-1] + x[1:]) / 2.0
     valid = np.isfinite(x_mid) & (dt_min > 0)
