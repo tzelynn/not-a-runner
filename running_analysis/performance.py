@@ -41,14 +41,17 @@ def performance_table(
 ) -> pd.DataFrame:
     rows = []
     for _, row in activities.iterrows():
-        aid = str(row["activity_id"])
-        stream = streams_by_id.get(aid)
-        if stream is None:
+        try:
+            aid = str(row["activity_id"])
+            stream = streams_by_id.get(aid)
+            if stream is None:
+                continue
+            idx = performance_index(row, stream, profile, cfg)
+            if idx is None:
+                continue
+            rows.append(
+                {"activity_id": aid, "start_time_local": row.get("start_time_local"), "perf_index": idx}
+            )
+        except Exception:  # noqa: BLE001
             continue
-        idx = performance_index(row, stream, profile, cfg)
-        if idx is None:
-            continue
-        rows.append(
-            {"activity_id": aid, "start_time_local": row.get("start_time_local"), "perf_index": idx}
-        )
     return pd.DataFrame(rows, columns=["activity_id", "start_time_local", "perf_index"])

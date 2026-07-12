@@ -38,7 +38,39 @@ def test_run_analysis_writes_report_and_is_rerunnable(tmp_path):
     _make_data(data_dir)
     summary = cli.run_analysis(data_dir, out_dir, today="2026-01-15", logger=lambda *a: None)
     assert summary["runs"] == 2
+    assert summary["perf_scored"] == 2
+    assert summary["errors"] == 0
     assert Path(summary["report"]).exists()
     # rerun is safe
     summary2 = cli.run_analysis(data_dir, out_dir, today="2026-01-15", logger=lambda *a: None)
     assert summary2["runs"] == 2
+
+
+def test_build_factor_feature_table_merges_on_date():
+    # Regression guard for the critical bug: perf_table["start_time_local"]
+    # and wellness["date"] must merge cleanly even though wellness["date"]
+    # is datetime64 (as loaders.load_wellness produces), not a string.
+    perf_table = pd.DataFrame(
+        {
+            "activity_id": ["1", "2"],
+            "start_time_local": pd.to_datetime(["2026-01-01 07:00:00", "2026-01-08 07:00:00"]),
+            "perf_index": [1.0, 1.2],
+        }
+    )
+    wellness = pd.DataFrame(
+        {
+            "date": pd.to_datetime(["2026-01-01", "2026-01-08"]),
+            "resting_hr": [48.0, 49.0],
+            "max_hr": [180.0, 178.0],
+        }
+    )
+
+    feat = cli._build_factor_feature_table(perf_table, wellness)
+
+    assert "t" in feat.columns
+    assert "perf_index" in feat.columns
+    assert "resting_hr" in feat.columns
+    # aligned by date: row 0 -> 2026-01-01 -> resting_hr 48.0
+    aligned = feat.set_index("t")["resting_hr"]
+    assert aligned.loc[pd.Timestamp("2026-01-01 07:00:00")] == 48.0
+    assert aligned.loc[pd.Timestamp("2026-01-08 07:00:00")] == 49.0

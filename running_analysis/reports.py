@@ -32,6 +32,13 @@ def write_report(results: dict, out_dir: Path) -> Path:
         df.to_csv(out_dir / f"progression_{name}.csv", index=False)
         lines.append("")
 
+    lines.append("## Training Load")
+    for name, df in (results.get("training_load") or {}).items():
+        lines.append(f"### {name}")
+        lines.append(df.head(20).to_string(index=False))
+        df.to_csv(out_dir / f"training_load_{name}.csv", index=False)
+        lines.append("")
+
     for chart in results.get("chart_paths") or []:
         lines.append(f"![{Path(chart).stem}]({Path(chart).name})")
     lines.append("")

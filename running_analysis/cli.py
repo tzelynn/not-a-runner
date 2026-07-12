@@ -2,16 +2,41 @@
 from __future__ import annotations
 
 import argparse
-import os
 from pathlib import Path
+
+import pandas as pd
 
 from . import loaders, athlete, performance, load, trends, factors, progression, reports, charts
 from .config import DEFAULTS, AnalysisConfig
 
 
+def _build_factor_feature_table(perf_table: pd.DataFrame, wellness: pd.DataFrame) -> pd.DataFrame:
+    """Join per-run perf_index with the wellness of each run's day; returns a
+    frame with a 't' datetime column, numeric wellness feature columns, and
+    'perf_index'. Non-feature/id/string columns are dropped.
+
+    Joins on a string ``date_key`` derived from both sides rather than merging
+    ``perf_table``'s datetime column directly against ``wellness["date"]``,
+    because the two can carry incompatible dtypes depending on how each frame
+    was constructed (e.g. ``wellness`` loaded via ``loaders.load_wellness``
+    parses ``date`` as ``datetime64[ns]``) and a raw dtype-mismatched merge
+    raises ``ValueError``.
+    """
+    pt = perf_table.copy()
+    pt["date_key"] = pd.to_datetime(pt["start_time_local"]).dt.strftime("%Y-%m-%d")
+    wl = wellness.copy()
+    wl["date_key"] = pd.to_datetime(wl["date"]).dt.strftime("%Y-%m-%d")
+    merged = pt.merge(wl, on="date_key", how="left")
+    feat = merged.drop(columns=[c for c in ("activity_id", "date", "date_key", "hrv_status") if c in merged.columns])
+    feat = feat.rename(columns={"start_time_local": "t"})
+    return feat
+
+
 def run_analysis(
     data_dir, out_dir, today: str, logger=print, cfg: AnalysisConfig = DEFAULTS
 ) -> dict:
+    # `today` is part of the documented interface; reserved for future
+    # date-bounding of the analysis window (not yet used).
     data_dir = Path(data_dir)
     out_dir = Path(out_dir)
     errors = 0
@@ -41,6 +66,13 @@ def run_analysis(
             logger(f"ERROR load for activity: {exc}")
             errors += 1
 
+    training_load = {}
+    if daily_trimp:
+        daily_load = load.daily_load_series(daily_trimp)
+        training_load["daily_load"] = daily_load.rename("trimp").reset_index().rename(columns={"index": "date"})
+        training_load["acwr"] = load.acwr_series(daily_load).reset_index().rename(columns={"index": "date"})
+        training_load["fitness_fatigue"] = load.fitness_fatigue(daily_load).reset_index().rename(columns={"index": "date"})
+
     prog = progression.progression_metrics(perf_table, activities, cfg)
 
     # runner typing from critical-speed on best short efforts (best-effort; may be insufficient)
@@ -64,11 +96,7 @@ def run_analysis(
     factor_result = None
     if len(perf_table) >= 20:
         try:
-            feat = perf_table.merge(
-                wellness, left_on=perf_table["start_time_local"].astype(str).str[:10],
-                right_on="date", how="left",
-            )
-            feat = feat.rename(columns={"start_time_local": "t"})
+            feat = _build_factor_feature_table(perf_table, wellness)
             factor_result = factors.attribute_factors(feat, "perf_index", "t", cfg)
         except Exception as exc:  # noqa: BLE001
             logger(f"ERROR attribution: {exc}")
@@ -89,6 +117,7 @@ def run_analysis(
     results = {
         "factors": factor_result,
         "progression": prog,
+        "training_load": training_load,
         "runner_type": runner_type,
         "caveats": caveats,
         "chart_paths": chart_paths,
