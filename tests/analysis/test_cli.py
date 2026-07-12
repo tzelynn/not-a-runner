@@ -41,6 +41,7 @@ def test_run_analysis_writes_report_and_is_rerunnable(tmp_path):
     assert summary["perf_scored"] == 2
     assert summary["errors"] == 0
     assert Path(summary["report"]).exists()
+    assert "Athlete Profile" in Path(summary["report"]).read_text()
     # rerun is safe
     summary2 = cli.run_analysis(data_dir, out_dir, today="2026-01-15", logger=lambda *a: None)
     assert summary2["runs"] == 2

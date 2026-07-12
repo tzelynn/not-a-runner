@@ -14,6 +14,30 @@ def write_report(results: dict, out_dir: Path) -> Path:
     lines.append(f"**Runner type:** {results.get('runner_type', 'unknown')}")
     lines.append("")
 
+    athlete = results.get("athlete") or {}
+    hr_max = athlete.get("hr_max")
+    hr_rest = athlete.get("hr_rest")
+    vdot = athlete.get("vdot")
+    hr_zones = athlete.get("hr_zones") or {}
+    pace_zones = athlete.get("pace_zones") or {}
+    if any(v is not None for v in (hr_max, hr_rest, vdot)) or hr_zones or pace_zones:
+        lines.append("## Athlete Profile")
+        if hr_max is not None:
+            lines.append(f"- HR max: {hr_max:.1f}")
+        if hr_rest is not None:
+            lines.append(f"- HR rest: {hr_rest:.1f}")
+        if vdot is not None:
+            lines.append(f"- VDOT: {vdot:.1f}")
+        if hr_zones:
+            lines.append("- HR zones:")
+            for name, (lo, hi) in hr_zones.items():
+                lines.append(f"  - {name}: {lo:.1f}-{hi:.1f} bpm")
+        if pace_zones:
+            lines.append("- Pace zones:")
+            for name, (lo, hi) in pace_zones.items():
+                lines.append(f"  - {name}: {lo:.1f}-{hi:.1f} sec/km")
+        lines.append("")
+
     factors = results.get("factors")
     lines.append("## Factors")
     if factors is not None:

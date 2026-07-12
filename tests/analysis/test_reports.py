@@ -39,3 +39,43 @@ def test_write_report_renders_training_load_section(tmp_path):
     assert (tmp_path / "training_load_daily_load.csv").exists()
     # Training Load must appear after Progression and before Caveats.
     assert text.index("## Progression") < text.index("## Training Load") < text.index("## Caveats")
+
+
+def test_write_report_renders_athlete_profile_section(tmp_path):
+    results = {
+        "factors": None,
+        "progression": {},
+        "runner_type": "endurance-leaning",
+        "caveats": [],
+        "chart_paths": [],
+        "athlete": {
+            "hr_max": 185.0,
+            "hr_rest": 48.0,
+            "vdot": 45.5,
+            "hr_zones": {"Z1": (100.0, 120.0), "Z2": (120.0, 140.0)},
+            "pace_zones": {"E": (300.0, 340.0), "T": (250.0, 260.0)},
+        },
+    }
+    path = reports.write_report(results, tmp_path)
+    text = path.read_text()
+    assert "## Athlete Profile" in text
+    assert "HR max: 185.0" in text
+    assert "HR rest: 48.0" in text
+    assert "VDOT: 45.5" in text
+    assert "Z1: 100.0-120.0 bpm" in text
+    assert "E: 300.0-340.0 sec/km" in text
+    # Athlete Profile must render before Factors.
+    assert text.index("## Athlete Profile") < text.index("## Factors")
+
+
+def test_write_report_without_athlete_key_renders_no_section(tmp_path):
+    results = {
+        "factors": None,
+        "progression": {},
+        "runner_type": "unknown",
+        "caveats": [],
+        "chart_paths": [],
+    }
+    path = reports.write_report(results, tmp_path)
+    text = path.read_text()
+    assert "## Athlete Profile" not in text

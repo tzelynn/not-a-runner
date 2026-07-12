@@ -104,7 +104,8 @@ def run_analysis(
 
     chart_paths = []
     if not perf_table.empty:
-        s = perf_table.set_index("start_time_local")["perf_index"]
+        trend = prog["perf_trend"]
+        s = trend.set_index("start_time_local")["perf_index"]
         chart_paths.append(
             charts.save_line_chart({"perf_index": s}, "Performance trend", "index", out_dir / "perf_trend.png")
         )
@@ -121,6 +122,13 @@ def run_analysis(
         "runner_type": runner_type,
         "caveats": caveats,
         "chart_paths": chart_paths,
+        "athlete": {
+            "hr_max": profile.hr_max,
+            "hr_rest": profile.hr_rest,
+            "vdot": profile.vdot,
+            "hr_zones": profile.hr_zones,
+            "pace_zones": profile.pace_zones,
+        },
     }
     report = reports.write_report(results, out_dir)
     logger(f"{len(activities)} runs, {len(perf_table)} scored, {errors} errors")
