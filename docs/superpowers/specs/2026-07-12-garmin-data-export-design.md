@@ -42,6 +42,7 @@ garmin_export/
   cli.py         # orchestration entrypoint: `python -m garmin_export pull`
 data/                       # output CSVs (gitignored)
   activities.csv
+  activity_splits.csv
   activity_streams/<activity_id>.csv
   wellness_daily.csv
 .sync_state.json            # last-pulled watermarks
@@ -61,8 +62,9 @@ requirements.txt
   CSV, appending new rows and deduping on `key` (activity_id / date). Ensures
   missing columns are blank, not dropped.
 - **activities.py** — Fetches activity summaries newer than the watermark,
-  flattens each to one row, and for each *new* activity fetches its stream and
-  writes `activity_streams/<id>.csv` (skips if file already exists).
+  flattens each to one row. For each *new* activity it also fetches (a) the
+  per-lap splits, appended to `activity_splits.csv`, and (b) the second-by-second
+  stream, written to `activity_streams/<id>.csv` (skips if file already exists).
 - **wellness.py** — For each day since the watermark, fetches wellness metrics
   and produces one row per day.
 - **cli.py** — Orchestrates the full pull, updates watermarks, prints a summary.
@@ -73,11 +75,13 @@ requirements.txt
 2. `cli` reads `.sync_state.json` to determine resume points.
 3. **Activity summaries** → fetch activities newer than watermark → flatten to
    one row each → append to `activities.csv`.
-4. **Per-activity streams** → for each new activity, pull detail/splits time
-   series → write `activity_streams/<id>.csv` (skip if file exists).
-5. **Daily wellness** → for each day since watermark, pull metrics → append rows
+4. **Per-activity splits** → for each new activity, pull per-lap splits → append
+   rows to `activity_splits.csv`.
+5. **Per-activity streams** → for each new activity, pull the time series →
+   write `activity_streams/<id>.csv` (skip if file exists).
+6. **Daily wellness** → for each day since watermark, pull metrics → append rows
    to `wellness_daily.csv`.
-6. Update watermarks in `.sync_state.json`.
+7. Update watermarks in `.sync_state.json`.
 
 ## CSV schemas
 
@@ -94,6 +98,16 @@ elevation_gain_m, elevation_loss_m, calories, avg_power_w,
 training_effect_aerobic, training_effect_anaerobic, vo2max,
 avg_ground_contact_ms, avg_vertical_oscillation_mm, temperature_c
 ```
+
+### `activity_splits.csv` — one row per lap/split within a run
+
+```
+activity_id, split_index, split_type, distance_m, duration_s, moving_duration_s,
+avg_pace_s_per_km, avg_speed_mps, max_speed_mps, avg_hr, max_hr, avg_cadence,
+max_cadence, elevation_gain_m, elevation_loss_m, avg_power_w, calories
+```
+
+Deduped on `(activity_id, split_index)`.
 
 ### `activity_streams/<activity_id>.csv` — one row per sample within a run
 
