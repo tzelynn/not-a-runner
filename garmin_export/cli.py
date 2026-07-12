@@ -1,0 +1,116 @@
+"""Orchestrate an incremental Garmin -> CSV pull."""
+import argparse
+import os
+import time
+from datetime import date, timedelta
+
+from garmin_export import activities as A
+from garmin_export import wellness as W
+from garmin_export import state as S
+from garmin_export import auth
+from garmin_export.writers import append_rows
+
+
+def run_pull(garmin, data_dir: str, state_path: str, today: str,
+             logger=print, sleep=time.sleep) -> dict:
+    os.makedirs(data_dir, exist_ok=True)
+    st = S.load_state(state_path)
+    summary = {"activities": 0, "splits": 0, "streams": 0,
+               "wellness_days": 0, "errors": 0}
+
+    activities_csv = os.path.join(data_dir, "activities.csv")
+    splits_csv = os.path.join(data_dir, "activity_splits.csv")
+    streams_dir = os.path.join(data_dir, "activity_streams")
+
+    # --- Activities, splits, streams ---
+    since_act = S.get_last_activity_start(st)
+    try:
+        raw_acts = A.fetch_activities(garmin, since_act, sleep=sleep)
+    except Exception as exc:  # noqa: BLE001
+        logger(f"ERROR fetching activities: {exc}")
+        raw_acts = []
+        summary["errors"] += 1
+
+    for act in raw_acts:
+        aid = act.get("activityId")
+        try:
+            append_rows(activities_csv, [A.flatten_activity(act)],
+                        A.ACTIVITY_COLUMNS, "activity_id")
+            summary["activities"] += 1
+        except Exception as exc:  # noqa: BLE001
+            logger(f"ERROR activity {aid}: {exc}")
+            summary["errors"] += 1
+            continue
+
+        try:
+            splits = A.flatten_splits(aid, A.fetch_splits_raw(garmin, aid))
+            if splits:
+                append_rows(splits_csv, splits, A.SPLIT_COLUMNS,
+                            ("activity_id", "split_index"))
+                summary["splits"] += len(splits)
+        except Exception as exc:  # noqa: BLE001
+            logger(f"ERROR splits {aid}: {exc}")
+            summary["errors"] += 1
+
+        stream_path = os.path.join(streams_dir, f"{aid}.csv")
+        if not os.path.exists(stream_path):
+            try:
+                stream = A.flatten_stream(aid, A.fetch_stream_raw(garmin, aid))
+                if stream:
+                    append_rows(stream_path, stream, A.STREAM_COLUMNS,
+                                "timestamp")
+                    summary["streams"] += 1
+            except Exception as exc:  # noqa: BLE001
+                logger(f"ERROR stream {aid}: {exc}")
+                summary["errors"] += 1
+
+        # Advance activity watermark only past a fully-processed activity.
+        ts = act.get("startTimeLocal")
+        if ts:
+            S.set_last_activity_start(st, ts)
+            S.save_state(state_path, st)
+        sleep(1.0)
+
+    # --- Daily wellness ---
+    wellness_csv = os.path.join(data_dir, "wellness_daily.csv")
+    since_well = S.get_last_wellness_date(st)
+    if since_well is None:
+        # First run: start from yesterday so we fetch today's data only
+        since_well = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
+    for day in W.iter_dates(since_well, today):
+        try:
+            payloads = W.fetch_day(garmin, day)
+            row = W.flatten_wellness(day, payloads["stats"],
+                                     payloads["sleep"], payloads["hrv"])
+            append_rows(wellness_csv, [row], W.WELLNESS_COLUMNS, "date")
+            summary["wellness_days"] += 1
+            S.set_last_wellness_date(st, day)
+            S.save_state(state_path, st)
+        except Exception as exc:  # noqa: BLE001
+            logger(f"ERROR wellness {day}: {exc}")
+            summary["errors"] += 1
+        sleep(1.0)
+
+    return summary
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="garmin_export")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("pull", help="Pull new Garmin data into CSVs")
+    args = parser.parse_args(argv)
+
+    if args.command == "pull":
+        data_dir = os.path.join(os.getcwd(), "data")
+        state_path = os.path.join(os.getcwd(), ".sync_state.json")
+        today = date.today().isoformat()
+        client = auth.get_client()
+        summary = run_pull(client, data_dir, state_path, today)
+        print(
+            f"Done: {summary['activities']} activities, "
+            f"{summary['splits']} splits, {summary['streams']} streams, "
+            f"{summary['wellness_days']} wellness days, "
+            f"{summary['errors']} errors."
+        )
+        return 0
+    return 1
