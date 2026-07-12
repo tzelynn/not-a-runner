@@ -13,7 +13,7 @@ import pandas as pd
 _ACTIVITY_STR = {"activity_id", "activity_name", "activity_type"}
 _ACTIVITY_DT = {"start_time_local"}
 _SPLIT_STR = {"activity_id", "split_type"}
-_WELLNESS_STR = {"date", "hrv_status"}
+_WELLNESS_STR = {"hrv_status"}
 _WELLNESS_DT = {"date"}
 _STREAM_STR = {"timestamp"}
 
