@@ -1,0 +1,117 @@
+"""Orchestration: load -> profile -> performance/load -> analysis -> report."""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+
+from . import loaders, athlete, performance, load, trends, factors, progression, reports, charts
+from .config import DEFAULTS, AnalysisConfig
+
+
+def run_analysis(
+    data_dir, out_dir, today: str, logger=print, cfg: AnalysisConfig = DEFAULTS
+) -> dict:
+    data_dir = Path(data_dir)
+    out_dir = Path(out_dir)
+    errors = 0
+
+    activities = loaders.load_activities(data_dir)
+    wellness = loaders.load_wellness(data_dir)
+    streams_by_id: dict[str, "object"] = {}
+    for aid, stream in loaders.iter_streams(data_dir):
+        streams_by_id[aid] = stream
+
+    profile = athlete.derive_profile(activities, wellness, cfg)
+    perf_table = performance.performance_table(activities, streams_by_id, profile, cfg)
+
+    # training load
+    daily_trimp: dict[str, float] = {}
+    for _, row in activities.iterrows():
+        try:
+            aid = str(row["activity_id"])
+            stream = streams_by_id.get(aid)
+            if stream is None or profile.hr_max is None or profile.hr_rest is None:
+                continue
+            tr = load.trimp_from_stream(stream, profile.hr_max, profile.hr_rest, cfg)
+            if tr is not None and row.get("start_time_local") is not None:
+                day = str(row["start_time_local"])[:10]
+                daily_trimp[day] = daily_trimp.get(day, 0.0) + tr
+        except Exception as exc:  # noqa: BLE001
+            logger(f"ERROR load for activity: {exc}")
+            errors += 1
+
+    prog = progression.progression_metrics(perf_table, activities, cfg)
+
+    # runner typing from critical-speed on best short efforts (best-effort; may be insufficient)
+    runner_type = "unknown"
+    try:
+        efforts = [
+            (float(r["distance_m"]), float(r["duration_s"]))
+            for _, r in activities.iterrows()
+            if r.get("distance_m") and r.get("duration_s")
+        ]
+        cs_fit = trends.fit_critical_speed(efforts, cfg)
+        if cs_fit.cs:
+            ratio = (cs_fit.d_prime or 0) / cs_fit.cs
+            runner_type = "speed-leaning" if ratio > 40 else "endurance-leaning"
+            runner_type += f" (CS={cs_fit.cs:.2f} m/s, confidence={cs_fit.confidence})"
+    except Exception as exc:  # noqa: BLE001
+        logger(f"ERROR critical speed: {exc}")
+        errors += 1
+
+    # factor attribution (best-effort; needs enough scored runs)
+    factor_result = None
+    if len(perf_table) >= 20:
+        try:
+            feat = perf_table.merge(
+                wellness, left_on=perf_table["start_time_local"].astype(str).str[:10],
+                right_on="date", how="left",
+            )
+            feat = feat.rename(columns={"start_time_local": "t"})
+            factor_result = factors.attribute_factors(feat, "perf_index", "t", cfg)
+        except Exception as exc:  # noqa: BLE001
+            logger(f"ERROR attribution: {exc}")
+            errors += 1
+
+    chart_paths = []
+    if not perf_table.empty:
+        s = perf_table.set_index("start_time_local")["perf_index"]
+        chart_paths.append(
+            charts.save_line_chart({"perf_index": s}, "Performance trend", "index", out_dir / "perf_trend.png")
+        )
+
+    caveats = [
+        "Performance factors are predictive, not causal (small n, confounded wellness).",
+        "ACWR and Banister fitness-fatigue are exploratory/descriptive at this data scale.",
+        "temperature_c, avg_stride_length_cm, split_type are provisional export fields.",
+    ]
+    results = {
+        "factors": factor_result,
+        "progression": prog,
+        "runner_type": runner_type,
+        "caveats": caveats,
+        "chart_paths": chart_paths,
+    }
+    report = reports.write_report(results, out_dir)
+    logger(f"{len(activities)} runs, {len(perf_table)} scored, {errors} errors")
+    return {"runs": len(activities), "perf_scored": len(perf_table), "errors": errors, "report": str(report)}
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="running_analysis")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("analyze", help="Run the full analysis and write a report.")
+    p.add_argument("--data-dir", default="data")
+    p.add_argument("--out-dir", default="data/analysis")
+    args = parser.parse_args(argv)
+
+    from datetime import date
+
+    summary = run_analysis(args.data_dir, args.out_dir, today=date.today().isoformat())
+    print(f"Report written to {summary['report']}")
+    return 0
+
+
+if __name__ == "__main__":  # pragma: no cover
+    raise SystemExit(main())
