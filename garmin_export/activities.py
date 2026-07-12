@@ -1,7 +1,6 @@
 """Fetch and flatten Garmin activities: summaries, splits, and streams."""
 
 import time
-from datetime import datetime
 from garmin_export.client import call_with_retry
 
 ACTIVITY_COLUMNS = [

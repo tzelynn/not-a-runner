@@ -1,6 +1,5 @@
 """Fetch and flatten Garmin daily wellness metrics."""
 
-import time
 from datetime import date, timedelta
 from garmin_export.client import call_with_retry
 
