@@ -39,3 +39,16 @@ def test_composite_key_dedupe(tmp_path):
                             {"aid": "1", "idx": "1", "v": "c"}], cols, ("aid", "idx"))
     rows = {(r["aid"], r["idx"]): r["v"] for r in _read(p)}
     assert rows == {("1", "0"): "b", ("1", "1"): "c"}
+
+
+def test_numeric_columns_not_float_coerced(tmp_path):
+    # A batch where a numeric column has a value in one row and is missing/None
+    # in another must NOT coerce ints to "123.0"-style floats.
+    p = str(tmp_path / "out.csv")
+    rows = [
+        {"id": 123, "hr": 150},
+        {"id": 456, "hr": None},  # missing metric -> must stay blank, not NaN/float
+    ]
+    writers.append_rows(p, rows, ["id", "hr"], "id")
+    got = {r["id"]: r["hr"] for r in _read(p)}
+    assert got == {"123": "150", "456": ""}
