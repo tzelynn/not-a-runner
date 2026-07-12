@@ -79,3 +79,24 @@ def test_run_pull_continues_on_item_error(tmp_path):
                            logger=lambda *a: None)
     assert summary["errors"] >= 1
     assert summary["activities"] == 1  # summary still written
+
+
+def test_first_run_backfills_wellness_from_earliest_activity(tmp_path):
+    # An activity dated 2 days before `today` must backfill wellness for that
+    # day through today inclusive (earliest-activity-day .. today).
+    class MultiDayGarmin(FakeGarmin):
+        def get_activities(self, start, limit):
+            if start > 0:
+                return []
+            return [
+                {"activityId": 7, "startTimeLocal": "2026-06-29 06:00:00",
+                 "distance": 5000.0, "averageSpeed": 3.0,
+                 "activityType": {"typeKey": "running"}},
+            ]
+
+    data_dir = str(tmp_path / "data")
+    state_path = str(tmp_path / ".sync_state.json")
+    summary = cli.run_pull(MultiDayGarmin(), data_dir, state_path,
+                           today="2026-07-01", sleep=lambda s: None)
+    # 2026-06-29, 06-30, 07-01 -> 3 days inclusive.
+    assert summary["wellness_days"] == 3
