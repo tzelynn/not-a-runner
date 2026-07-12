@@ -27,7 +27,9 @@ def append_rows(csv_path: str, rows: list[dict], columns: list[str],
     combined = combined[columns]
 
     # Stringify and blank-fill, then dedupe keeping the last occurrence.
-    combined = combined.fillna("").astype(str)
+    # Use .where (not .fillna) to blank out nulls without triggering pandas'
+    # object-dtype downcasting FutureWarning.
+    combined = combined.where(combined.notna(), "").astype(str)
     combined = combined.drop_duplicates(subset=key_cols, keep="last")
 
     combined.to_csv(csv_path, index=False)
