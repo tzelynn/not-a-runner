@@ -5,3 +5,6 @@ errors.log
 __pycache__/
 *.pyc
 .garmin_export/
+.venv/
+venv/
+.superpowers/
