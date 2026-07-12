@@ -36,5 +36,5 @@ def get_client(token_dir: str = TOKEN_DIR, mfa_prompt=input,
         )
     client = factory(email=email, password=password, prompt_mfa=mfa_prompt)
     client.login()
-    client.garth_dump(token_dir)
+    client.garth.dump(token_dir)
     return client

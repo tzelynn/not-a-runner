@@ -69,6 +69,10 @@ re-fetches only what's missing.
 To force a complete re-pull from scratch, delete both `.sync_state.json` and the
 `data/` directory.
 
+**Stream resolution.** Streams are fetched at full resolution. If you ran an
+earlier version that truncated long runs, delete the affected files under
+`data/activity_streams/` and re-run to re-fetch them at full resolution.
+
 ## Development
 
 ```bash

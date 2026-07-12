@@ -100,3 +100,21 @@ def test_first_run_backfills_wellness_from_earliest_activity(tmp_path):
                            today="2026-07-01", sleep=lambda s: None)
     # 2026-06-29, 06-30, 07-01 -> 3 days inclusive.
     assert summary["wellness_days"] == 3
+
+
+def test_first_run_skips_wellness_when_activities_fetch_fails(tmp_path):
+    import json, os
+    class FailingActs(FakeGarmin):
+        def get_activities(self, start, limit):
+            raise RuntimeError("boom")  # non-retryable -> fails fast
+
+    data_dir = str(tmp_path / "data")
+    state_path = str(tmp_path / ".sync_state.json")
+    summary = cli.run_pull(FailingActs(), data_dir, state_path,
+                           today="2026-07-01", sleep=lambda s: None,
+                           logger=lambda *a: None)
+    assert summary["wellness_days"] == 0
+    assert summary["errors"] >= 1
+    # Wellness watermark must NOT be set, so a later successful run can backfill.
+    st = json.load(open(state_path)) if os.path.exists(state_path) else {}
+    assert "last_wellness_date" not in st

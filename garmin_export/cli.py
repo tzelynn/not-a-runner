@@ -24,12 +24,14 @@ def run_pull(garmin, data_dir: str, state_path: str, today: str,
 
     # --- Activities, splits, streams ---
     since_act = S.get_last_activity_start(st)
+    activities_fetch_ok = True
     try:
         raw_acts = A.fetch_activities(garmin, since_act, sleep=sleep)
     except Exception as exc:  # noqa: BLE001
         logger(f"ERROR fetching activities: {exc}")
         raw_acts = []
         summary["errors"] += 1
+        activities_fetch_ok = False
 
     for act in raw_acts:
         aid = act.get("activityId")
@@ -84,6 +86,10 @@ def run_pull(garmin, data_dir: str, state_path: str, today: str,
     wellness_csv = os.path.join(data_dir, "wellness_daily.csv")
     since_well = S.get_last_wellness_date(st)
     if since_well is None:
+        if not activities_fetch_ok:
+            logger("Skipping first-run wellness backfill: activity fetch failed; "
+                   "re-run once it succeeds to backfill from your earliest activity.")
+            return summary
         earliest_ts = raw_acts[0].get("startTimeLocal") if raw_acts else None
         if earliest_ts:
             anchor = date.fromisoformat(earliest_ts[:10]) - timedelta(days=1)
@@ -97,8 +103,12 @@ def run_pull(garmin, data_dir: str, state_path: str, today: str,
                                      payloads["sleep"], payloads["hrv"])
             append_rows(wellness_csv, [row], W.WELLNESS_COLUMNS, "date")
             summary["wellness_days"] += 1
-            S.set_last_wellness_date(st, day)
-            S.save_state(state_path, st)
+            # Don't record today as synced — it's still finalizing. Leaving the
+            # watermark at the last completed day means today is re-fetched next
+            # run and the partial row is overwritten (dedupe on date).
+            if day < today:
+                S.set_last_wellness_date(st, day)
+                S.save_state(state_path, st)
         except Exception as exc:  # noqa: BLE001
             logger(f"ERROR wellness {day}: {exc}")
             summary["errors"] += 1

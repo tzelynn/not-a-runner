@@ -1,6 +1,14 @@
 from garmin_export import auth
 
 
+class _FakeGarth:
+    def __init__(self, owner):
+        self._owner = owner
+
+    def dump(self, path):
+        self._owner.dumped_to = path
+
+
 class FakeGarmin:
     instances = []
 
@@ -8,9 +16,9 @@ class FakeGarmin:
         self.email = email
         self.password = password
         self.prompt_mfa = prompt_mfa
-        self.resumed_from = None
         self.logged_in_with_token = None
         self.dumped_to = None
+        self.garth = _FakeGarth(self)
         FakeGarmin.instances.append(self)
 
     def login(self, tokenstore=None):
@@ -19,9 +27,6 @@ class FakeGarmin:
             raise FileNotFoundError("no tokens")
         self.logged_in_with_token = tokenstore
         return True
-
-    def garth_dump(self, path):
-        self.dumped_to = path
 
 
 def _factory(token_missing):
@@ -68,3 +73,11 @@ def test_missing_credentials_raises_runtimeerror(tmp_path, monkeypatch):
             garmin_factory=_factory(token_missing=True),
             mfa_prompt=lambda _: "123456",
         )
+
+
+def test_real_garmin_exposes_methods_auth_relies_on():
+    # Guards against mock/real API drift: auth.get_client calls these.
+    from garminconnect import Garmin
+    g = Garmin()
+    assert hasattr(g, "login")
+    assert hasattr(g, "garth") and hasattr(g.garth, "dump")

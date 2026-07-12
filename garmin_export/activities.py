@@ -165,4 +165,7 @@ def fetch_splits_raw(garmin, activity_id) -> dict:
 
 
 def fetch_stream_raw(garmin, activity_id) -> dict:
-    return call_with_retry(garmin.get_activity_details, activity_id)
+    # Pass large maxchart/maxpoly so long runs aren't downsampled/truncated;
+    # garminconnect defaults (maxchart=2000, maxpoly=4000) cap the sample count.
+    return call_with_retry(garmin.get_activity_details, activity_id,
+                           maxchart=1000000, maxpoly=1000000)
