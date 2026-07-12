@@ -51,6 +51,6 @@ def derive_profile(
         if vdots:
             vdot = max(vdots)
 
-    hrz = zones.hr_zones(hr_max, hr_rest) if hr_max and hr_rest else {}
-    pz = zones.pace_zones(vdot) if vdot else {}
+    hrz = zones.hr_zones(hr_max, hr_rest) if hr_max is not None and hr_rest is not None else {}
+    pz = zones.pace_zones(vdot) if vdot is not None else {}
     return AthleteProfile(hr_max, hr_rest, vdot, hrz, pz)
