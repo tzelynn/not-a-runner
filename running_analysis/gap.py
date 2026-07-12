@@ -58,6 +58,6 @@ def gap_pace(stream: pd.DataFrame, cfg: AnalysisConfig = DEFAULTS) -> float | No
     factors = np.array([_cr(g, cfg.minetti_coeffs) for g in grade]) / cfg.minetti_coeffs[-1]
     adj_dist = (d_dist[valid] * factors).sum()
     total_t = d_t[valid].sum()
-    if adj_dist <= 0:
+    if not np.isfinite(adj_dist) or adj_dist <= 0:
         return None
     return total_t / adj_dist * 1000.0  # sec per flat-equivalent km

@@ -1,3 +1,5 @@
+import math
+
 import pandas as pd
 import pytest
 
@@ -26,3 +28,19 @@ def test_gap_pace_uphill_faster_than_raw():
     gp = gap.gap_pace(stream)
     raw = 600.0
     assert gp is not None and gp < raw
+
+
+def test_gap_pace_all_nan_altitude_returns_none():
+    # Treadmill run: distance/time valid and increasing, but altitude_m is
+    # entirely NaN (no barometric altimeter). The smoothed altitude, grades,
+    # and adj_dist all become NaN — gap_pace must return None, not NaN.
+    stream = pd.DataFrame(
+        {
+            "elapsed_s": [0, 30, 60, 90],
+            "distance_m": [0, 50, 100, 150],
+            "altitude_m": [float("nan")] * 4,
+        }
+    )
+    gp = gap.gap_pace(stream)
+    assert gp is None
+    assert not (isinstance(gp, float) and math.isnan(gp))
