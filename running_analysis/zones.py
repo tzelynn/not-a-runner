@@ -8,7 +8,7 @@ import math
 
 from scipy.optimize import brentq
 
-# Daniels %VO2max intensity fractions per zone (midpoints of Daniels' E/M/T/I/R).
+# Daniels %VO2max intensity fractions per zone (ranges of Daniels' E/M/T/I/R).
 _PACE_ZONE_PCT = {
     "E": (0.59, 0.74),
     "M": (0.75, 0.84),
@@ -61,8 +61,8 @@ def hr_zones(hr_max: float, hr_rest: float) -> dict[str, tuple[float, float]]:
 
 def pace_zones(vdot: float) -> dict[str, tuple[float, float]]:
     """Pace ranges per Daniels zone, in sec/km (lo=fast bound, hi=slow bound)."""
-    # reference: velocity at vVO2max ~ velocity for a 6-min effort at this VDOT
-    v_vo2max = velocity_at_vdot(vdot, 360.0) / pct_vo2max_at_time(6.0)  # ~100% VO2max vel
+    # reference: velocity at vVO2max is where vo2_at_velocity(v) == vdot (100% VO2max)
+    v_vo2max = brentq(lambda v: vo2_at_velocity(v) - vdot, 1.0, 1000.0)
     out: dict[str, tuple[float, float]] = {}
     for name, (lo_pct, hi_pct) in _PACE_ZONE_PCT.items():
         v_fast = v_vo2max * hi_pct  # higher %VO2max -> faster

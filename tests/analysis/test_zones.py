@@ -1,4 +1,5 @@
 import pytest
+from scipy.optimize import brentq
 
 from running_analysis import zones
 
@@ -24,3 +25,13 @@ def test_pace_zones_ordered_easy_slower_than_interval():
     pz = zones.pace_zones(50.0)
     # Easy pace (bigger sec/km) is slower than Interval pace
     assert min(pz["E"]) > min(pz["I"])
+
+
+def test_pace_zones_vvo2max_matches_direct_solve():
+    vdot = 50.0
+    # Independently solve for velocity-at-VO2max: vo2_at_velocity(v) == vdot.
+    v_vo2max = brentq(lambda v: zones.vo2_at_velocity(v) - vdot, 1.0, 1000.0)
+    expected_fast_bound = 1000.0 / (v_vo2max / 60.0)  # sec/km at 100% VO2max
+    assert min(zones.pace_zones(vdot)["I"]) == pytest.approx(
+        expected_fast_bound, abs=1.0
+    )
