@@ -1,5 +1,9 @@
 """Fetch and flatten Garmin activities: summaries, splits, and streams."""
 
+import time
+from datetime import datetime
+from garmin_export.client import call_with_retry
+
 ACTIVITY_COLUMNS = [
     "activity_id", "start_time_local", "activity_name", "activity_type",
     "distance_m", "duration_s", "moving_duration_s", "avg_pace_s_per_km",
@@ -131,3 +135,35 @@ def flatten_stream(activity_id, details_payload: dict) -> list[dict]:
         row["pace_s_per_km"] = _pace_from_speed(row.get("speed_mps"))
         rows.append(row)
     return rows
+
+
+def fetch_activities(garmin, since, page_size: int = 100,
+                     sleep=time.sleep) -> list[dict]:
+    """Page newest-first through activities, keeping those newer than `since`."""
+    collected = []
+    start = 0
+    while True:
+        batch = call_with_retry(garmin.get_activities, start, page_size)
+        if not batch:
+            break
+        stop = False
+        for act in batch:
+            ts = act.get("startTimeLocal")
+            if since is not None and ts is not None and ts <= since:
+                stop = True
+                break
+            collected.append(act)
+        if stop or len(batch) < page_size:
+            break
+        start += page_size
+        sleep(1.0)
+    collected.reverse()  # oldest-first
+    return collected
+
+
+def fetch_splits_raw(garmin, activity_id) -> dict:
+    return call_with_retry(garmin.get_activity_splits, activity_id)
+
+
+def fetch_stream_raw(garmin, activity_id) -> dict:
+    return call_with_retry(garmin.get_activity_details, activity_id)
