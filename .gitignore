@@ -1,0 +1,7 @@
+data/
+.env
+.sync_state.json
+errors.log
+__pycache__/
+*.pyc
+.garmin_export/
