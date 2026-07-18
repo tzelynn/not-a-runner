@@ -79,3 +79,22 @@ def test_write_report_without_athlete_key_renders_no_section(tmp_path):
     path = reports.write_report(results, tmp_path)
     text = path.read_text()
     assert "## Athlete Profile" not in text
+
+
+def test_write_report_renders_current_race_predictions(tmp_path):
+    from running_analysis.race_models import RacePrediction
+    results = {
+        "factors": None,
+        "progression": {},
+        "runner_type": "unknown",
+        "caveats": [],
+        "chart_paths": [],
+        "current_races": [
+            RacePrediction(5000.0, 1200.0, 1180.0, 1220.0, 240.0,
+                           {"vdot": 1200.0}, "moderate", ()),
+        ],
+    }
+    path = reports.write_report(results, tmp_path)
+    text = path.read_text()
+    assert "## Current Race Predictions" in text
+    assert "5K" in text

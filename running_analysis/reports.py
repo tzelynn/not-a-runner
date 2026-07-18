@@ -5,6 +5,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from . import predict_reports
+
 
 def write_report(results: dict, out_dir: Path) -> Path:
     out_dir = Path(out_dir)
@@ -36,6 +38,12 @@ def write_report(results: dict, out_dir: Path) -> Path:
             lines.append("- Pace zones:")
             for name, (lo, hi) in pace_zones.items():
                 lines.append(f"  - {name}: {lo:.1f}-{hi:.1f} sec/km")
+        lines.append("")
+
+    current_races = results.get("current_races")
+    if current_races:
+        lines.append("## Current Race Predictions")
+        lines += predict_reports.render_current_race_table(current_races)
         lines.append("")
 
     factors = results.get("factors")
