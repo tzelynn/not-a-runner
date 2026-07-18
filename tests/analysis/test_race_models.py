@@ -53,3 +53,14 @@ def test_ensemble_vdot_only_collapses_range_and_lowers_confidence():
 def test_marathon_carries_endurance_caveat():
     pred = race_models.ensemble_race_time(50.0, _MARATHON)
     assert any("Marathon" in c for c in pred.caveats)
+
+
+def test_ensemble_confidence_ignores_out_of_band_crosscheck():
+    # a CS estimate far below the VDOT central time is rejected by the sanity
+    # band: it must not inflate confidence, and the range stays VDOT-only.
+    cs_fit = CriticalSpeedFit(cs=50.0, d_prime=0.0, confidence="moderate", n_efforts=3)
+    pred = race_models.ensemble_race_time(50.0, 10000.0, cs_fit=cs_fit)
+    assert pred.per_model["cs"] is not None          # it was computed
+    assert pred.low_s == pytest.approx(pred.central_time_s)   # but excluded from range
+    assert pred.high_s == pytest.approx(pred.central_time_s)
+    assert pred.confidence == "low"

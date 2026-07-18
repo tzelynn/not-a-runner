@@ -87,8 +87,9 @@ def ensemble_race_time(vdot, dist_m, cs_fit=None, ref_effort=None,
             "adequate long-run endurance / fueling."
         )
 
-    n_models = sum(1 for t in per_model.values() if t is not None)
-    confidence = "moderate" if n_models >= 2 else "low"
+    # confidence reflects cross-checks that actually corroborated the range
+    # (survived the sanity band), not merely models that were computed
+    confidence = "moderate" if len(times) >= 2 else "low"
     return RacePrediction(
         distance_m=dist_m,
         central_time_s=central,
