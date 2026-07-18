@@ -76,7 +76,12 @@ def write_report(results: dict, out_dir: Path) -> Path:
     lines.append("")
 
     lines.append("## Caveats")
-    for c in results.get("caveats") or []:
+    caveats_out = list(results.get("caveats") or [])
+    for p in results.get("current_races") or []:
+        for c in p.caveats:
+            if c not in caveats_out:
+                caveats_out.append(c)
+    for c in caveats_out:
         lines.append(f"- {c}")
     lines.append("")
 

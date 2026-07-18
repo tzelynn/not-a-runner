@@ -129,6 +129,22 @@ def test_run_prediction_projection_and_break(tmp_path):
     assert "## Effect of a 14-day break" in Path(brk["report"]).read_text()
 
 
+def test_current_race_table_capped_by_fitness_confidence():
+    from running_analysis.race_fitness import CurrentFitness
+    # ref effort at 5000 m makes the ensemble see 2 in-band models -> "moderate",
+    # but low fitness confidence must cap the reported confidence at "low".
+    fit = CurrentFitness(vdot=50.0, slope_per_week=0.0, n_efforts=1, confidence="low")
+    preds = cli.current_race_table(fit, (5000.0, 1200.0), None, distances=[10000.0])
+    assert preds[0].confidence == "low"
+
+
+def test_snap_distance_maps_near_standard_to_canonical():
+    assert cli._snap_distance(21100.0) == 21097.5   # 21.1 km -> half marathon
+    assert cli._snap_distance(42200.0) == 42195.0    # 42.2 km -> marathon
+    assert cli._snap_distance(5000.0) == 5000.0
+    assert cli._snap_distance(15000.0) == 15000.0    # non-standard passes through
+
+
 def test_run_prediction_insufficient_data_degrades(tmp_path):
     data_dir = tmp_path / "data"
     (data_dir / "activity_streams").mkdir(parents=True)

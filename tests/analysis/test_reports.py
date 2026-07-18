@@ -98,3 +98,22 @@ def test_write_report_renders_current_race_predictions(tmp_path):
     text = path.read_text()
     assert "## Current Race Predictions" in text
     assert "5K" in text
+
+
+def test_write_report_folds_in_current_race_caveats(tmp_path):
+    from running_analysis.race_models import RacePrediction
+    results = {
+        "factors": None,
+        "progression": {},
+        "runner_type": "unknown",
+        "caveats": ["Base analysis caveat."],
+        "chart_paths": [],
+        "current_races": [
+            RacePrediction(42195.0, 12600.0, 12400.0, 12800.0, 298.6,
+                           {"vdot": 12600.0}, "low",
+                           ("Marathon extrapolates beyond VDOT's validated range.",)),
+        ],
+    }
+    text = reports.write_report(results, tmp_path).read_text()
+    assert "Base analysis caveat." in text
+    assert "Marathon extrapolates beyond VDOT's validated range." in text

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from dataclasses import replace
 from pathlib import Path
 
 import pandas as pd
@@ -13,6 +14,21 @@ from . import (
 from .config import DEFAULTS, AnalysisConfig
 
 STANDARD_DISTANCES = [5000.0, 10000.0, 21097.5, 42195.0]
+
+_CONF_RANK = {"insufficient": 0, "low": 1, "moderate": 2}
+
+
+def _cap_confidence(pred_conf, fitness_conf):
+    """A race prediction is no more trustworthy than the fitness feeding it."""
+    return pred_conf if _CONF_RANK[pred_conf] <= _CONF_RANK[fitness_conf] else fitness_conf
+
+
+def _snap_distance(dist_m):
+    """Snap a near-standard requested distance to its canonical value."""
+    for c in STANDARD_DISTANCES:
+        if abs(dist_m - c) <= 0.01 * c:  # within 1%
+            return c
+    return dist_m
 
 
 def _predict_context(activities, profile, today, cfg):
@@ -34,8 +50,12 @@ def current_race_table(fitness, ref, cs_fit, cfg=DEFAULTS, distances=None):
     if fitness.vdot is None:
         return []
     dists = distances if distances is not None else STANDARD_DISTANCES
-    return [race_models.ensemble_race_time(fitness.vdot, d, cs_fit, ref, cfg)
-            for d in dists]
+    out = []
+    for d in dists:
+        p = race_models.ensemble_race_time(fitness.vdot, d, cs_fit, ref, cfg)
+        capped = _cap_confidence(p.confidence, fitness.confidence)
+        out.append(p if capped == p.confidence else replace(p, confidence=capped))
+    return out
 
 
 def _build_factor_feature_table(perf_table: pd.DataFrame, wellness: pd.DataFrame) -> pd.DataFrame:
@@ -190,6 +210,12 @@ def run_prediction(data_dir, out_dir, today, distance_m=None, target_date=None,
         report = predict_reports.write_prediction_report(results, out_dir)
         return {"predictions": 0, "report": str(report), "errors": errors}
 
+    results["fitness"] = {
+        "vdot": fitness.vdot,
+        "confidence": fitness.confidence,
+        "n_efforts": fitness.n_efforts,
+    }
+
     targets = [distance_m] if distance_m else list(STANDARD_DISTANCES)
     try:
         results["current_races"] = current_race_table(fitness, ref, cs_fit, cfg, targets)
@@ -258,7 +284,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "predict":
         if (args.date or args.break_days) and args.distance is None:
             parser.error("--date and --break-days require --distance")
-        dist_m = args.distance * 1000.0 if args.distance is not None else None
+        dist_m = _snap_distance(args.distance * 1000.0) if args.distance is not None else None
         summary = run_prediction(
             args.data_dir, args.out_dir, today=date.today().isoformat(),
             distance_m=dist_m, target_date=args.date, break_days=args.break_days)

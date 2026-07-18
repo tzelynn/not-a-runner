@@ -178,7 +178,7 @@ PNGs (`perf_trend.png`).
 
 ## Status / known follow-ups
 
-- Fully unit-tested (88 tests: 36 export + 52 analysis). **Not yet run against a
+- Fully unit-tested (126 tests: 36 export + 90 analysis). **Not yet run against a
   real Garmin account / the actual export** — the export flattener field names
   are based on documented `garminconnect` shapes, and the analysis layer treats
   the provisional export fields defensively. Validate on the first authenticated

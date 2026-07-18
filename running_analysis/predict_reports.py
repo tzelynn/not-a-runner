@@ -44,6 +44,15 @@ def write_prediction_report(results: dict, out_dir) -> Path:
         lines.append(f"_{note}_")
         lines.append("")
 
+    fitness = results.get("fitness")
+    if fitness:
+        lines.append(
+            f"_Current fitness: VDOT ~{fitness['vdot']:.1f}, "
+            f"confidence {fitness['confidence']} "
+            f"({fitness['n_efforts']} qualifying efforts)._"
+        )
+        lines.append("")
+
     current = results.get("current_races")
     if current:
         lines.append("## Current race predictions")

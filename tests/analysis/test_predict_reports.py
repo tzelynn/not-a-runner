@@ -57,3 +57,10 @@ def test_write_report_handles_insufficient_note(tmp_path):
     path = predict_reports.write_prediction_report({"note": "insufficient data"}, tmp_path)
     text = path.read_text()
     assert "insufficient data" in text
+
+
+def test_write_report_renders_fitness_confidence(tmp_path):
+    results = {"fitness": {"vdot": 51.3, "confidence": "low", "n_efforts": 2}}
+    text = predict_reports.write_prediction_report(results, tmp_path).read_text()
+    assert "Current fitness: VDOT ~51.3" in text
+    assert "confidence low" in text
