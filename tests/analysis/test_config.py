@@ -22,3 +22,17 @@ def test_config_is_frozen_and_overridable():
     import pytest
     with pytest.raises(dataclasses.FrozenInstanceError):
         cfg.temp_opt_c = 5.0  # type: ignore[misc]
+
+
+def test_prediction_defaults_present_and_sane():
+    from running_analysis.config import DEFAULTS
+    assert DEFAULTS.pred_min_effort_dist_m == 1500.0
+    assert 0.0 < DEFAULTS.pred_effort_hrr_floor <= 1.0
+    assert DEFAULTS.pred_effort_hrr_floor_relaxed < DEFAULTS.pred_effort_hrr_floor
+    assert DEFAULTS.pred_fitness_halflife_days > 0
+    assert DEFAULTS.riegel_exponent == 1.06
+    assert 0.0 < DEFAULTS.split_negative_frac < 0.1
+    assert 0.0 < DEFAULTS.split_marathon_fade_frac < 0.1
+    assert DEFAULTS.proj_max_vdot_gain_per_week > 0
+    assert 0.0 < DEFAULTS.detrain_floor_frac < 1.0
+    assert 0.0 < DEFAULTS.detrain_submax_hr_rise_frac < 1.0
