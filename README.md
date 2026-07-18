@@ -1,8 +1,17 @@
-# Garmin Data Export
+# Garmin Running Analytics
 
-Pulls your Garmin Connect history into clean CSVs for building running-analysis
-algorithms. Re-runnable and incremental: the first run backfills history, later
-runs fetch only what's new.
+A two-stage pipeline for analyzing your own running:
+
+1. **`garmin_export`** pulls your Garmin Connect history into clean, stable-schema
+   CSVs. Re-runnable and incremental: the first run backfills history, later runs
+   fetch only what's new.
+2. **`running_analysis`** reads those CSVs and produces a grounded analysis
+   report — athlete profile, training load, a calibrated performance index,
+   factor attribution, form trends, and progression over time.
+
+The two are decoupled: the only contract between them is the CSV files. You can
+run the export on its own, and re-run the analysis any time without touching
+Garmin.
 
 ## Setup
 
@@ -38,6 +47,58 @@ cp .env.example .env      # then edit with your Garmin Connect email/password
 
 Columns Garmin doesn't return for a given row are left blank, so the schema is
 stable across runs and loads cleanly into pandas.
+
+## Analyze your data
+
+Once you've exported, turn the CSVs into an analysis report:
+
+```bash
+.venv/bin/python -m running_analysis analyze
+# or point it at explicit locations:
+.venv/bin/python -m running_analysis analyze --data-dir data --out-dir data/analysis
+```
+
+This reads the four CSVs (running activities only) and writes to `data/analysis/`:
+
+- **`report.md`** — the headline report: your athlete profile (HR max/rest, VDOT,
+  HR + pace training zones), a runner-type descriptor, ranked performance factors,
+  progression metrics, and a training-load summary, with the science caveats spelled
+  out.
+- **companion CSVs** — `factor_importances.csv`, `progression_*.csv`,
+  `training_load_*.csv` for your own plotting.
+- **charts** — PNGs such as `perf_trend.png`, embedded in the report.
+
+What it computes, all from published running-science formulas (each constant is
+citeable and overridable in `running_analysis/config.py`):
+
+| Metric | What it tells you |
+|--------|-------------------|
+| **Performance index** | One comparable number per run — grade- and temperature-adjusted pace relative to heart-rate cost, so runs across varied terrain and weather line up |
+| **Training zones** | HR zones (Karvonen %HRR) and pace zones (Daniels E/M/T/I/R from VDOT) |
+| **Training load** | Per-minute TRIMP from streams, plus ACWR and Banister fitness-fatigue |
+| **Factor attribution** | Which wellness / load / environmental factors track with your performance (predictive, not causal) |
+| **Trends & runner type** | Pacing strategy, HR drift, and a critical-speed–based endurance-vs-speed typing |
+| **Progression** | Rolling VO₂max, performance-index trend, and a mean-max pace-duration curve |
+
+**Honest about small data.** With ~150 runs there's enough to *calibrate* proven
+formulas but not to *train* models. Contested or data-hungry methods (ACWR,
+Banister fitness-fatigue) are shown but clearly labeled exploratory/descriptive,
+attribution is always framed as predictive rather than causal, and metrics that
+need enough data (factor attribution, runner typing) simply say so when there
+isn't enough.
+
+## Predictions
+
+```bash
+.venv/bin/python -m running_analysis predict                         # current race table (5K/10K/HM/marathon) + splits
+.venv/bin/python -m running_analysis predict --distance 21.1         # one distance + optimized splits
+.venv/bin/python -m running_analysis predict --distance 21.1 --date 2026-10-01   # projection if training continues
+.venv/bin/python -m running_analysis predict --distance 10 --break-days 14       # effect of a 14-day break
+```
+
+Writes `data/analysis/predictions.md` plus `race_predictions.csv` and
+`splits_<label>.csv`. Every prediction carries a range and a confidence label;
+marathon, projection, and detraining estimates always render caveats.
 
 ## Incremental behavior
 
