@@ -7,6 +7,49 @@ Override with dataclasses.replace(DEFAULTS, field=value).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import MappingProxyType
+from typing import Mapping
+
+
+# Standard race distances (metres). Lives here rather than in cli.py so
+# checkpoints.py can use it without importing cli (which imports checkpoints).
+STANDARD_DISTANCES: tuple[float, ...] = (5000.0, 10000.0, 21097.5, 42195.0)
+
+# The session categories an emphasis profile distributes weight over.
+SESSION_CATEGORIES: tuple[str, ...] = (
+    "easy", "long", "threshold", "intervals", "reps", "marathon_pace",
+)
+
+
+def _profile(easy, long, threshold, intervals, reps, marathon_pace):
+    """An emphasis profile over SESSION_CATEGORIES; each must sum to 1.0."""
+    return MappingProxyType({
+        "easy": easy, "long": long, "threshold": threshold,
+        "intervals": intervals, "reps": reps, "marathon_pace": marathon_pace,
+    })
+
+
+# Emphasis per goal kind. Encodes Daniels' phase emphases and Seiler's
+# easy-dominant distribution; speed_target splits by target distance.
+_EMPHASIS_PROFILES = MappingProxyType({
+    "lower_hr":           _profile(0.50, 0.20, 0.22, 0.05, 0.00, 0.03),
+    "higher_vo2max":      _profile(0.30, 0.15, 0.18, 0.32, 0.05, 0.00),
+    "endurance_target":   _profile(0.48, 0.35, 0.14, 0.03, 0.00, 0.00),
+    "speed_target_short": _profile(0.34, 0.12, 0.22, 0.22, 0.10, 0.00),
+    "speed_target_mid":   _profile(0.36, 0.18, 0.26, 0.14, 0.02, 0.04),
+    "speed_target_long":  _profile(0.38, 0.24, 0.20, 0.05, 0.00, 0.13),
+})
+
+_READY_WEIGHTS = MappingProxyType({
+    # wellness components (personalizable from factor attribution)
+    "hrv": 0.25, "sleep": 0.20, "resting_hr": 0.20,
+    "body_battery": 0.10, "stress": 0.05,
+    # training-state components (never personalized)
+    "acwr": 0.15, "days_since_hard": 0.05,
+})
+
+_HRV_STATUS_SCORES = MappingProxyType(
+    {"balanced": 1.0, "unbalanced": 0.35, "low": 0.20})
 
 
 @dataclass(frozen=True)
@@ -77,6 +120,76 @@ class AnalysisConfig:
     detrain_tau_days: float = 20.0
     detrain_floor_frac: float = 0.70            # VDOT asymptote as frac of current
     detrain_submax_hr_rise_frac: float = 0.10   # max fractional submax-HR rise at full detrain
+
+    # --- Training plan: goals ---
+    goal_vo2max_default_gain: float = 2.0    # VDOT points when unspecified
+    goal_vo2_rest: float = 3.5               # ml/kg/min, VO2R reference (Swain 1997)
+    goal_vdot_search_lo: float = 20.0
+    goal_vdot_search_hi: float = 85.0
+    plan_session_categories: tuple[str, ...] = SESSION_CATEGORIES
+    plan_emphasis_profiles: Mapping[str, Mapping[str, float]] = _EMPHASIS_PROFILES
+    plan_primary_goal_weight: float = 0.6
+    plan_goal_conflict_threshold: float = 0.25  # total-variation distance
+
+    # --- Periodization (Daniels 2014; Pfitzinger 2009; Seiler 2010) ---
+    plan_volume_lookback_weeks: int = 4
+    plan_max_volume_ramp_pct: float = 0.08   # conservative end of the 10% rule
+    plan_down_week_every: int = 4
+    plan_down_week_frac: float = 0.75
+    plan_taper_weeks: int = 2
+    plan_taper_fracs: tuple[float, ...] = (0.75, 0.55)
+    plan_phase_min_weeks: int = 2
+    plan_phase_split: tuple[float, float, float] = (0.40, 0.35, 0.25)
+    plan_min_weeks: int = 4
+    plan_default_weeks: int = 12
+    plan_peak_volume_cap_mult: float = 1.6   # peak <= this x current weekly volume
+    plan_min_weekly_m: float = 10000.0       # floor to ramp from off a zero base
+    plan_max_quality_per_week: int = 3       # Daniels: 2-3 quality sessions/wk
+    plan_quality_hard_gap_days: int = 2      # >=48 h between hard sessions
+    plan_long_run_max_frac: float = 0.30     # long run <= 30% of weekly volume
+    plan_easy_volume_frac: float = 0.80      # Seiler 80/20
+    plan_volume_tolerance_frac: float = 0.05
+    plan_detail_horizon_days: int = 14
+    plan_feasibility_comfortable_frac: float = 0.75
+    plan_feasibility_ambitious_frac: float = 1.25
+
+    # --- Checkpoints ---
+    plan_checkpoint_every_weeks: int = 3
+    plan_checkpoint_distances_m: tuple[float, ...] = (3000.0,) + STANDARD_DISTANCES
+    plan_min_checkpoint_m: float = 3000.0
+
+    # --- Scheduling ---
+    plan_blackout_detrain_days: int = 7
+    plan_default_session_min: float = 60.0
+    plan_min_session_min: float = 20.0
+
+    # --- Session structures ---
+    plan_warmup_frac: float = 0.20           # of session distance, each end
+    plan_min_work_m: float = 800.0
+    plan_threshold_rep_min: float = 8.0
+    plan_threshold_recovery_s: float = 60.0
+    plan_interval_rep_min: float = 4.0       # Billat / Daniels I: 3-5 min
+    plan_interval_recovery_ratio: float = 1.0
+    plan_rep_seconds: float = 60.0
+    plan_rep_recovery_ratio: float = 2.0
+    plan_long_mp_frac: float = 0.25          # tail of long run at M pace
+    plan_fallback_easy_pace_s_per_km: float = 360.0  # only when VDOT is unknown
+
+    # --- Daily options ---
+    plan_easier_volume_frac: float = 0.80
+    plan_harder_volume_frac: float = 1.12
+
+    # --- Readiness composite ---
+    ready_baseline_days: float = 42.0
+    ready_z_clip: float = 2.0
+    ready_green_threshold: float = 0.65
+    ready_red_threshold: float = 0.40
+    ready_personalize_blend: float = 0.5     # 0 = defaults only, 1 = attribution only
+    ready_hard_hrr_floor: float = 0.80       # HRR fraction defining a 'hard' run
+    ready_days_since_hard_full: float = 3.0
+    ready_acwr_decay_width: float = 0.5
+    ready_weights: Mapping[str, float] = _READY_WEIGHTS
+    ready_hrv_status_scores: Mapping[str, float] = _HRV_STATUS_SCORES
 
     # Athlete profile.
     hr_rest_percentile: float = 5.0   # percentile of wellness resting_hr for HRrest

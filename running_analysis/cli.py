@@ -11,9 +11,7 @@ from . import (
     loaders, athlete, performance, load, trends, factors, progression,
     reports, charts, race_fitness, race_models, pacing, scenarios, predict_reports,
 )
-from .config import DEFAULTS, AnalysisConfig
-
-STANDARD_DISTANCES = [5000.0, 10000.0, 21097.5, 42195.0]
+from .config import DEFAULTS, STANDARD_DISTANCES, AnalysisConfig
 
 _CONF_RANK = {"insufficient": 0, "low": 1, "moderate": 2}
 

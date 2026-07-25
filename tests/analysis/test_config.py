@@ -1,4 +1,8 @@
-from running_analysis.config import DEFAULTS, AnalysisConfig
+import pytest
+from dataclasses import replace
+from types import MappingProxyType
+
+from running_analysis.config import DEFAULTS, SESSION_CATEGORIES, STANDARD_DISTANCES, AnalysisConfig
 
 
 def test_defaults_are_grounded():
@@ -36,3 +40,29 @@ def test_prediction_defaults_present_and_sane():
     assert DEFAULTS.proj_max_vdot_gain_per_week > 0
     assert 0.0 < DEFAULTS.detrain_floor_frac < 1.0
     assert 0.0 < DEFAULTS.detrain_submax_hr_rise_frac < 1.0
+
+
+def test_standard_distances_available_from_config():
+    assert STANDARD_DISTANCES == (5000.0, 10000.0, 21097.5, 42195.0)
+
+
+def test_readiness_weights_sum_to_one():
+    assert sum(DEFAULTS.ready_weights.values()) == pytest.approx(1.0)
+
+
+def test_every_emphasis_profile_sums_to_one_over_session_categories():
+    for name, profile in DEFAULTS.plan_emphasis_profiles.items():
+        assert set(profile) == set(SESSION_CATEGORIES), name
+        assert sum(profile.values()) == pytest.approx(1.0), name
+
+
+def test_mapping_valued_config_field_is_overridable():
+    custom = replace(DEFAULTS, ready_weights=MappingProxyType({"sleep": 1.0}))
+    assert dict(custom.ready_weights) == {"sleep": 1.0}
+    assert sum(DEFAULTS.ready_weights.values()) == pytest.approx(1.0)  # original untouched
+
+
+def test_volume_ramp_is_conservative():
+    # the 10% rule, applied at its conservative end
+    assert 0.0 < DEFAULTS.plan_max_volume_ramp_pct <= 0.10
+    assert DEFAULTS.plan_easy_volume_frac >= 0.75  # Seiler polarized distribution
