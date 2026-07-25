@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from dataclasses import replace
+from datetime import date
 from pathlib import Path
 
 import pandas as pd
@@ -10,6 +11,8 @@ import pandas as pd
 from . import (
     loaders, athlete, performance, load, trends, factors, progression,
     reports, charts, race_fitness, race_models, pacing, scenarios, predict_reports,
+    plan_spec, goals as goals_mod, feasibility, periodization, sessions,
+    week_builder, readiness, day_options, checkpoints, plan_reports, efficiency,
 )
 from .config import DEFAULTS, STANDARD_DISTANCES, AnalysisConfig
 
@@ -254,6 +257,225 @@ def run_prediction(data_dir, out_dir, today, distance_m=None, target_date=None,
     return {"predictions": n, "report": str(report), "errors": errors}
 
 
+def _plan_weekly_load(activities, streams_by_id, profile, cfg):
+    """Daily TRIMP series for the readiness ACWR component; empty on thin data."""
+    daily: dict[str, float] = {}
+    if profile.hr_max is None or profile.hr_rest is None:
+        return pd.Series(dtype=float)
+    for _, row in activities.iterrows():
+        stream = streams_by_id.get(str(row.get("activity_id")))
+        if stream is None or row.get("start_time_local") is None:
+            continue
+        trimp = load.trimp_from_stream(stream, profile.hr_max, profile.hr_rest, cfg)
+        if trimp is None:
+            continue
+        day = str(row["start_time_local"])[:10]
+        daily[day] = daily.get(day, 0.0) + trimp
+    return load.daily_load_series(daily) if daily else pd.Series(dtype=float)
+
+
+def _plan_attribution(activities, wellness, streams_by_id, profile, cfg, logger):
+    """Factor attribution for readiness personalization; None when unavailable."""
+    try:
+        perf_table = performance.performance_table(activities, streams_by_id, profile, cfg)
+        if len(perf_table) < 20:
+            return None
+        feat = _build_factor_feature_table(perf_table, wellness)
+        return factors.attribute_factors(feat, "perf_index", "t", cfg)
+    except Exception as exc:  # noqa: BLE001
+        logger(f"ERROR attribution for readiness: {exc}")
+        return None
+
+
+def _progress_trend(activities, streams_by_id, profile, cfg):
+    """EF + submaximal HR fraction per run, for goals with no numeric target."""
+    if profile.hr_max is None or profile.hr_rest is None:
+        return pd.DataFrame(columns=["date", "efficiency_factor", "submax_hr_frac"])
+    reserve = profile.hr_max - profile.hr_rest
+    rows = []
+    for _, row in activities.iterrows():
+        if row.get("start_time_local") is None:
+            continue
+        # EF needs a stream; the submaximal-HR fraction does not, so a run with
+        # no stream still contributes the HR half of the trend.
+        stream = streams_by_id.get(str(row.get("activity_id")))
+        ef = None if stream is None else efficiency.efficiency_factor(stream, cfg)
+        avg_hr = row.get("avg_hr")
+        frac = (None if avg_hr is None or pd.isna(avg_hr) or reserve <= 0
+                else (float(avg_hr) - profile.hr_rest) / reserve)
+        if ef is None and frac is None:
+            continue
+        rows.append({"date": str(row["start_time_local"])[:10],
+                     "efficiency_factor": ef, "submax_hr_frac": frac})
+    frame = pd.DataFrame(rows, columns=["date", "efficiency_factor", "submax_hr_frac"])
+    return frame.sort_values("date").reset_index(drop=True)
+
+
+def run_plan(data_dir, out_dir, spec_path, today, logger=print,
+             cfg: AnalysisConfig = DEFAULTS) -> dict:
+    """Generate a training plan. Raises PlanSpecError for a bad/missing spec."""
+    from datetime import timedelta
+
+    data_dir = Path(data_dir)
+    out_dir = Path(out_dir)
+    errors = 0
+
+    spec = plan_spec.load_plan_spec(spec_path)   # deliberately not caught
+    blackouts = plan_spec.blackout_dates(spec.constraints)
+
+    activities = loaders.load_activities(data_dir)
+    wellness = loaders.load_wellness(data_dir)
+    streams_by_id = dict(loaders.iter_streams(data_dir))
+    profile = athlete.derive_profile(activities, wellness, cfg)
+
+    fitness, ref, cs_fit = _predict_context(activities, profile, today, cfg)
+    vdot = fitness.vdot
+    pace_source = f"current fitness (VDOT {vdot:.1f})" if vdot is not None else None
+    if vdot is None and profile.vdot is not None:
+        vdot = profile.vdot
+        pace_source = f"all-time best VDOT {vdot:.1f} (no recent qualifying efforts)"
+    if vdot is None:
+        pace_source = "duration and effort only (no fitness estimate)"
+
+    results: dict = {
+        "fitness": {"vdot": fitness.vdot, "confidence": fitness.confidence,
+                    "n_efforts": fitness.n_efforts},
+        "pace_source": pace_source,
+        "horizon_days": cfg.plan_detail_horizon_days,
+    }
+    warnings: list[str] = []
+
+    current_weekly_m = periodization.recent_weekly_m(activities, today, cfg)
+
+    # Goals -> emphasis + feasibility
+    emphasis, conflict_warnings = goals_mod.blend_emphasis(list(spec.goals), cfg)
+    warnings.extend(conflict_warnings)
+    results["emphasis"] = emphasis
+
+    goal_entries = []
+    peak_target_m = None
+    for goal in spec.goals:
+        try:
+            target = goals_mod.required_fitness(goal, fitness.vdot, profile, cfg)
+            verdict = feasibility.assess(target, fitness, today, spec.target_date,
+                                         current_weekly_m, cfg)
+            goal_entries.append({"goal": goal, "target": target,
+                                 "feasibility": verdict})
+            if target.required_peak_weekly_m:
+                peak_target_m = max(peak_target_m or 0.0, target.required_peak_weekly_m)
+        except Exception as exc:  # noqa: BLE001
+            logger(f"ERROR goal {goal.kind}: {exc}")
+            errors += 1
+    results["goals"] = goal_entries
+
+    # Phases and volume
+    horizon = feasibility.horizon_weeks(today, spec.target_date, cfg)
+    phases, phase_warnings = periodization.build_phases(horizon, cfg)
+    warnings.extend(phase_warnings)
+    volumes, volume_warnings = periodization.weekly_volumes(
+        current_weekly_m, peak_target_m, phases, cfg)
+    warnings.extend(volume_warnings)
+
+    # Weeks
+    primary_long_race = any(
+        e["target"].kind == "speed_target" and (e["target"].distance_m or 0) > 21097.5
+        for e in goal_entries)
+    weeks = []
+    start = week_builder.week_start_for(today)
+    index = 1
+    week_volumes = iter(volumes)
+    for phase in phases:
+        for _ in range(phase.weeks):
+            volume_m = next(week_volumes, volumes[-1] if volumes else 0.0)
+            try:
+                week = week_builder.build_week(
+                    index, phase, volume_m, emphasis, spec.constraints, vdot,
+                    profile, start, blackouts, cfg, mp_tail=primary_long_race)
+                weeks.append(week)
+                warnings.extend(week.warnings)
+            except Exception as exc:  # noqa: BLE001
+                logger(f"ERROR building week {index}: {exc}")
+                errors += 1
+            start = start + timedelta(days=7)
+            index += 1
+    results["weeks"] = weeks
+    results["plan_weeks"] = len(weeks)
+
+    # Readiness
+    try:
+        daily_load = _plan_weekly_load(activities, streams_by_id, profile, cfg)
+        attribution = _plan_attribution(activities, wellness, streams_by_id,
+                                        profile, cfg, logger)
+        results["readiness"] = readiness.readiness_score(
+            wellness, daily_load, today, activities=activities, profile=profile,
+            attribution=attribution, cfg=cfg)
+    except Exception as exc:  # noqa: BLE001
+        logger(f"ERROR readiness: {exc}")
+        errors += 1
+        results["readiness"] = None
+
+    # Detail for the next N days
+    horizon_end = date.fromisoformat(str(today)) + timedelta(
+        days=cfg.plan_detail_horizon_days)
+    detail = []
+    ready = results.get("readiness") or readiness.Readiness(None, "unknown", (),
+                                                           "default", ())
+    for week in weeks:
+        for day in week.days:
+            day_date = date.fromisoformat(day.date)
+            if not (date.fromisoformat(str(today)) <= day_date <= horizon_end):
+                continue
+            try:
+                options = day_options.options_for(day, ready, vdot, profile, cfg)
+            except Exception as exc:  # noqa: BLE001
+                logger(f"ERROR options for {day.date}: {exc}")
+                errors += 1
+                continue
+            detail.append({"date": day.date, "weekday": day.weekday,
+                           "options": options})
+    results["detail"] = detail
+
+    # Checkpoints, against the primary goal
+    if goal_entries:
+        try:
+            results["checkpoints"] = checkpoints.schedule_checkpoints(
+                weeks, goal_entries[0]["target"], fitness, today, profile,
+                spec.target_date, cs_fit, ref, cfg)
+        except Exception as exc:  # noqa: BLE001
+            logger(f"ERROR checkpoints: {exc}")
+            errors += 1
+
+    # Volume chart
+    chart_paths = []
+    if weeks:
+        try:
+            series = pd.Series({w.index: w.volume_m / 1000.0 for w in weeks})
+            chart_paths.append(str(charts.save_line_chart(
+                {"weekly_km": series}, "Planned weekly volume", "km",
+                out_dir / "plan_volume.png")))
+        except Exception as exc:  # noqa: BLE001
+            logger(f"ERROR volume chart: {exc}")
+            errors += 1
+    results["chart_paths"] = chart_paths
+
+    # Tracked-metric trend for any goal with no numeric target to score against.
+    if any(e["feasibility"].verdict == "not_applicable" for e in goal_entries):
+        try:
+            results["progress"] = _progress_trend(activities, streams_by_id,
+                                                  profile, cfg)
+        except Exception as exc:  # noqa: BLE001
+            logger(f"ERROR progress trend: {exc}")
+            errors += 1
+
+    results["warnings"] = warnings
+    if not weeks:
+        results["note"] = "insufficient data or constraints to build a plan"
+
+    report = plan_reports.write_plan_report(results, out_dir, cfg)
+    logger(f"plan: {len(weeks)} weeks, {len(detail)} detailed days, {errors} errors")
+    return {"weeks": len(weeks), "report": str(report), "errors": errors}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="running_analysis")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -270,9 +492,15 @@ def main(argv: list[str] | None = None) -> int:
     pp.add_argument("--break-days", type=int, default=None,
                     help="Days off running, for a detraining estimate.")
 
-    args = parser.parse_args(argv)
+    pl = sub.add_parser("plan", help="Generate an adaptive training plan.")
+    pl.add_argument("--data-dir", default="data")
+    pl.add_argument("--out-dir", default="data/analysis")
+    pl.add_argument("--spec", default="data/plan_spec.json",
+                    help="Path to the goal/constraints JSON spec.")
+    pl.add_argument("--init", action="store_true",
+                    help="Write a commented template spec and exit.")
 
-    from datetime import date
+    args = parser.parse_args(argv)
 
     if args.command == "analyze":
         summary = run_analysis(args.data_dir, args.out_dir, today=date.today().isoformat())
@@ -287,6 +515,24 @@ def main(argv: list[str] | None = None) -> int:
             args.data_dir, args.out_dir, today=date.today().isoformat(),
             distance_m=dist_m, target_date=args.date, break_days=args.break_days)
         print(f"Predictions written to {summary['report']}")
+        return 0
+
+    if args.command == "plan":
+        if args.init:
+            try:
+                path = plan_spec.write_template(args.spec)
+            except plan_spec.PlanSpecError as exc:
+                print(str(exc))
+                return 1
+            print(f"Template spec written to {path}; edit it, then re-run `plan`.")
+            return 0
+        try:
+            summary = run_plan(args.data_dir, args.out_dir, args.spec,
+                               today=date.today().isoformat())
+        except plan_spec.PlanSpecError as exc:
+            print(f"Invalid plan spec: {exc}")
+            return 1
+        print(f"Plan written to {summary['report']}")
         return 0
 
     return 0

@@ -1,9 +1,12 @@
+import json
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from running_analysis import cli
+from running_analysis.plan_spec import PlanSpecError
 
 
 def _make_data(data_dir: Path):
@@ -162,3 +165,109 @@ def test_run_prediction_insufficient_data_degrades(tmp_path):
     assert summary["predictions"] == 0
     assert summary["errors"] == 0
     assert "insufficient" in Path(summary["report"]).read_text().lower()
+
+
+def _write_spec(data_dir, spec):
+    path = data_dir / "plan_spec.json"
+    path.write_text(json.dumps(spec))
+    return path
+
+
+def test_plan_end_to_end_writes_report_and_csvs(tmp_path):
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    out_dir = tmp_path / "analysis"
+    spec = _write_spec(data_dir, {
+        "target_date": "2026-12-05",
+        "goals": [{"kind": "speed_target", "distance_m": 10000.0,
+                   "target_time_s": 2700.0}],
+        "constraints": {"days_per_week": 3,
+                        "preferred_days": ["Tue", "Thu", "Sat"],
+                        "minutes_available": {"Tue": 50, "Thu": 50, "Sat": 100}},
+    })
+    summary = cli.run_plan(data_dir, out_dir, spec, today="2026-07-27",
+                           logger=lambda _m: None)
+    assert summary["weeks"] > 0
+    assert summary["errors"] == 0
+    assert (out_dir / "plan.md").is_file()
+    assert (out_dir / "plan_overview.csv").is_file()
+    text = (out_dir / "plan.md").read_text()
+    assert "## Progression overview" in text
+    assert "## Caveats" in text
+
+
+def test_plan_detail_horizon_is_bounded(tmp_path):
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    spec = _write_spec(data_dir, {"goals": [{"kind": "higher_vo2max"}]})
+    cli.run_plan(data_dir, tmp_path / "out", spec, today="2026-07-27",
+                 logger=lambda _m: None)
+    import pandas as pd
+    detail = pd.read_csv(tmp_path / "out" / "plan_detail.csv")
+    dates = pd.to_datetime(detail["date"])
+    assert (dates.max() - dates.min()).days <= 14
+
+
+def test_plan_missing_spec_raises_with_guidance(tmp_path):
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    with pytest.raises(PlanSpecError, match="--init"):
+        cli.run_plan(data_dir, tmp_path / "out", data_dir / "absent.json",
+                     today="2026-07-27", logger=lambda _m: None)
+
+
+def test_plan_invalid_spec_raises_naming_the_rule(tmp_path):
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    spec = _write_spec(data_dir, {"goals": [{"kind": "speed_target",
+                                            "target_time_s": 1200}]})
+    with pytest.raises(PlanSpecError, match="needs distance_m"):
+        cli.run_plan(data_dir, tmp_path / "out", spec, today="2026-07-27",
+                     logger=lambda _m: None)
+
+
+def test_plan_degrades_gracefully_on_thin_data(tmp_path):
+    # no runs at all: no fitness estimate, no volume to ramp from
+    data_dir = tmp_path / "data"
+    (data_dir / "activity_streams").mkdir(parents=True)
+    pd.DataFrame(columns=["activity_id", "start_time_local", "activity_type",
+                          "distance_m", "duration_s", "avg_hr"]).to_csv(
+        data_dir / "activities.csv", index=False)
+    pd.DataFrame(columns=["date", "resting_hr", "max_hr"]).to_csv(
+        data_dir / "wellness_daily.csv", index=False)
+    spec = _write_spec(data_dir, {"goals": [{"kind": "higher_vo2max"}]})
+    summary = cli.run_plan(data_dir, tmp_path / "out", spec, today="2026-07-27",
+                           logger=lambda _m: None)
+    text = (tmp_path / "out" / "plan.md").read_text()
+    assert summary["errors"] == 0   # thin data degrades, it does not error
+    assert "duration and effort only" in text  # no-pace fallback is labelled
+
+
+def test_plan_reports_efficiency_trend_for_a_lower_hr_goal(tmp_path):
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    spec = _write_spec(data_dir, {"goals": [{"kind": "lower_hr"}]})
+    cli.run_plan(data_dir, tmp_path / "out", spec, today="2026-07-27",
+                 logger=lambda _m: None)
+    text = (tmp_path / "out" / "plan.md").read_text()
+    # a lower_hr goal has no numeric VDOT target, so progress is a tracked trend
+    assert "## Progress on tracked metrics" in text
+
+
+def test_plan_init_writes_a_template_and_refuses_to_overwrite(tmp_path, capsys):
+    target = tmp_path / "plan_spec.json"
+    assert cli.main(["plan", "--init", "--spec", str(target)]) == 0
+    assert target.is_file()
+    assert "goals" in json.loads(target.read_text())
+    assert cli.main(["plan", "--init", "--spec", str(target)]) == 1
+    assert "already exists" in capsys.readouterr().out
+
+
+def test_plan_subcommand_runs_from_main(tmp_path):
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    spec = _write_spec(data_dir, {"goals": [{"kind": "higher_vo2max"}]})
+    out_dir = tmp_path / "out"
+    assert cli.main(["plan", "--data-dir", str(data_dir), "--out-dir", str(out_dir),
+                     "--spec", str(spec)]) == 0
+    assert (out_dir / "plan.md").is_file()
