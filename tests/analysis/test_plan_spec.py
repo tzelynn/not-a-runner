@@ -35,6 +35,12 @@ def test_ignores_underscore_prefixed_keys():
     assert plan_spec.parse_spec(raw).target_date == "2026-10-04"
 
 
+def test_rejects_unknown_top_level_key():
+    raw = dict(_VALID, target_dat="2026-10-04")  # typo for target_date
+    with pytest.raises(PlanSpecError, match="unknown top-level key"):
+        plan_spec.parse_spec(raw)
+
+
 def test_blackout_dates_expands_inclusive_range():
     dates = plan_spec.blackout_dates(plan_spec.parse_spec(_VALID).constraints)
     assert dates == frozenset({date(2026, 8, 10), date(2026, 8, 11), date(2026, 8, 12)})
@@ -68,7 +74,8 @@ def test_endurance_target_needs_exactly_one_dimension():
 
 
 def test_lower_hr_with_hr_requires_a_pace():
-    with pytest.raises(PlanSpecError, match="at_pace_s_per_km"):
+    with pytest.raises(PlanSpecError,
+                        match="lower_hr with avg_hr also needs at_pace_s_per_km"):
         plan_spec.parse_spec({"goals": [{"kind": "lower_hr", "avg_hr": 150}]})
 
 
@@ -84,7 +91,8 @@ def test_rejects_out_of_range_days_per_week():
 
 
 def test_rejects_days_per_week_exceeding_preferred_days():
-    with pytest.raises(PlanSpecError, match="exceeds"):
+    with pytest.raises(PlanSpecError,
+                        match="days_per_week=5 exceeds the 2 preferred_days given"):
         plan_spec.parse_spec({"goals": [{"kind": "lower_hr"}],
                               "constraints": {"days_per_week": 5,
                                               "preferred_days": ["Mon", "Wed"]}})
@@ -101,8 +109,44 @@ def test_rejects_minutes_available_outside_preferred_days():
 def test_rejects_backwards_blackout():
     spec = plan_spec.parse_spec({"goals": [{"kind": "lower_hr"}], "constraints": {
         "blackouts": [{"from": "2026-08-20", "to": "2026-08-01"}]}})
-    with pytest.raises(PlanSpecError, match="before"):
+    with pytest.raises(PlanSpecError,
+                        match="blackout 'to' 2026-08-01 is before 'from' 2026-08-20"):
         plan_spec.blackout_dates(spec.constraints)
+
+
+def test_rejects_blackout_missing_from_key():
+    with pytest.raises(PlanSpecError, match="needs 'from' and 'to'"):
+        plan_spec.parse_spec({"goals": [{"kind": "lower_hr"}], "constraints": {
+            "blackouts": [{"reason": "travel"}]}})
+
+
+def test_rejects_blackout_missing_to_key():
+    with pytest.raises(PlanSpecError, match="needs 'from' and 'to'"):
+        plan_spec.parse_spec({"goals": [{"kind": "lower_hr"}], "constraints": {
+            "blackouts": [{"start": "2026-08-20", "end": "2026-08-01"}]}})
+
+
+def test_rejects_non_numeric_days_per_week():
+    with pytest.raises(PlanSpecError, match="days_per_week must be an integer"):
+        plan_spec.parse_spec({"goals": [{"kind": "lower_hr"}],
+                              "constraints": {"days_per_week": "three"}})
+
+
+def test_rejects_non_numeric_minutes_available():
+    with pytest.raises(PlanSpecError, match="minutes_available.*must be a number"):
+        plan_spec.parse_spec({"goals": [{"kind": "lower_hr"}], "constraints": {
+            "preferred_days": ["Tue"],
+            "minutes_available": {"Tue": "sixty"}}})
+
+
+def test_accepts_numeric_days_per_week_as_float_or_numeric_string():
+    spec_float = plan_spec.parse_spec({"goals": [{"kind": "lower_hr"}],
+                                       "constraints": {"days_per_week": 3.0}})
+    assert spec_float.constraints.days_per_week == 3
+
+    spec_str = plan_spec.parse_spec({"goals": [{"kind": "lower_hr"}],
+                                     "constraints": {"days_per_week": "3"}})
+    assert spec_str.constraints.days_per_week == 3
 
 
 def test_rejects_non_iso_target_date():

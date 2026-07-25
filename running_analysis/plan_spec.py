@@ -48,10 +48,6 @@ class PlanSpec:
     goals: tuple[Goal, ...]
     constraints: Constraints
 
-    @property
-    def primary(self) -> Goal:
-        return self.goals[0]
-
 
 def _require(condition, message: str) -> None:
     if not condition:
@@ -68,6 +64,22 @@ def _parse_date(value, field_name: str) -> date:
 
 def _normalize_day(name) -> str:
     return str(name).strip()[:3].title()
+
+
+def _to_int(value, field_name: str) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise PlanSpecError(
+            f"{field_name} must be an integer, got {value!r}") from exc
+
+
+def _to_float(value, field_name: str) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError) as exc:
+        raise PlanSpecError(
+            f"{field_name} must be a number, got {value!r}") from exc
 
 
 def _count_present(params: dict, *keys: str) -> int:
@@ -118,8 +130,15 @@ def _validate_constraints(c: Constraints) -> None:
         _require(day in WEEKDAYS, f"unknown weekday {day!r} in minutes_available")
 
 
+_TOP_LEVEL_KEYS: frozenset[str] = frozenset({"target_date", "goals", "constraints"})
+
+
 def parse_spec(raw: dict) -> PlanSpec:
     raw = {k: v for k, v in raw.items() if not str(k).startswith("_")}
+    unknown = sorted(set(raw) - _TOP_LEVEL_KEYS)
+    _require(not unknown,
+             f"unknown top-level key(s) {', '.join(unknown)}; expected only "
+             f"{', '.join(sorted(_TOP_LEVEL_KEYS))} (keys starting with _ are ignored)")
 
     goals_raw = raw.get("goals") or []
     _require(len(goals_raw) >= 1, "spec needs at least one goal")
@@ -138,16 +157,21 @@ def parse_spec(raw: dict) -> PlanSpec:
         _parse_date(target_date, "target_date")
 
     c_raw = raw.get("constraints") or {}
+    blackout_entries = c_raw.get("blackouts") or []
+    for b in blackout_entries:
+        _require(isinstance(b, dict) and "from" in b and "to" in b,
+                 "each blackout needs 'from' and 'to' dates, "
+                 f"got {b!r}")
     blackouts = tuple(
         Blackout(from_date=str(b["from"]), to_date=str(b["to"]),
                  reason=str(b.get("reason", "")))
-        for b in (c_raw.get("blackouts") or [])
+        for b in blackout_entries
     )
     constraints = Constraints(
-        days_per_week=int(c_raw.get("days_per_week", 3)),
+        days_per_week=_to_int(c_raw.get("days_per_week", 3), "days_per_week"),
         preferred_days=tuple(_normalize_day(d)
                              for d in (c_raw.get("preferred_days") or ())),
-        minutes_available={_normalize_day(k): float(v)
+        minutes_available={_normalize_day(k): _to_float(v, f"minutes_available[{k!r}]")
                            for k, v in (c_raw.get("minutes_available") or {}).items()},
         blackouts=blackouts,
     )
