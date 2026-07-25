@@ -516,18 +516,23 @@ def test_plan_reconciles_a_checkpoint_day_with_its_detail_entry(tmp_path):
         assert bool(rows.iloc[0]["recommended"])
 
 
-def test_checkpoint_pace_stays_consistent_with_its_own_predicted_time_after_a_blackout(tmp_path):
-    # NEW-18: a checkpoint's PREDICTED time/pace (checkpoints.py) comes from
-    # `fitness` projected to the checkpoint's own date -- never from a
-    # week's possibly re-anchored/decaying `day_vdot` (week_builder's I6/
-    # NEW-9 mechanism). Prescribing the checkpoint's SESSION from `day_vdot`
-    # instead let the two disagree after a blackout: the runner would be
-    # told to hit a pace inconsistent with the very time the plan predicts
-    # for that same checkpoint.
+def test_checkpoint_pace_band_brackets_its_own_predicted_pace_after_a_blackout(tmp_path):
+    # C (was NEW-18, now updated to assert the CORRECTED intent): a
+    # checkpoint's prescribed pace band must derive from its OWN
+    # predicted_pace_s_per_km (+/- a pace tolerance converted from
+    # tolerance_s over its own distance) -- never a Daniels "T" zone, which
+    # the previous wave of this test pinned by mistake (the design spec's
+    # session table calls the checkpoint kind's intensity "race effort", and
+    # a runner following the T-zone band was guaranteed to "miss" the very
+    # prediction the checkpoint exists to verify, by 8-15%).
+    #
+    # H: this also confirms the prediction (and therefore the band) survives
+    # a preceding qualifying blackout using the SAME re-anchored VDOT the
+    # rest of that week's sessions use, rather than assuming unbroken
+    # training straight through it.
     import dataclasses
-    from datetime import timedelta as dt_timedelta
     from running_analysis.config import DEFAULTS
-    from running_analysis import scenarios, zones, athlete, loaders, week_builder, plan_spec as plan_spec_mod
+    from running_analysis import scenarios, zones, athlete, loaders, checkpoints as checkpoints_mod
 
     data_dir = tmp_path / "data"
     _make_higher_volume_pred_data(data_dir)
@@ -538,7 +543,7 @@ def test_checkpoint_pace_stays_consistent_with_its_own_predicted_time_after_a_bl
                         "preferred_days": ["Tue", "Thu", "Sat", "Sun"],
                         "minutes_available": {"Tue": 60, "Thu": 60, "Sat": 150, "Sun": 90},
                         # A qualifying-length blackout in week 1, well before
-                        # the week-3 checkpoint, so that week's day_vdot is
+                        # the week-3 checkpoint, so that week's VDOT is
                         # re-anchored (and, post-NEW-9, still mid-recovery).
                         "blackouts": [{"from": "2026-07-28", "to": "2026-08-05"}]},
     })
@@ -553,29 +558,31 @@ def test_checkpoint_pace_stays_consistent_with_its_own_predicted_time_after_a_bl
     cp_date = next(iter(common))
     detail_row = detail_df[(detail_df["date"] == cp_date)
                           & (detail_df["kind"] == "checkpoint")].iloc[0]
-    week_index = int(checkpoints_df[checkpoints_df["date"] == cp_date]["week"].iloc[0])
+    cp_row = checkpoints_df[checkpoints_df["date"] == cp_date].iloc[0]
 
-    # Independently recompute the vdot the checkpoint's own prediction used.
+    predicted_pace = cp_row["predicted_pace_s_per_km"]
+    pace_tolerance = cp_row["tolerance_s"] / (cp_row["distance_m"] / 1000.0)
+    expected_lo = predicted_pace - pace_tolerance
+    expected_hi = predicted_pace + pace_tolerance
+    assert detail_row["pace_lo_s_per_km"] == pytest.approx(expected_lo, abs=0.5)
+    assert detail_row["pace_hi_s_per_km"] == pytest.approx(expected_hi, abs=0.5)
+    # the band must bracket the very prediction the checkpoint exists to test
+    assert detail_row["pace_lo_s_per_km"] <= predicted_pace <= detail_row["pace_hi_s_per_km"]
+
+    # And confirm the fix actually matters here: the OLD (T-zone) band at
+    # this checkpoint's own re-anchored VDOT would have been a meaningfully
+    # different, and WRONG, bracket.
     activities = loaders.load_activities(data_dir)
     wellness = loaders.load_wellness(data_dir)
     profile = athlete.derive_profile(activities, wellness, cfg)
     fitness, ref, cs_fit = cli._predict_context(activities, profile, "2026-07-27", cfg)
-    checkpoint_vdot, _, _ = scenarios.project_vdot(fitness, "2026-07-27", cp_date, cfg)
-    expected_lo, expected_hi = zones.pace_zones(checkpoint_vdot)["T"]
-    assert detail_row["pace_lo_s_per_km"] == pytest.approx(expected_lo, abs=0.5)
-    assert detail_row["pace_hi_s_per_km"] == pytest.approx(expected_hi, abs=0.5)
-
-    # And confirm the fix actually matters here: the week's separately
-    # re-anchored/decaying day_vdot gives a MEANINGFULLY DIFFERENT bracket,
-    # so using it instead (the pre-fix behavior) would have disagreed.
+    from running_analysis import plan_spec as plan_spec_mod
     loaded_spec = plan_spec_mod.load_plan_spec(spec)
     blackouts = plan_spec_mod.blackout_dates(loaded_spec.constraints)
-    week_start = week_builder.week_start_for("2026-07-27") + dt_timedelta(
-        days=7 * (week_index - 1))
-    day_vdot, note = week_builder.vdot_for_week(week_start, fitness.vdot, blackouts, cfg)
-    assert note is not None  # sanity: the blackout really did re-anchor this week
-    day_lo, day_hi = zones.pace_zones(day_vdot)["T"]
-    assert (day_lo, day_hi) != pytest.approx((expected_lo, expected_hi))
+    reanchored = checkpoints_mod.reanchor_fitness_for_date(fitness, cp_date, blackouts, cfg)
+    checkpoint_vdot, _, _ = scenarios.project_vdot(reanchored, "2026-07-27", cp_date, cfg)
+    old_t_lo, old_t_hi = zones.pace_zones(checkpoint_vdot)["T"]
+    assert (old_t_lo, old_t_hi) != pytest.approx((expected_lo, expected_hi))
 
 
 def test_plan_re_anchors_vdot_after_a_qualifying_blackout(tmp_path):
@@ -664,6 +671,41 @@ def test_checkpoint_options_offer_an_easier_alternative_on_red_readiness():
     assert not options[0].recommended
     assert any(o.recommended for o in options)
     assert any(o.session.kind != "checkpoint" for o in options)
+
+
+def test_checkpoint_options_never_shrinks_the_goal_race():
+    # A: unlike an ordinary checkpoint, the goal race is never routed through
+    # week_builder._fit_to_budget -- a marathon on a day whose declared
+    # minutes_available is small must still be prescribed at its full
+    # distance, with a warning naming the conflict instead of a shortened
+    # race.
+    checkpoint = _fake_checkpoint(distance_m=21097.5, is_goal_race=True)
+    options, warning = cli._checkpoint_options(
+        checkpoint, 45.0, _profile(), cli.DEFAULTS, minutes=75.0, band="green")
+    assert len(options) == 1
+    assert options[0].session.distance_m == pytest.approx(21097.5)
+    assert options[0].recommended
+    assert warning is not None
+    assert "shrunk" not in warning
+    assert "75" in warning or "budget" in warning.lower()
+
+
+def test_checkpoint_options_goal_race_stays_recommended_on_red_readiness():
+    # B: readiness never un-recommends the goal race, and a red band must not
+    # suggest skipping it or moving it to "a fresher day" -- there is no
+    # fresher day for a fixed-date race.
+    checkpoint = _fake_checkpoint(distance_m=10000.0, is_goal_race=True)
+    options, warning = cli._checkpoint_options(
+        checkpoint, 45.0, _profile(), cli.DEFAULTS, minutes=120.0, band="red")
+    assert len(options) == 1
+    assert options[0].recommended
+    assert options[0].session.kind == "checkpoint"
+    # the old (wrong) wording told the runner to treat the race as
+    # unverified or move it to "a fresher day" -- nonsense for a fixed-date
+    # event; the new wording only ever advises adjusting expectations
+    assert "fresher day" not in options[0].rationale.lower()
+    assert "unverified" not in options[0].rationale.lower()
+    assert "adjust" in options[0].rationale.lower()
 
 
 def test_checkpoint_options_on_green_readiness_recommend_the_time_trial():

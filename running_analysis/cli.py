@@ -14,6 +14,7 @@ from . import (
     reports, charts, race_fitness, race_models, pacing, scenarios, predict_reports,
     plan_spec, goals as goals_mod, feasibility, periodization,
     week_builder, readiness, day_options, checkpoints, plan_reports, efficiency,
+    sessions as sessions_mod,
 )
 from .config import DEFAULTS, STANDARD_DISTANCES, AnalysisConfig
 
@@ -371,12 +372,55 @@ def _checkpoint_options(checkpoint, vdot, profile, cfg, minutes, band):
     NEW-15: a red-readiness day must not leave "race a time trial" as the
     runner's only instruction -- offer an easier/defer alternative too,
     consistent with how `day_options.options_for` treats a red band.
+
+    C: the session's pace band is derived from THIS checkpoint's own
+    `predicted_pace_s_per_km` (+/- a pace tolerance converted from
+    `tolerance_s` over the checkpoint's own distance), not a Daniels zone --
+    otherwise the same page can prescribe a band the checkpoint's own
+    forecast guarantees a "miss" against.
+
+    A/B: the goal race is never routed through the day's time-budget shrink,
+    and never demoted with `recommended=False` -- unlike an ordinary
+    checkpoint, its date is fixed and there is no "fresher day" to move a
+    race to.
     """
-    session, warning = week_builder._fit_to_budget(
-        "checkpoint", checkpoint.distance_m, minutes, vdot, profile, cfg)
     label = "Goal race" if checkpoint.is_goal_race else "Scheduled checkpoint"
     rationale = (f"{label}: time trial at {checkpoint.distance_m / 1000:.1f} km, "
                 "the plan's forecast for this date.")
+    pace_tolerance_s_per_km = (
+        checkpoint.tolerance_s / (checkpoint.distance_m / 1000.0)
+        if checkpoint.distance_m else None)
+
+    if checkpoint.is_goal_race:
+        # A: a race is not a training day -- it is not shortened to fit
+        # whatever `minutes_available` happens to be declared for its date.
+        session = sessions_mod.build_session(
+            "checkpoint", checkpoint.distance_m, vdot, profile, cfg,
+            predicted_pace_s_per_km=checkpoint.predicted_pace_s_per_km,
+            pace_tolerance_s_per_km=pace_tolerance_s_per_km)
+        warning = None
+        if minutes and session.duration_s > minutes * 60.0:
+            warning = (
+                f"Goal race on {checkpoint.date} ({checkpoint.distance_m / 1000:.1f} km, "
+                f"predicted {session.duration_s / 60:.0f} min) exceeds the "
+                f"{minutes:.0f}-minute budget declared for this day; a race is "
+                "never shortened to fit a training day's time budget -- clear "
+                "the time for it, or correct minutes_available for this date.")
+        # B: readiness never un-recommends the goal race, and a red band gets
+        # an expectations note instead of the "run easy / defer" alternative
+        # offered to an ordinary checkpoint (there is no fresher day to move
+        # a fixed-date race to).
+        if band == "red":
+            rationale += (
+                " Readiness is low today; if that holds on race morning, "
+                "adjust expectations toward the slower end of the predicted "
+                "range rather than skipping the race.")
+        return [day_options.SessionOption("A", session, rationale, True)], warning
+
+    session, warning = week_builder._fit_to_budget(
+        "checkpoint", checkpoint.distance_m, minutes, vdot, profile, cfg,
+        predicted_pace_s_per_km=checkpoint.predicted_pace_s_per_km,
+        pace_tolerance_s_per_km=pace_tolerance_s_per_km)
     recommended = band != "red"
     options = [day_options.SessionOption("A", session, rationale, recommended)]
     if band == "red":

@@ -13,7 +13,10 @@ from .config import DEFAULTS, AnalysisConfig
 from .athlete import AthleteProfile
 from . import zones
 
-# Daniels training zone per session kind.
+# Daniels training zone per session kind. "checkpoint"'s design intent is
+# "race effort" (its own predicted pace), not the T zone -- T is only the
+# fallback `zone_pace`/`build_session` fall back to when no predicted pace is
+# supplied (see `build_session`'s `predicted_pace_s_per_km` parameter, C).
 _ZONE_FOR_KIND: dict[str, str] = {
     "recovery": "E", "easy": "E", "long": "E", "marathon_pace": "M",
     "threshold": "T", "intervals": "I", "reps": "R", "checkpoint": "T",
@@ -150,6 +153,20 @@ def _rep_and_recovery_seconds(kind: str, cfg: AnalysisConfig) -> tuple[float, fl
     return rep, rep * cfg.plan_rep_recovery_ratio
 
 
+def _checkpoint_segments(target_m, predicted_pace_s_per_km, pace_tolerance_s_per_km):
+    """A checkpoint's segment is bracketed around its OWN predicted pace, not
+    a Daniels training zone (C): the checkpoint exists to verify a specific
+    forecast, so the band the runner is told to hold must bracket the very
+    time that forecast predicts, not the T-zone pace that happens to share a
+    row in `zones.pace_zones`.
+    """
+    tol = pace_tolerance_s_per_km or 0.0
+    pace_lo = max(predicted_pace_s_per_km - tol, 1.0)  # faster bound
+    pace_hi = predicted_pace_s_per_km + tol            # slower bound
+    duration = target_m / 1000.0 * predicted_pace_s_per_km
+    return (Segment("work", 1, target_m, duration, pace_lo, pace_hi),)
+
+
 def _continuous_segments(kind, target_m, vdot, cfg, mp_tail):
     pace_lo, pace_hi = zone_pace(kind, vdot, cfg)
     pace_mid = _mid(pace_lo, pace_hi, cfg)
@@ -204,13 +221,28 @@ def _label(kind: str, segments, distance_m, cfg) -> str:
 
 def build_session(kind: str, target_m: float, vdot, profile: AthleteProfile,
                   cfg: AnalysisConfig = DEFAULTS, mp_tail: bool = False,
-                  notes: tuple[str, ...] = ()) -> Session:
-    """One concrete session of `kind` sized to about `target_m` metres."""
+                  notes: tuple[str, ...] = (),
+                  predicted_pace_s_per_km: float | None = None,
+                  pace_tolerance_s_per_km: float | None = None) -> Session:
+    """One concrete session of `kind` sized to about `target_m` metres.
+
+    `predicted_pace_s_per_km`/`pace_tolerance_s_per_km` are consulted only for
+    `kind == "checkpoint"` (C): a checkpoint's pace band is bracketed around
+    its OWN predicted time, converted from `Checkpoint.tolerance_s` by the
+    caller, rather than drawn from a Daniels zone. When omitted -- the only
+    other caller today is a bare `build_session("checkpoint", ...)` with no
+    checkpoint context available -- the session falls back to Daniels' "T"
+    (threshold/race-effort) zone as a sensible default.
+    """
     if kind == "rest":
         return Session("rest", "Rest", (), 0.0, 0.0, None, None, None, None,
                        0.0, notes)
 
-    if kind in CONTINUOUS_KINDS or kind == "checkpoint":
+    is_predicted_checkpoint = kind == "checkpoint" and predicted_pace_s_per_km is not None
+    if is_predicted_checkpoint:
+        segments = _checkpoint_segments(target_m, predicted_pace_s_per_km,
+                                        pace_tolerance_s_per_km)
+    elif kind in CONTINUOUS_KINDS or kind == "checkpoint":
         segments = _continuous_segments(kind, target_m, vdot, cfg, mp_tail)
     else:
         segments = _interval_segments(kind, target_m, vdot, cfg)
@@ -218,7 +250,11 @@ def build_session(kind: str, target_m: float, vdot, profile: AthleteProfile,
     distance_m = sum(seg.reps * seg.distance_m for seg in segments)
     duration_s = sum(seg.reps * seg.duration_s for seg in segments)
 
-    pace_lo, pace_hi = zone_pace(kind, vdot, cfg)
+    if is_predicted_checkpoint:
+        pace_lo = segments[0].pace_lo_s_per_km
+        pace_hi = segments[0].pace_hi_s_per_km
+    else:
+        pace_lo, pace_hi = zone_pace(kind, vdot, cfg)
     # A faster pace (smaller sec/km) costs a higher HR, so the bounds cross over.
     hr_hi = hr_for_pace(pace_lo, vdot, profile, cfg)
     hr_lo = hr_for_pace(pace_hi, vdot, profile, cfg)

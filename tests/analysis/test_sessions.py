@@ -129,7 +129,15 @@ def test_labels_describe_the_structure():
     assert "km" in sessions.build_session("easy", 8000.0, _VDOT, _profile()).label
 
 
-def test_checkpoint_kind_is_a_single_continuous_work_segment_at_t_pace():
+def test_checkpoint_kind_falls_back_to_t_pace_without_a_predicted_pace():
+    # C changed the checkpoint kind's PRIMARY pace source to the checkpoint's
+    # own predicted_pace_s_per_km (design spec: checkpoint intensity is "race
+    # effort", i.e. its own forecast, not a Daniels zone) -- but a bare
+    # `build_session("checkpoint", ...)` call with no checkpoint context
+    # available (there is none besides `week_builder._fit_to_budget`, which
+    # always has one) still needs a sensible default, so it falls back to the
+    # T zone this test now names explicitly as the FALLBACK, not the primary
+    # behaviour.
     s = sessions.build_session("checkpoint", 10000.0, _VDOT, _profile())
     assert len(s.segments) == 1
     assert s.segments[0].role == "work"
@@ -139,6 +147,48 @@ def test_checkpoint_kind_is_a_single_continuous_work_segment_at_t_pace():
     assert s.pace_hi_s_per_km == pytest.approx(t_hi)
     assert s.segments[0].pace_lo_s_per_km == pytest.approx(t_lo)
     assert s.segments[0].pace_hi_s_per_km == pytest.approx(t_hi)
+
+
+def test_checkpoint_kind_uses_its_own_predicted_pace_band_when_given():
+    # C: the checkpoint's session must be bracketed around ITS OWN predicted
+    # pace (converted from a time tolerance over its own distance), not a
+    # Daniels zone -- otherwise a runner following the prescribed band is
+    # guaranteed to "miss" the very prediction the checkpoint exists to test.
+    predicted_pace = 270.0  # 22:30 for a 5K, e.g.
+    tolerance_s = 60.0      # +/- 1 minute over the checkpoint distance
+    pace_tolerance = tolerance_s / (5000.0 / 1000.0)
+    s = sessions.build_session(
+        "checkpoint", 5000.0, _VDOT, _profile(),
+        predicted_pace_s_per_km=predicted_pace,
+        pace_tolerance_s_per_km=pace_tolerance)
+    assert len(s.segments) == 1
+    assert s.distance_m == pytest.approx(5000.0)
+    assert s.pace_lo_s_per_km == pytest.approx(predicted_pace - pace_tolerance)
+    assert s.pace_hi_s_per_km == pytest.approx(predicted_pace + pace_tolerance)
+    # the band must bracket the prediction itself
+    assert s.pace_lo_s_per_km <= predicted_pace <= s.pace_hi_s_per_km
+    assert s.duration_s == pytest.approx(5000.0 / 1000.0 * predicted_pace)
+    # and it must genuinely differ from the T-zone fallback -- confirming
+    # the fix actually changes behaviour, not just plumbing that's never hit
+    t_lo, t_hi = zones.pace_zones(_VDOT)["T"]
+    assert (s.pace_lo_s_per_km, s.pace_hi_s_per_km) != pytest.approx((t_lo, t_hi))
+
+
+def test_checkpoint_hr_band_stays_consistent_with_its_predicted_pace_band():
+    # The HR band must invert via the existing `hr_for_pace` relation applied
+    # to the SAME pace bounds the checkpoint session now uses -- not a
+    # separately-sourced T-zone HR band.
+    predicted_pace = 300.0
+    pace_tolerance = 10.0
+    profile = _profile()
+    s = sessions.build_session(
+        "checkpoint", 10000.0, _VDOT, profile,
+        predicted_pace_s_per_km=predicted_pace,
+        pace_tolerance_s_per_km=pace_tolerance)
+    expected_hi = sessions.hr_for_pace(s.pace_lo_s_per_km, _VDOT, profile)
+    expected_lo = sessions.hr_for_pace(s.pace_hi_s_per_km, _VDOT, profile)
+    assert s.hr_hi == pytest.approx(expected_hi)
+    assert s.hr_lo == pytest.approx(expected_lo)
 
 
 def test_est_trimp_is_segment_weighted_not_charged_at_work_hr_throughout():

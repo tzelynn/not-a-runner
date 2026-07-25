@@ -454,3 +454,19 @@ def test_build_week_sessions_use_the_re_anchored_vdot():
     full_long = next(d.session for d in _sessions_of(week_full) if d.session.kind == "long")
     lowered_long = next(d.session for d in _sessions_of(week_lowered) if d.session.kind == "long")
     assert lowered_long.pace_lo_s_per_km > full_long.pace_lo_s_per_km  # slower
+
+
+def test_fit_to_budget_checkpoint_pace_band_survives_a_shrink():
+    # C: a checkpoint shrunk to fit a tight time budget must still be
+    # bracketed around its OWN predicted pace, not silently fall back to a
+    # Daniels zone once `_fit_to_budget` starts rescaling the distance.
+    predicted_pace = 280.0
+    pace_tolerance = 8.0
+    session, warning = week_builder._fit_to_budget(
+        "checkpoint", 21097.5, 60.0, _VDOT, _profile(), DEFAULTS,
+        predicted_pace_s_per_km=predicted_pace,
+        pace_tolerance_s_per_km=pace_tolerance)
+    assert warning is not None and "shrunk" in warning
+    assert session.distance_m < 21097.5  # it really did shrink
+    assert session.pace_lo_s_per_km == pytest.approx(predicted_pace - pace_tolerance)
+    assert session.pace_hi_s_per_km == pytest.approx(predicted_pace + pace_tolerance)

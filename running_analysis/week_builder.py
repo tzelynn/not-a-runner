@@ -206,7 +206,8 @@ def _hard_work_m(session: sessions_mod.Session) -> float:
 _SHRINK_MAX_ITERS = 8
 
 
-def _fit_to_budget(kind, target_m, minutes, vdot, profile, cfg, mp_tail=False):
+def _fit_to_budget(kind, target_m, minutes, vdot, profile, cfg, mp_tail=False,
+                   predicted_pace_s_per_km=None, pace_tolerance_s_per_km=None):
     """Build a session, shrinking it if it overruns the day's time budget.
 
     Continuous kinds (recovery/easy/long/marathon_pace) scale duration linearly
@@ -215,9 +216,16 @@ def _fit_to_budget(kind, target_m, minutes, vdot, profile, cfg, mp_tail=False):
     distance, work is floored at `plan_min_work_m`, and reps are quantized to
     whole repeats -- so a single rescale can still land over budget. Iterate
     the rescale (bounded) until it converges within budget.
+
+    `predicted_pace_s_per_km`/`pace_tolerance_s_per_km` pass straight through
+    to `sessions.build_session` for `kind == "checkpoint"` (C) -- the pace
+    band brackets the checkpoint's own predicted time at whatever distance it
+    ends up built at, shrunk or not.
     """
-    session = sessions_mod.build_session(kind, target_m, vdot, profile, cfg,
-                                         mp_tail=mp_tail)
+    session = sessions_mod.build_session(
+        kind, target_m, vdot, profile, cfg, mp_tail=mp_tail,
+        predicted_pace_s_per_km=predicted_pace_s_per_km,
+        pace_tolerance_s_per_km=pace_tolerance_s_per_km)
     budget_s = minutes * 60.0
     if session.duration_s <= budget_s or session.duration_s <= 0:
         return session, None
