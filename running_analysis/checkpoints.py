@@ -1,0 +1,119 @@
+"""Checkpoint time trials: falsifiable forecasts along the plan.
+
+Each checkpoint's predicted time is projected to the checkpoint's OWN date, not
+today, so the runner can verify the plan is working (or find out that it isn't).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .config import DEFAULTS, AnalysisConfig
+from .athlete import AthleteProfile
+from .goals import GoalTarget
+from .race_fitness import CurrentFitness
+from . import scenarios, sessions as sessions_mod
+
+_QUALITY_KINDS = ("threshold", "intervals", "reps")
+
+
+@dataclass(frozen=True)
+class Checkpoint:
+    date: str
+    week_index: int
+    distance_m: float
+    predicted_time_s: float
+    predicted_pace_s_per_km: float
+    predicted_avg_hr: float | None
+    low_time_s: float
+    high_time_s: float
+    tolerance_s: float
+    is_goal_race: bool
+    notes: tuple[str, ...] = ()
+
+
+def checkpoint_distance_for(goal_distance_m, week_long_run_m=None, kind=None,
+                            cfg: AnalysisConfig = DEFAULTS) -> float:
+    """The largest candidate distance at or below half the goal distance.
+
+    Endurance goals check the week's long run instead -- the thing being trained
+    is duration on feet, not a shorter time trial.
+    """
+    if kind == "endurance_target" and week_long_run_m:
+        return float(week_long_run_m)
+    if not goal_distance_m:
+        return cfg.plan_min_checkpoint_m
+    half = float(goal_distance_m) / 2.0
+    candidates = [d for d in cfg.plan_checkpoint_distances_m if d <= half]
+    return max(candidates) if candidates else cfg.plan_min_checkpoint_m
+
+
+def _checkpoint_day(week) -> str:
+    """The week's first quality day, else its long-run day, else its first run."""
+    runs = [d for d in week.days if d.session is not None and d.session.kind != "rest"]
+    if not runs:
+        return week.start_date
+    for day in runs:
+        if day.session.kind in _QUALITY_KINDS:
+            return day.date
+    for day in runs:
+        if day.session.kind == "long":
+            return day.date
+    return runs[0].date
+
+
+def _long_run_m(week) -> float | None:
+    longs = [d.session.distance_m for d in week.days
+             if d.session is not None and d.session.kind == "long"]
+    return max(longs) if longs else None
+
+
+def _predict(distance_m, fitness, today, when, profile, cs_fit, ref_effort,
+             cfg, week_index, is_goal_race, notes=()) -> Checkpoint:
+    projection = scenarios.project_to_date(
+        fitness, today, when, distance_m, cfg, cs_fit, ref_effort)
+    time_s = projection.mid.central_time_s
+    pace = time_s / (distance_m / 1000.0)
+    projected_vdot, _, _ = scenarios.project_vdot(fitness, today, when, cfg)
+    return Checkpoint(
+        date=str(when),
+        week_index=week_index,
+        distance_m=distance_m,
+        predicted_time_s=time_s,
+        predicted_pace_s_per_km=pace,
+        predicted_avg_hr=sessions_mod.hr_for_pace(pace, projected_vdot, profile, cfg),
+        low_time_s=projection.low_time_s,
+        high_time_s=projection.high_time_s,
+        tolerance_s=(projection.high_time_s - projection.low_time_s) / 2.0,
+        is_goal_race=is_goal_race,
+        notes=notes,
+    )
+
+
+def schedule_checkpoints(weeks, goal_target: GoalTarget, fitness: CurrentFitness,
+                         today, profile: AthleteProfile, target_date=None,
+                         cs_fit=None, ref_effort=None,
+                         cfg: AnalysisConfig = DEFAULTS) -> list[Checkpoint]:
+    if fitness.vdot is None or not weeks:
+        return []
+
+    out: list[Checkpoint] = []
+    for week in weeks:
+        if week.index % cfg.plan_checkpoint_every_weeks != 0:
+            continue
+        if week.phase_name == "taper":
+            continue  # racing into a taper defeats its purpose
+        distance_m = checkpoint_distance_for(
+            goal_target.distance_m, _long_run_m(week), goal_target.kind, cfg)
+        out.append(_predict(
+            distance_m, fitness, today, _checkpoint_day(week), profile,
+            cs_fit, ref_effort, cfg, week.index, False,
+            notes=("Run this as a genuine time trial on a flat route; a result "
+                   "outside the tolerance means the plan needs retuning.",)))
+
+    if target_date is not None and goal_target.distance_m:
+        out.append(_predict(
+            float(goal_target.distance_m), fitness, today, target_date, profile,
+            cs_fit, ref_effort, cfg, weeks[-1].index, True,
+            notes=("Goal race.",)))
+
+    return out
