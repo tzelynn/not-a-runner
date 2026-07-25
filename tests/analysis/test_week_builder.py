@@ -247,6 +247,81 @@ def test_no_preferred_days_quality_spacing_is_satisfiable_over_many_weeks():
     assert dropped <= 1
 
 
+# --- NEW-4/NEW-5: below ~8 km/week, an irreducible quality-session floor
+# used to make the "long run" no longer the longest run and the week run
+# 30-77% hard, with a warning claiming a scale-back that never happened. ---
+
+@pytest.mark.parametrize("volume_m", [2000.0, 4000.0, 6000.0, 8000.0, 10000.0])
+def test_low_volume_weeks_keep_the_long_run_longest_and_bound_the_hard_fraction(volume_m):
+    week = _build(volume_m=volume_m)
+    runs = _sessions_of(week)
+    assert runs
+    longest = max(runs, key=lambda d: d.session.distance_m)
+    long_day = next(d for d in runs if d.session.kind == "long")
+    # The long run must always be at least as long as every other session --
+    # a "long run" that isn't the week's longest run is a contradiction.
+    assert long_day.session.distance_m == pytest.approx(longest.session.distance_m) \
+        or long_day.session.distance_m >= max(
+            d.session.distance_m for d in runs if d is not long_day) - 1e-6
+    hard = sum(seg.reps * seg.distance_m for d in runs
+              if d.session.kind in ("threshold", "intervals", "reps")
+              for seg in d.session.segments if seg.role == "work")
+    total = sum(d.session.distance_m for d in runs)
+    if total > 0:
+        assert hard / total <= (1.0 - DEFAULTS.plan_easy_volume_frac) + 1e-6
+
+
+def test_eighty_twenty_scale_back_message_only_fires_when_it_actually_worked():
+    # NEW-5: the "scaled back to restore the 80/20 split" message must only
+    # ever describe a scale-back that genuinely reduced the hard volume
+    # (crossed an integer-rep-count boundary), not a rescale that re-floors
+    # to the identical session. This scenario has enough per-day time budget
+    # (90 min) relative to volume that the rescale actually drops a rep.
+    generous = _constraints(
+        days_per_week=4, preferred_days=("Tue", "Thu", "Sat", "Sun"),
+        minutes_available={"Tue": 90.0, "Thu": 90.0, "Sat": 150.0, "Sun": 90.0})
+    emphasis = {"easy": 0.30, "long": 0.15, "threshold": 0.20,
+               "intervals": 0.25, "reps": 0.10, "marathon_pace": 0.0}
+    week = week_builder.build_week(
+        1, Phase("peak", 4, 3), 40000.0, emphasis, generous, _VDOT, _profile(),
+        _MONDAY, frozenset())
+    assert week.quality_count == 2
+    assert any("scaled back to restore the 80/20 split" in w for w in week.warnings)
+    assert not any("instead of a scale-back that could not actually reduce" in w
+                  for w in week.warnings)
+
+
+def test_eighty_twenty_drop_message_fires_when_scale_back_cannot_help():
+    # Same emphasis/phase, but a smaller per-day time budget (60 min) means
+    # both quality sessions are already floor-locked by the time budget --
+    # scaling their target further cannot change the built session at all,
+    # so the honest outcome is a drop, not a claimed fix.
+    tight = _constraints(
+        days_per_week=4, preferred_days=("Tue", "Thu", "Sat", "Sun"),
+        minutes_available={"Tue": 60.0, "Thu": 60.0, "Sat": 150.0, "Sun": 60.0})
+    emphasis = {"easy": 0.30, "long": 0.15, "threshold": 0.20,
+               "intervals": 0.25, "reps": 0.10, "marathon_pace": 0.0}
+    week = week_builder.build_week(
+        1, Phase("peak", 4, 3), 25000.0, emphasis, tight, _VDOT, _profile(),
+        _MONDAY, frozenset())
+    assert any("instead of a scale-back that could not actually reduce" in w
+              for w in week.warnings)
+    assert not any("were scaled back to restore the 80/20 split" in w
+                  for w in week.warnings)
+
+
+def test_low_volume_week_drops_quality_rather_than_violate_the_long_run_cap():
+    # At 2 km/week a threshold session's irreducible floor (~1.6 km) would
+    # dwarf a long run sized off 30% of the week -- the quality session must
+    # be dropped (an honestly-prescribed all-easy week), not silently
+    # scheduled longer than the long run.
+    week = _build(volume_m=2000.0)
+    runs = _sessions_of(week)
+    assert week.quality_count == 0
+    assert all(d.session.kind not in ("threshold", "intervals", "reps") for d in runs)
+    assert any("too low to fit" in w for w in week.warnings)
+
+
 def test_no_vdot_still_produces_a_week():
     week = _build(vdot=None)
     assert _sessions_of(week)
@@ -269,16 +344,38 @@ def test_vdot_for_week_unaffected_by_a_short_or_future_blackout():
 
 
 def test_vdot_for_week_re_anchors_after_a_qualifying_blackout():
+    import math
     from running_analysis import scenarios
-    week_start = date(2026, 8, 24)
     blackout_start = date(2026, 8, 3)
     length = DEFAULTS.plan_blackout_detrain_days  # exactly qualifying
     blackout = frozenset(blackout_start + timedelta(days=i) for i in range(length))
+    latest_end = blackout_start + timedelta(days=length - 1)
+    # NEW-9: the re-anchor decays back toward the pre-blackout VDOT as
+    # training resumes -- one full week after the blackout ends, only a
+    # fraction of the immediate post-blackout detraining remains.
+    week_start = latest_end + timedelta(days=7)
     vdot, note = week_builder.vdot_for_week(week_start, 45.0, blackout)
-    expected = scenarios.detrained_vdot(45.0, length)
+    detrained = scenarios.detrained_vdot(45.0, length)
+    expected = 45.0 - (45.0 - detrained) * math.exp(
+        -1.0 / DEFAULTS.plan_reanchor_recovery_tau_weeks)
     assert vdot == pytest.approx(expected)
     assert vdot < 45.0
+    assert vdot > detrained  # already partially recovered, one week on
     assert note is not None and "detrained" in note
+
+
+def test_vdot_for_week_recovers_to_near_original_far_after_the_blackout():
+    # NEW-9: the re-anchor must not be permanent -- far enough after the
+    # blackout ended (with training resumed throughout), the prescribed
+    # VDOT must be back at (or very near) the pre-blackout value, and no
+    # longer reported as a re-anchor at all.
+    blackout_start = date(2026, 8, 3)
+    length = DEFAULTS.plan_blackout_detrain_days
+    blackout = frozenset(blackout_start + timedelta(days=i) for i in range(length))
+    far_week_start = blackout_start + timedelta(weeks=52)
+    vdot, note = week_builder.vdot_for_week(far_week_start, 45.0, blackout)
+    assert vdot == pytest.approx(45.0, abs=0.01)
+    assert note is None
 
 
 def test_vdot_for_week_none_base_passes_through():
@@ -295,10 +392,22 @@ def test_shortfall_warning_fires_when_quality_consumes_every_non_long_day():
     # every available day, leaving none free to carry the rest as easy
     # volume. This branch was unreachable before I7 (gated inside `if
     # remaining_days:`, which is empty here).
+    #
+    # NEW-5: at 40000 m/week this same setup pushed both quality sessions'
+    # combined hard volume over the 80/20 budget with no room left to
+    # actually scale them down (both were already at their 60-minute
+    # time-budget floor) -- correctly dropping the lower-priority one now,
+    # rather than silently keeping both over budget, which frees up its day
+    # and no longer exercises the "every day consumed" branch this test
+    # targets. 80000 m/week keeps the same 60-minute per-day floors (so the
+    # quality sessions realize the same distances) while giving the 80/20
+    # budget enough headroom that neither is dropped, isolating the I7
+    # branch this test is actually about.
     constraints = _constraints(days_per_week=3, preferred_days=("Tue", "Thu", "Sat"),
                                minutes_available={"Tue": 60.0, "Thu": 60.0, "Sat": 150.0})
-    week = _build(volume_m=40000.0, phase=Phase("build", 4, 2), constraints=constraints)
-    assert week.volume_m < 40000.0 * (1.0 - DEFAULTS.plan_volume_tolerance_frac)
+    week = _build(volume_m=80000.0, phase=Phase("build", 4, 2), constraints=constraints)
+    assert week.quality_count == 2
+    assert week.volume_m < 80000.0 * (1.0 - DEFAULTS.plan_volume_tolerance_frac)
     assert any("leaving none free to carry the rest as easy volume" in w
               for w in week.warnings)
 

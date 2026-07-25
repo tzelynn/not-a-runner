@@ -167,6 +167,16 @@ class AnalysisConfig:
     plan_blackout_detrain_days: int = 7
     plan_default_session_min: float = 60.0
     plan_min_session_min: float = 20.0
+    # NEW-9: the post-blackout VDOT re-anchor (week_builder.vdot_for_week)
+    # decays back toward the pre-blackout VDOT as training resumes, rather
+    # than staying permanently detrained -- Mujika & Padilla (the same
+    # source cited for the detraining curve itself) describe recovery on a
+    # comparable timescale to the loss. `plan_reanchor_recovery_tau_weeks` is
+    # the exponential time constant (in weeks of resumed training since the
+    # blackout ended); `plan_reanchor_recovered_epsilon` is the VDOT gap
+    # below which recovery is treated as complete (no re-anchor note).
+    plan_reanchor_recovery_tau_weeks: float = 4.0
+    plan_reanchor_recovered_epsilon: float = 0.05
 
     # --- Session structures ---
     plan_warmup_frac: float = 0.20           # of session distance, each end

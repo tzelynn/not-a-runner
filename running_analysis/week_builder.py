@@ -6,6 +6,7 @@ easy volume fills what is left.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import date, timedelta
 
@@ -69,10 +70,17 @@ def vdot_for_week(week_start: date, base_vdot, blackouts: frozenset,
     """The VDOT to prescribe sessions from for the week starting `week_start`.
 
     A blackout run of >= `plan_blackout_detrain_days` that fully ended before
-    this week started means the runner detrained during it; this week (and
-    every week after it, until a later qualifying blackout supersedes it) is
+    this week started means the runner detrained during it; this week is
     re-anchored to the `scenarios.detrain`-adjusted VDOT rather than assuming
     training continued unbroken through the break (Mujika & Padilla 2000).
+
+    NEW-9: that re-anchor DECAYS back toward `base_vdot` as training weeks
+    accumulate since the blackout ended, rather than staying permanently
+    detrained forever (the same cited source describes recovery on a
+    comparable timescale to the loss) -- an exponential return with time
+    constant `plan_reanchor_recovery_tau_weeks`. Once the gap to `base_vdot`
+    is negligible (`plan_reanchor_recovered_epsilon`), recovery is complete
+    and no re-anchor applies at all.
     Returns (vdot, note) -- note is None when no re-anchor applies.
     """
     if base_vdot is None or not blackouts:
@@ -86,10 +94,17 @@ def vdot_for_week(week_start: date, base_vdot, blackouts: frozenset,
     _, latest_end = max(qualifying, key=lambda se: se[1])
     latest_start = next(s for s, e in qualifying if e == latest_end)
     break_days = (latest_end - latest_start).days + 1
-    adjusted = float(scenarios.detrained_vdot(float(base_vdot), break_days, cfg))
-    note = (f"re-anchored to a detrained VDOT {adjusted:.1f} (from {base_vdot:.1f}) "
-           f"after a {break_days}-day blackout")
-    return adjusted, note
+    base_vdot = float(base_vdot)
+    detrained = float(scenarios.detrained_vdot(base_vdot, break_days, cfg))
+    weeks_since = max((week_start - latest_end).days, 0) / 7.0
+    decay = math.exp(-weeks_since / cfg.plan_reanchor_recovery_tau_weeks)
+    recovered = base_vdot - (base_vdot - detrained) * decay
+    if abs(base_vdot - recovered) < cfg.plan_reanchor_recovered_epsilon:
+        return base_vdot, None
+    note = (f"re-anchored to a recovering, detrained VDOT {recovered:.1f} "
+           f"(from {base_vdot:.1f}) after a {break_days}-day blackout "
+           f"({weeks_since:.1f} weeks into recovery)")
+    return recovered, note
 
 
 def _spread_weekday_indices(n: int) -> list[int]:
@@ -283,13 +298,40 @@ def build_week(index: int, phase: Phase, volume_m: float, emphasis: dict,
     other_days = [e for e in available if e[0] != long_entry[0]]
     per_day_target = ((volume_m - long_session.distance_m) / len(other_days)
                       if other_days else 0.0)
+    allowed_hard_m = volume_m * (1.0 - cfg.plan_easy_volume_frac)
+
+    # NEW-4: `sessions.build_session` has an irreducible floor (a threshold
+    # session is at minimum 1 rep x plan_threshold_rep_min, ~1.6 km,
+    # regardless of how small a target it's asked to hit -- warmup/cooldown
+    # shrink toward zero but the work rep does not). Below roughly
+    # 8 km/week that floor alone can land LONGER than the long run, breaking
+    # the "long run is the longest run" invariant. Capping the requested
+    # `target` cannot fix that (the floor ignores how small target is), so
+    # each quality session is checked against that invariant as built, and
+    # dropped -- an honestly-prescribed easy day instead -- rather than
+    # silently scheduled in violation of it. (The 80/20 hard-volume budget
+    # is a WEEKLY total across every quality session, not a per-session
+    # check, so it is enforced afterwards in step 3, where a genuine
+    # scale-back is still tried first before any session is dropped.)
+    dropped_low_volume: list[str] = []
     for kind, entry in zip(wanted, quality_slots):
         target = min(per_day_target, cap_ceiling)
         session, warning = _fit_to_budget(
             kind, target, minutes_by_day[entry[0]], vdot, profile, cfg)
+        if session.distance_m > cap_ceiling + 1e-6:
+            dropped_low_volume.append(kind)
+            continue
         if warning:
             warnings.append(warning)
         built[entry[0]] = (kind, session)
+
+    if dropped_low_volume:
+        warnings.append(
+            f"This week's volume ({volume_m / 1000:.1f} km) is too low to fit "
+            f"{', '.join(dropped_low_volume)} without making a quality "
+            "session longer than the long run, even at its smallest "
+            "possible structure; scheduled as easy running instead this "
+            "week.")
 
     # 3. Enforce Seiler's 80/20 on the volume actually run hard: only `work`
     #    segments count -- a quality session's warmup, recovery jogs and
@@ -304,9 +346,9 @@ def build_week(index: int, phase: Phase, volume_m: float, emphasis: dict,
     quality_entries = [(day, kind, session) for day, (kind, session) in built.items()
                        if kind in _QUALITY_KINDS]
     hard_m = sum(_hard_work_m(session) for _, _, session in quality_entries)
-    allowed_hard_m = volume_m * (1.0 - cfg.plan_easy_volume_frac)
     if quality_entries and hard_m > allowed_hard_m + 1e-6:
         scale = allowed_hard_m / hard_m if hard_m > 0 else 0.0
+        rescaled = []
         for day, kind, session in quality_entries:
             new_target = min(session.distance_m * scale, cap_ceiling)
             new_session, warning = _fit_to_budget(
@@ -314,12 +356,40 @@ def build_week(index: int, phase: Phase, volume_m: float, emphasis: dict,
             if warning:
                 warnings.append(warning)
             built[day] = (kind, new_session)
-        warnings.append(
-            f"Quality sessions carried {hard_m / 1000:.1f} km of hard "
-            f"(work-segment) running, above the "
-            f"{(1.0 - cfg.plan_easy_volume_frac) * 100:.0f}% hard budget for "
-            "this week; quality sessions were scaled back to restore the "
-            "80/20 split.")
+            rescaled.append((day, kind, new_session))
+        new_hard_m = sum(_hard_work_m(session) for _, _, session in rescaled)
+        # NEW-5: rebuilding at a scaled-down target only reduces anything if
+        # the scaled target is still above the session's irreducible floor;
+        # below that, rebuilding re-floors to the SAME session, and claiming
+        # a scale-back happened when nothing actually changed is worse than
+        # admitting it didn't.
+        if new_hard_m < hard_m - 1.0:
+            warnings.append(
+                f"Quality sessions carried {hard_m / 1000:.1f} km of hard "
+                f"(work-segment) running, above the "
+                f"{(1.0 - cfg.plan_easy_volume_frac) * 100:.0f}% hard budget "
+                "for this week; quality sessions were scaled back to "
+                "restore the 80/20 split.")
+        else:
+            # Scaling is a no-op at this volume (every quality session is
+            # already at its structural minimum): drop the lowest-priority
+            # session(s) -- freeing their day for easy volume -- until the
+            # remainder fits, rather than reporting a fix that did not occur.
+            remaining = list(rescaled)
+            dropped_for_ratio: list[str] = []
+            while remaining and sum(_hard_work_m(s) for _, _, s in remaining) > allowed_hard_m + 1e-6:
+                day, kind, _session = remaining.pop()  # lowest priority = last
+                del built[day]
+                dropped_for_ratio.append(kind)
+            if dropped_for_ratio:
+                warnings.append(
+                    f"Quality sessions carried {hard_m / 1000:.1f} km of hard "
+                    f"(work-segment) running, above the "
+                    f"{(1.0 - cfg.plan_easy_volume_frac) * 100:.0f}% hard "
+                    f"budget for this week, even at their smallest possible "
+                    f"structure; dropped {', '.join(dropped_for_ratio)} "
+                    "(scheduled as easy running) instead of a scale-back "
+                    "that could not actually reduce them.")
 
     # 4. Remaining volume as easy running, or recovery the day after a hard
     #    day -- computed from what long/quality ACTUALLY realized (interval
