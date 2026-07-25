@@ -104,6 +104,23 @@ def test_days_since_hard_ramps_up_to_full_recovery():
     assert gap_score(long_ago) == pytest.approx(1.0)
 
 
+def test_no_hard_session_on_record_still_counts_its_full_recovery_score():
+    # M18: activities exist but none crosses the "hard" HRR floor -- the
+    # days_since_hard component's score=1.0 ("fully recovered") must
+    # actually be counted (non-None value, present in `available`,
+    # contributing real weight), not discarded because value was left None.
+    easy_only = pd.DataFrame({
+        "start_time_local": [pd.Timestamp(_TODAY) - pd.Timedelta(days=2)],
+        "distance_m": [5000.0], "avg_hr": [110.0],  # well under the hard floor
+    })
+    result = readiness.readiness_score(
+        _wellness(), _daily_load(), _TODAY, activities=easy_only, profile=_profile())
+    dsh = next(c for c in result.components if c.name == "days_since_hard")
+    assert dsh.value is not None
+    assert dsh.score == pytest.approx(1.0)
+    assert dsh.weight > 0.0
+
+
 def test_missing_components_renormalize_the_remaining_weights():
     partial = _wellness().drop(columns=["hrv_avg_ms", "hrv_status", "body_battery_high"])
     result = readiness.readiness_score(partial, _daily_load(), _TODAY, profile=_profile())
@@ -218,6 +235,40 @@ def test_all_training_state_missing_still_renormalizes_to_one():
         c.score * (DEFAULTS.ready_weights[c.name] / wellness_mass) for c in present
     )
     assert result.score == pytest.approx(expected)
+
+
+# --- I12: readiness must not present stale wellness as "today" ---
+
+def test_unsorted_wellness_still_picks_the_chronologically_latest_row():
+    # Regression guard: the window used to trust row order for "latest"
+    # (`.iloc[-1]`) with no sort. Shuffle the frame so the true latest date
+    # is NOT the last row positionally, and confirm the good/bad-day
+    # comparison still resolves correctly.
+    good_last = _wellness({"sleep_score": 95.0})
+    bad_last = _wellness({"sleep_score": 40.0})
+    shuffled_good = good_last.sample(frac=1.0, random_state=1).reset_index(drop=True)
+    shuffled_bad = bad_last.sample(frac=1.0, random_state=1).reset_index(drop=True)
+    good_score = readiness.readiness_score(
+        shuffled_good, _daily_load(), _TODAY, profile=_profile()).score
+    bad_score = readiness.readiness_score(
+        shuffled_bad, _daily_load(), _TODAY, profile=_profile()).score
+    assert good_score > bad_score
+
+
+def test_stale_wellness_is_flagged_in_notes():
+    stale_today = _TODAY
+    # Data ends 20 days before "today": nothing in the trailing window is
+    # actually current.
+    old_end = (pd.Timestamp(_TODAY) - pd.Timedelta(days=20))
+    frame = _wellness(days=60)
+    frame["date"] = pd.date_range(end=old_end, periods=len(frame), freq="D")
+    result = readiness.readiness_score(frame, _daily_load(), stale_today, profile=_profile())
+    assert any("day(s) old" in n for n in result.notes)
+
+
+def test_fresh_wellness_is_not_flagged_as_stale():
+    result = _score()  # _wellness()'s last row is dated _TODAY
+    assert not any("day(s) old" in n for n in result.notes)
 
 
 @pytest.mark.parametrize("drop_wellness_cols,drop_load,have_activities", [

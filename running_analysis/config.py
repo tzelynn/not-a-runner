@@ -193,6 +193,9 @@ class AnalysisConfig:
     ready_hard_hrr_floor: float = 0.80       # HRR fraction defining a 'hard' run
     ready_days_since_hard_full: float = 3.0
     ready_acwr_decay_width: float = 0.5
+    # Wellness older than this is stale for a "today" reading (I12): a
+    # multi-day-old bad night should not silently drive today's band.
+    ready_staleness_days: float = 3.0
     ready_weights: Mapping[str, float] = _READY_WEIGHTS
     ready_hrv_status_scores: Mapping[str, float] = _HRV_STATUS_SCORES
 

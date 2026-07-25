@@ -267,6 +267,22 @@ def test_plan_reports_efficiency_trend_for_a_lower_hr_goal(tmp_path):
     assert "## Progress on tracked metrics" in text
 
 
+def test_plan_degrades_when_loading_data_raises(tmp_path):
+    # I11: loaders/derive_profile/_predict_context used to sit outside any
+    # resilience block (unlike run_analysis's identical _predict_context
+    # wrap); a real load failure -- no activities.csv at all -- must degrade
+    # to the no-pace fallback and still produce a report, not propagate.
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True)
+    spec = _write_spec(data_dir, {"goals": [{"kind": "higher_vo2max"}]})
+    out_dir = tmp_path / "out"
+    summary = cli.run_plan(data_dir, out_dir, spec, today="2026-07-27",
+                           logger=lambda _m: None)
+    assert summary["errors"] == 1
+    text = Path(summary["report"]).read_text()
+    assert "duration and effort only" in text
+
+
 def test_plan_past_target_date_warns_and_skips_the_goal_race(tmp_path):
     # I3: a past target_date is treated as absent, with a warning, and must
     # not schedule the goal race months in the past.

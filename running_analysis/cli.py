@@ -335,12 +335,28 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
     spec = plan_spec.load_plan_spec(spec_path)   # deliberately not caught
     blackouts = plan_spec.blackout_dates(spec.constraints)
 
-    activities = loaders.load_activities(data_dir)
-    wellness = loaders.load_wellness(data_dir)
-    streams_by_id = dict(loaders.iter_streams(data_dir))
-    profile = athlete.derive_profile(activities, wellness, cfg)
-
-    fitness, ref, cs_fit = _predict_context(activities, profile, today, cfg)
+    # I11: unlike run_analysis (which wraps the identical _predict_context
+    # call), this whole load -> profile -> fitness chain used to sit outside
+    # any resilience block, so one bad CSV or a fitness-estimation failure
+    # produced no report at all. Degrade to the no-pace fallback instead.
+    try:
+        activities = loaders.load_activities(data_dir)
+        wellness = loaders.load_wellness(data_dir)
+        streams_by_id = dict(loaders.iter_streams(data_dir))
+        profile = athlete.derive_profile(activities, wellness, cfg)
+        fitness, ref, cs_fit = _predict_context(activities, profile, today, cfg)
+    except Exception as exc:  # noqa: BLE001
+        logger(f"ERROR loading data / estimating fitness: {exc}")
+        errors += 1
+        activities = pd.DataFrame()
+        wellness = pd.DataFrame()
+        streams_by_id = {}
+        profile = athlete.AthleteProfile(hr_max=None, hr_rest=None, vdot=None,
+                                         hr_zones={}, pace_zones={})
+        fitness = race_fitness.CurrentFitness(
+            vdot=None, slope_per_week=0.0, n_efforts=0, confidence="insufficient")
+        ref = None
+        cs_fit = None
     vdot = fitness.vdot
     pace_source = f"current fitness (VDOT {vdot:.1f})" if vdot is not None else None
     if vdot is None and profile.vdot is not None:

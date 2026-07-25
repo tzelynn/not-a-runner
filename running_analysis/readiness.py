@@ -69,8 +69,14 @@ def _wellness_window(wellness: pd.DataFrame, today, cfg: AnalysisConfig):
     dates = pd.to_datetime(wellness["date"], errors="coerce")
     end = pd.Timestamp(today).normalize()
     start = end - pd.Timedelta(days=cfg.ready_baseline_days)
-    window = wellness[dates.notna() & (dates >= start) & (dates <= end)]
-    return None if window.empty else window
+    window = wellness[dates.notna() & (dates >= start) & (dates <= end)].copy()
+    if window.empty:
+        return None
+    # I12: sort chronologically so `.iloc[-1]` (the "latest" reading each
+    # component takes below) is actually the most recent date, not whatever
+    # row order the input happened to arrive in.
+    window["date"] = pd.to_datetime(window["date"], errors="coerce")
+    return window.sort_values("date").reset_index(drop=True)
 
 
 def _wellness_components(window, cfg: AnalysisConfig) -> list[Component]:
@@ -132,8 +138,14 @@ def _days_since_hard(activities, today, profile, cfg: AnalysisConfig) -> Compone
     hard = stamps[stamps.notna() & fraction.notna()
                   & (fraction >= cfg.ready_hard_hrr_floor)]
     if hard.empty:
-        return Component("days_since_hard", None, None, 1.0,
-                         0.0)  # no hard session on record: fully recovered
+        # M18: no hard session on record means fully recovered, and that
+        # score must actually count -- a None value would exclude this
+        # component from `available` and discard the 1.0 score entirely
+        # (the opposite of what the comment says happens). Report it as
+        # "at least the full recovery window", the same value any gap this
+        # large already saturates to.
+        return Component("days_since_hard", cfg.ready_days_since_hard_full,
+                         cfg.ready_days_since_hard_full, 1.0, 0.0)
     gap_days = (pd.Timestamp(today).normalize() - hard.max().normalize()).days
     score = float(min(max(gap_days / cfg.ready_days_since_hard_full, 0.0), 1.0))
     return Component("days_since_hard", float(gap_days),
@@ -218,6 +230,17 @@ def readiness_score(wellness, daily_load, today, activities=None, profile=None,
     score = float(sum(c.score * c.weight for c in weighted))
 
     notes: tuple[str, ...] = ()
+    # I12: the wellness window's most recent entry may be several days stale
+    # (e.g. a sync gap), in which case it must not be presented as today's
+    # reading without saying so -- a multi-day-old bad night silently
+    # driving today's band is exactly the failure this guards against.
+    if window is not None and not window.empty:
+        latest_date = window["date"].max()
+        stale_days = (pd.Timestamp(today).normalize() - latest_date).days
+        if stale_days > cfg.ready_staleness_days:
+            notes += (f"Most recent wellness data is from {latest_date.date()} "
+                      f"({stale_days:.0f} day(s) old); the wellness components "
+                      "below reflect that date, not today.",)
     if mode == "personalized":
         notes += ("Wellness weights rescaled by your own factor attribution "
                   "(predictive, not causal).",)
