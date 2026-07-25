@@ -208,6 +208,24 @@ def test_plan_detail_horizon_is_bounded(tmp_path):
     assert (dates.max() - dates.min()).days <= 14
 
 
+def test_plan_next_n_days_heading_matches_the_actual_day_count(tmp_path):
+    # M13: "Next 14 days" used to render 15 distinct calendar days (inclusive
+    # both ends). The heading count and the section's actual content must
+    # agree.
+    from running_analysis.config import DEFAULTS
+
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    spec = _write_spec(data_dir, {"goals": [{"kind": "higher_vo2max"}]})
+    out_dir = tmp_path / "out"
+    cli.run_plan(data_dir, out_dir, spec, today="2026-07-27", logger=lambda _m: None)
+    text = (out_dir / "plan.md").read_text()
+    horizon = DEFAULTS.plan_detail_horizon_days
+    assert f"## Next {horizon} days" in text
+    detail = pd.read_csv(out_dir / "plan_detail.csv")
+    assert detail["date"].nunique() == horizon
+
+
 def test_plan_missing_spec_raises_with_guidance(tmp_path):
     data_dir = tmp_path / "data"
     _make_pred_data(data_dir)
@@ -283,6 +301,29 @@ def test_plan_degrades_when_loading_data_raises(tmp_path):
     assert "duration and effort only" in text
 
 
+def test_plan_per_week_warnings_are_attributed_and_deduplicated(tmp_path):
+    # M14: per-week warnings used to be flattened into one list with no week
+    # number, printing the identical string repeatedly. A tight-time-budget
+    # spec recreates the same shrink warning across many weeks; each
+    # occurrence must now name its week, and any exact-duplicate string must
+    # not survive the final de-dup pass.
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    spec = _write_spec(data_dir, {
+        "goals": [{"kind": "speed_target", "distance_m": 10000.0, "target_time_s": 2400.0}],
+        "constraints": {"days_per_week": 3,
+                        "preferred_days": ["Tue", "Thu", "Sat"],
+                        "minutes_available": {"Tue": 25, "Thu": 25, "Sat": 30}},
+    })
+    out_dir = tmp_path / "out"
+    cli.run_plan(data_dir, out_dir, spec, today="2026-07-27", logger=lambda _m: None)
+    text = (out_dir / "plan.md").read_text()
+    warnings_block = text.split("## Warnings")[1].split("## Caveats")[0]
+    lines = [w for w in warnings_block.splitlines() if w.startswith("- ")]
+    assert any(w.startswith("- Week ") for w in lines)
+    assert len(lines) == len(set(lines))  # no exact-duplicate warning survives
+
+
 def test_plan_past_target_date_warns_and_skips_the_goal_race(tmp_path):
     # I3: a past target_date is treated as absent, with a warning, and must
     # not schedule the goal race months in the past.
@@ -320,9 +361,10 @@ def test_plan_reconciles_a_checkpoint_day_with_its_detail_entry(tmp_path):
                         "minutes_available": {"Tue": 60, "Thu": 60, "Sat": 150, "Sun": 90}},
     })
     out_dir = tmp_path / "out"
-    # Widened by one day so the confirmed week-3 checkpoint (2026-08-11) for
-    # this fixture/today combination falls just inside the detail window.
-    cfg = dataclasses.replace(DEFAULTS, plan_detail_horizon_days=15)
+    # Widened so the confirmed week-3 checkpoint (2026-08-11, day offset 15
+    # from today) for this fixture/today combination falls just inside the
+    # detail window (today .. today+horizon_days-1, inclusive -- M13).
+    cfg = dataclasses.replace(DEFAULTS, plan_detail_horizon_days=16)
     cli.run_plan(data_dir, out_dir, spec, today="2026-07-27",
                  logger=lambda _m: None, cfg=cfg)
     checkpoints_df = pd.read_csv(out_dir / "plan_checkpoints.csv")

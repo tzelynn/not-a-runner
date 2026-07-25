@@ -42,18 +42,84 @@ def _long_run_m(week) -> float:
     return max(longs) if longs else 0.0
 
 
+def _fmt_km_label(distance_m: float) -> str:
+    """A distance in km, without a spurious trailing '.0' for whole values.
+
+    M15: used by BOTH the overview's "3.5K TT" mark and the Checkpoints
+    table's "3.5 km" so the same underlying value can never render as two
+    different-looking numbers in the two places that quote it.
+    """
+    km = distance_m / 1000.0
+    return f"{km:.0f}" if abs(km - round(km)) < 0.05 else f"{km:.1f}"
+
+
+def _fmt_fitness_cell(value) -> str:
+    return "-" if value is None else f"{value:.1f} VDOT"
+
+
+def _fmt_volume_cell(required, projected) -> str:
+    if required is None and projected is None:
+        return "-"
+    req = "-" if required is None else f"{required / 1000:.1f}"
+    proj = "-" if projected is None else f"{projected / 1000:.1f}"
+    return f"{req} → {proj} km/wk"
+
+
+# I10: the emphasis vector spans 6 categories (easy/long/threshold/
+# intervals/reps/marathon_pace) but week_builder only ever draws its
+# QUALITY session slots from these three, ranked by weight -- easy and long
+# volume instead follow Seiler's 80/20 split and the long-run fraction
+# (never these weights), and marathon_pace never becomes its own scheduled
+# session (only, sometimes, a tail segment of a long run). Rather than
+# printing all 6 as if they were a literal volume-distribution table (which
+# they are not), the header now shows only the ranking that genuinely
+# drives placement, with an explicit note about the rest.
+_QUALITY_ORDER: tuple[str, ...] = ("threshold", "intervals", "reps")
+
+
+def _emphasis_section(emphasis: dict, lines):
+    ranked = [k for k in sorted(_QUALITY_ORDER, key=lambda k: -emphasis.get(k, 0.0))
+             if emphasis.get(k, 0.0) > 0]
+    if ranked:
+        order = " > ".join(_prettify(k) for k in ranked)
+        lines.append(f"**Quality-session priority:** {order}")
+    else:
+        lines.append("**Quality-session priority:** none this plan "
+                     "(the goal mix emphasizes easy/long volume only).")
+    lines.append("")
+    lines.append(
+        "_This ranking is what actually decides which quality session(s) "
+        "get scheduled each week. Easy and long volume follow Seiler's "
+        "80/20 split and the long-run fraction, not these weights directly; "
+        "marathon-pace work, when it appears, is a tail segment of some "
+        "long runs, never a separate scheduled session._")
+    lines.append("")
+
+
 def _goals_section(entries, lines):
     lines.append("## Goals and feasibility")
     lines.append("")
-    lines.append("| Goal | Target | Verdict | Required | Projected | Earliest |")
-    lines.append("|---|---|---|---|---|---|")
+    # I9: VDOT points and metres/week used to share one unlabelled column
+    # (e.g. "49.8" next to "100000.0"). Fitness and volume are now always
+    # labelled with their unit, and a goal with a volume dimension (an
+    # endurance_target, or a speed_target's distance-driven volume
+    # requirement) gets its own column rather than overloading Required/
+    # Projected with whichever unit that goal happens to use.
+    lines.append("| Goal | Target | Verdict | Required | Projected | "
+                 "Volume (req → proj) | Earliest |")
+    lines.append("|---|---|---|---|---|---|---|")
     for entry in entries:
         target, feas = entry["target"], entry["feasibility"]
-        required = "-" if feas.required is None else f"{feas.required:.1f}"
-        projected = "-" if feas.projected is None else f"{feas.projected:.1f}"
+        if target.kind == "endurance_target":
+            required, projected = "-", "-"
+            volume_cell = _fmt_volume_cell(feas.required, feas.projected)
+        else:
+            required = _fmt_fitness_cell(feas.required)
+            projected = _fmt_fitness_cell(feas.projected)
+            volume_cell = _fmt_volume_cell(feas.required_volume_m, feas.projected_volume_m)
         lines.append(
             f"| {_prettify(target.kind)} | {target.description} | **{feas.verdict}** | "
-            f"{required} | {projected} | {feas.earliest_date or '-'} |")
+            f"{required} | {projected} | {volume_cell} | {feas.earliest_date or '-'} |")
     lines.append("")
     for entry in entries:
         for note in entry["feasibility"].notes:
@@ -64,7 +130,7 @@ def _goals_section(entries, lines):
 def _overview_section(weeks, checkpoints, out_dir, lines):
     marks: dict[int, str] = {}
     for checkpoint in checkpoints or []:
-        label = "RACE" if checkpoint.is_goal_race else f"{checkpoint.distance_m / 1000:.0f}K TT"
+        label = "RACE" if checkpoint.is_goal_race else f"{_fmt_km_label(checkpoint.distance_m)}K TT"
         marks[checkpoint.week_index] = label
 
     rows = []
@@ -137,6 +203,14 @@ def _readiness_section(readiness, lines):
     lines.append("")
     for note in readiness.notes:
         lines.append(f"- {note}")
+    # M17: reports.py already labels ACWR as contested/exploratory in its
+    # caveats; plan.md's readiness table carries the same metric and must
+    # not omit that label just because it lives in a different report.
+    if any(c.name == "acwr" for c in readiness.components):
+        lines.append(
+            "- `acwr` (acute:chronic workload ratio) is a contested, "
+            "exploratory measure (Gabbett/Murray 2017); used here as one "
+            "bounded readiness input, never as a gate.")
     lines.append("")
 
 
@@ -147,7 +221,7 @@ def _checkpoints_section(checkpoints, out_dir, lines):
     lines.append("|---|---|---|---|---|---|")
     rows = []
     for checkpoint in checkpoints:
-        label = f"{checkpoint.distance_m / 1000:.1f} km"
+        label = f"{_fmt_km_label(checkpoint.distance_m)} km"
         if checkpoint.is_goal_race:
             label += " (goal race)"
         hr = "-" if checkpoint.predicted_avg_hr is None else f"{checkpoint.predicted_avg_hr:.0f}"
@@ -212,10 +286,7 @@ def write_plan_report(results: dict, out_dir, cfg: AnalysisConfig = DEFAULTS) ->
 
     emphasis = results.get("emphasis")
     if emphasis:
-        share = ", ".join(f"{_prettify(k)} {v * 100:.0f}%" for k, v in sorted(
-            emphasis.items(), key=lambda kv: -kv[1]) if v > 0)
-        lines.append(f"**Training emphasis:** {share}")
-        lines.append("")
+        _emphasis_section(emphasis, lines)
 
     if results.get("weeks"):
         _overview_section(results["weeks"], results.get("checkpoints"), out_dir, lines)

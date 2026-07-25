@@ -175,3 +175,70 @@ def test_time_and_pace_formatting():
     assert plan_reports.fmt_time(1320) == "22:00"
     assert plan_reports.fmt_time(3725) == "1:02:05"
     assert plan_reports.fmt_pace(264.0) == "4:24"
+
+
+# --- I9: goals table must label VDOT vs volume, not share one column ---
+
+def test_goals_table_labels_fitness_and_volume_units_separately(tmp_path):
+    goal = Goal("speed_target", {"distance_m": 10000.0, "target_time_s": 2700.0})
+    target = goals.required_fitness(goal, _VDOT, _profile())
+    feas = Feasibility(
+        "speed_target", "out_of_reach", 49.8, 47.0, 46.0, 48.0, None, 12.0, (),
+        required_volume_m=33333.0, projected_volume_m=4500.0, volume_verdict="out_of_reach")
+    text = plan_reports.write_plan_report(
+        _results(goals=[{"goal": goal, "target": target, "feasibility": feas}]),
+        tmp_path).read_text()
+    assert "49.8 VDOT" in text
+    assert "33.3" in text and "km/wk" in text
+    # the raw unlabelled numbers must not appear side by side unlabelled
+    assert "| 49.8 | 100000.0 |" not in text
+
+
+def test_endurance_goal_shows_volume_not_a_vdot_placeholder(tmp_path):
+    goal = Goal("endurance_target", {"distance_m": 21097.5})
+    target = goals.required_fitness(goal, _VDOT, _profile())
+    feas = Feasibility("endurance_target", "realistic", 30000.0, 25000.0,
+                       None, None, "2026-12-01", 12.0, ())
+    text = plan_reports.write_plan_report(
+        _results(goals=[{"goal": goal, "target": target, "feasibility": feas}]),
+        tmp_path).read_text()
+    assert "30.0" in text and "km/wk" in text
+    assert "VDOT" not in text.split("## Progression")[0].split("Goals and feasibility")[1]
+
+
+# --- I10: the emphasis header must not overstate what's scheduled ---
+
+def test_emphasis_header_only_ranks_schedulable_quality_kinds(tmp_path):
+    text = plan_reports.write_plan_report(_results(), tmp_path).read_text()
+    assert "Quality-session priority" in text
+    assert "Training emphasis:" not in text  # old, overstating header is gone
+    assert "marathon-pace work" in text.lower()
+
+
+def test_emphasis_header_handles_an_easy_long_only_goal(tmp_path):
+    text = plan_reports.write_plan_report(
+        _results(emphasis={"easy": 0.7, "long": 0.3, "threshold": 0.0,
+                           "intervals": 0.0, "reps": 0.0, "marathon_pace": 0.0}),
+        tmp_path).read_text()
+    assert "none this plan" in text
+
+
+# --- M15: checkpoint distance must render identically in both places ---
+
+def test_checkpoint_distance_matches_between_overview_and_table(tmp_path):
+    checkpoint = Checkpoint("2026-08-15", 3, 3500.0, 900.0, 257.0, 165.0,
+                            880.0, 920.0, 20.0, False, ("time trial",))
+    text = plan_reports.write_plan_report(
+        _results(checkpoints=[checkpoint]), tmp_path).read_text()
+    assert "3.5K TT" in text
+    assert "3.5 km" in text
+    assert "3K TT" not in text
+    assert "4K TT" not in text
+
+
+# --- M17: acwr must be labelled contested/exploratory in plan.md too ---
+
+def test_acwr_is_labelled_contested_in_the_readiness_section(tmp_path):
+    text = plan_reports.write_plan_report(_results(), tmp_path).read_text()
+    assert "contested" in text.lower()
+    assert "exploratory" in text.lower()

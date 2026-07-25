@@ -445,7 +445,11 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
                     index, phase, volume_m, emphasis, spec.constraints, week_vdot,
                     profile, start, blackouts, cfg, mp_tail=primary_long_race)
                 weeks.append(week)
-                warnings.extend(week.warnings)
+                # M14: attribute each week's warnings to that week -- without
+                # this, an identical shrink/spacing warning recurring every
+                # week (a common case) rendered as the same unattributed
+                # string repeated up to 7x with no way to tell which week(s).
+                warnings.extend(f"Week {index}: {w}" for w in week.warnings)
             except Exception as exc:  # noqa: BLE001
                 logger(f"ERROR building week {index}: {exc}")
                 errors += 1
@@ -486,8 +490,12 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
     # of day_options describing an unrelated planned workout for the same
     # date -- a runner must never be handed two different prescriptions for
     # one calendar day.
+    # M13: inclusive-both-ends over `plan_detail_horizon_days` days from today
+    # renders horizon_days + 1 days (an off-by-one against the "Next N days"
+    # heading); subtracting one from the offset makes today..horizon_end
+    # cover exactly `plan_detail_horizon_days` calendar days.
     horizon_end = date.fromisoformat(str(today)) + timedelta(
-        days=cfg.plan_detail_horizon_days)
+        days=cfg.plan_detail_horizon_days - 1)
     checkpoint_by_date = {c.date: c for c in checkpoints_list}
     detail = []
     ready = results.get("readiness") or readiness.Readiness(None, "unknown", (),
@@ -534,7 +542,10 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
             logger(f"ERROR progress trend: {exc}")
             errors += 1
 
-    results["warnings"] = warnings
+    # M14: de-duplicate exact repeats (order-preserving) -- week attribution
+    # above already distinguishes genuinely different weeks, so anything
+    # left colliding here is a true duplicate, not two weeks' worth of signal.
+    results["warnings"] = list(dict.fromkeys(warnings))
     if not weeks:
         results["note"] = "insufficient data or constraints to build a plan"
 

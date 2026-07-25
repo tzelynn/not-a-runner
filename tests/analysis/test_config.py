@@ -66,3 +66,16 @@ def test_volume_ramp_is_conservative():
     # the 10% rule, applied at its conservative end
     assert 0.0 < DEFAULTS.plan_max_volume_ramp_pct <= 0.10
     assert DEFAULTS.plan_easy_volume_frac >= 0.75  # Seiler polarized distribution
+
+
+def test_marathon_long_run_default_is_the_pfitzinger_standard():
+    # C1: the standard marathon-plan longest run is well under the full
+    # 42.195 km race distance (Pfitzinger & Douglas 2009).
+    assert 0.0 < DEFAULTS.plan_marathon_long_run_m < 42195.0
+    assert DEFAULTS.plan_marathon_long_run_m == 32000.0
+
+
+def test_ready_staleness_days_is_a_positive_small_window():
+    # I12: a "today" reading should not tolerate a multi-week-old data gap
+    # silently; a few days is the sane order of magnitude.
+    assert 0.0 < DEFAULTS.ready_staleness_days <= 7.0

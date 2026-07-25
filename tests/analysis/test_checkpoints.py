@@ -8,7 +8,7 @@ from running_analysis.config import DEFAULTS
 from running_analysis.periodization import Phase, build_phases
 from running_analysis.plan_spec import Constraints
 from running_analysis.race_fitness import CurrentFitness
-from running_analysis.week_builder import build_week, week_start_for
+from running_analysis.week_builder import PlannedDay, Week, build_week, week_start_for
 
 _TODAY = "2026-07-27"   # a Monday
 _VDOT = 45.0
@@ -211,6 +211,38 @@ def test_goal_race_not_scheduled_for_todays_date():
         _weeks(12), _goal(), _fitness(), _TODAY, _profile(),
         target_date=_TODAY)
     assert not any(c.is_goal_race for c in result)
+
+
+def _fake_week(index, long_run_m, volume_m, phase_name="build"):
+    """A minimal Week with a single 'long' session, for controlling exactly
+    what checkpoints.py sees as that week's long-run distance -- real
+    build_week output is too coupled to the ramp/phase math to force a
+    specific down-week dip deterministically."""
+    long_session = sessions.build_session(
+        "long", long_run_m, _VDOT, _profile())
+    day = PlannedDay(date="2026-08-01", weekday="Sat", session=long_session,
+                     is_blackout=False)
+    return Week(index=index, phase_name=phase_name, start_date="2026-07-27",
+               days=(day,), volume_m=volume_m, quality_count=0, warnings=())
+
+
+def test_endurance_checkpoint_distance_is_never_decreasing():
+    # M16: the checkpoint distance follows that week's long run, which dips
+    # on scheduled down-weeks -- the SERIES of checkpoints must still be
+    # non-decreasing so consecutive checkpoints are comparable progress.
+    weeks = [
+        _fake_week(3, long_run_m=8000.0, volume_m=30000.0),
+        _fake_week(6, long_run_m=6000.0, volume_m=25000.0),   # a down-week dip
+        _fake_week(9, long_run_m=9000.0, volume_m=32000.0),
+    ]
+    goal = goals.GoalTarget("endurance_target", None, 15000.0, 12000.0,
+                           "long-run distance", "12 km")
+    result = checkpoints.schedule_checkpoints(weeks, goal, _fitness(), _TODAY, _profile())
+    distances = [c.distance_m for c in result]
+    assert distances == sorted(distances)
+    # the dip must be clamped up to the prior checkpoint's distance, not
+    # silently reported as a real (and misleading) decrease
+    assert distances[1] == pytest.approx(distances[0])
 
 
 def test_checkpoint_skipped_when_it_would_exceed_the_weeks_volume():

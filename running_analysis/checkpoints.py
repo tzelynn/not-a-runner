@@ -103,6 +103,11 @@ def schedule_checkpoints(weeks, goal_target: GoalTarget, fitness: CurrentFitness
         return []
 
     out: list[Checkpoint] = []
+    # M16: an endurance_target checkpoint follows that week's long run, which
+    # dips on scheduled down-weeks -- tracked here so the checkpoint SERIES
+    # is non-decreasing even though the underlying long run isn't, letting
+    # the runner compare consecutive checkpoints as genuine progress.
+    best_endurance_m = 0.0
     for week in weeks:
         if week.index % cfg.plan_checkpoint_every_weeks != 0:
             continue
@@ -113,6 +118,9 @@ def schedule_checkpoints(weeks, goal_target: GoalTarget, fitness: CurrentFitness
             continue  # no training days this week (e.g. fully blacked out)
         distance_m = checkpoint_distance_for(
             goal_target.distance_m, _long_run_m(week), goal_target.kind, cfg)
+        if goal_target.kind == "endurance_target":
+            distance_m = max(distance_m, best_endurance_m)
+            best_endurance_m = distance_m
         if week.volume_m and distance_m > week.volume_m:
             # A time trial longer than the week's entire planned volume is not
             # a meaningful checkpoint -- skip rather than schedule a distance

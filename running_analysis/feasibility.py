@@ -57,14 +57,13 @@ def horizon_weeks(today, target_date, cfg: AnalysisConfig = DEFAULTS) -> float:
     return float(cfg.plan_default_weeks) if weeks <= 0 else weeks
 
 
-def horizon_end_date(today, target_date, cfg: AnalysisConfig = DEFAULTS) -> str:
-    """The date the horizon ends, substituting a default when none was given."""
-    weeks = horizon_weeks(today, target_date, cfg)
-    return str(date.fromisoformat(str(today)) + timedelta(days=int(round(weeks * 7))))
-
-
 def _date_after_weeks(today, weeks: float) -> str:
     return str(date.fromisoformat(str(today)) + timedelta(days=int(round(weeks * 7))))
+
+
+def horizon_end_date(today, target_date, cfg: AnalysisConfig = DEFAULTS) -> str:
+    """The date the horizon ends, substituting a default when none was given."""
+    return _date_after_weeks(today, horizon_weeks(today, target_date, cfg))
 
 
 def _earliest_vdot_date(required: float, fitness: CurrentFitness, today,
