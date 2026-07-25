@@ -198,6 +198,10 @@ class AnalysisConfig:
     plan_rep_recovery_ratio: float = 2.0
     plan_long_mp_frac: float = 0.25          # tail of long run at M pace
     plan_fallback_easy_pace_s_per_km: float = 360.0  # only when VDOT is unknown
+    # M: the day after a hard day is only a genuine recovery jog below this
+    # distance (Daniels: recovery runs are short shakeouts); a bigger
+    # day-after-hard fill is a normal easy day, not "recovery".
+    plan_recovery_max_m: float = 10000.0
 
     # --- Daily options ---
     plan_easier_volume_frac: float = 0.80

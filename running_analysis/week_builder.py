@@ -235,8 +235,10 @@ def _fit_to_budget(kind, target_m, minutes, vdot, profile, cfg, mp_tail=False,
         if session.duration_s <= budget_s:
             break
         current_m = max(current_m * (budget_s / session.duration_s), 0.0)
-        session = sessions_mod.build_session(kind, current_m, vdot, profile, cfg,
-                                             mp_tail=mp_tail)
+        session = sessions_mod.build_session(
+            kind, current_m, vdot, profile, cfg, mp_tail=mp_tail,
+            predicted_pace_s_per_km=predicted_pace_s_per_km,
+            pace_tolerance_s_per_km=pace_tolerance_s_per_km)
     warning = (f"{kind} shrunk from {original_m / 1000:.1f} km to "
                f"{session.distance_m / 1000:.1f} km to fit the "
                f"{minutes:.0f}-minute time budget.")
@@ -415,10 +417,15 @@ def build_week(index: int, phase: Phase, volume_m: float, emphasis: dict,
         hard_days = {long_entry[0], *(e[0] for e in quality_slots)}
         for entry in remaining_days:
             follows_hard = (entry[0] - timedelta(days=1)) in hard_days
-            kind = "recovery" if follows_hard else "easy"
             target = min(share, cap_ceiling)
             if target < share - 1e-6:
                 capped_fill = True
+            # M: "the day after a hard day" alone does not make a session a
+            # genuine recovery jog -- a 14 km/95 min fill is a normal easy
+            # day, not a recovery run, however it landed there. Only label it
+            # `recovery` when it is actually short.
+            kind = ("recovery" if follows_hard and target <= cfg.plan_recovery_max_m
+                   else "easy")
             session, warning = _fit_to_budget(
                 kind, target, minutes_by_day[entry[0]], vdot, profile, cfg)
             if warning:

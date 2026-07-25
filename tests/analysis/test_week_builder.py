@@ -174,6 +174,37 @@ def test_fully_blacked_out_week_has_no_volume_and_warns():
     assert any("No available days" in w for w in week.warnings)
 
 
+def test_day_after_a_hard_day_is_easy_not_recovery_when_it_is_not_short():
+    # M: "the day after a hard day" alone does not make a fill session a
+    # genuine recovery jog -- a 95-minute/14 km day was being labelled
+    # "Recovery" purely because of what came before it. Only a genuinely
+    # short fill should be called recovery; anything bigger is a normal
+    # easy day. Sat > Sun minutes so the long run lands on Sat (the day with
+    # the most time -- see test_long_run_lands_on_the_day_with_the_most_time)
+    # and Sun -- the day right after it -- is the one under test.
+    constraints = _constraints(days_per_week=2, preferred_days=("Sat", "Sun"),
+                               minutes_available={"Sat": 200.0, "Sun": 150.0})
+    week = _build(volume_m=60000.0, constraints=constraints,
+                  phase=Phase("base", 4, 0))
+    other_days = [d for d in _sessions_of(week) if d.session.kind != "long"]
+    assert other_days
+    for day in other_days:
+        assert day.session.distance_m > DEFAULTS.plan_recovery_max_m
+        assert day.session.kind == "easy"
+
+
+def test_day_after_a_hard_day_stays_recovery_when_genuinely_short():
+    constraints = _constraints(days_per_week=2, preferred_days=("Sat", "Sun"),
+                               minutes_available={"Sat": 200.0, "Sun": 150.0})
+    week = _build(volume_m=13000.0, constraints=constraints,
+                  phase=Phase("base", 4, 0))
+    other_days = [d for d in _sessions_of(week) if d.session.kind != "long"]
+    assert other_days
+    for day in other_days:
+        assert day.session.distance_m <= DEFAULTS.plan_recovery_max_m
+        assert day.session.kind == "recovery"
+
+
 def test_recovery_follows_a_quality_day_when_days_are_adjacent():
     back_to_back = _constraints(days_per_week=4,
                                preferred_days=("Mon", "Tue", "Wed", "Sat"),
