@@ -383,6 +383,22 @@ def test_dedupe_warnings_does_not_merge_different_causes_in_the_same_week():
     assert any(w == "Week 1: cause B." for w in out)
 
 
+def test_dedupe_warnings_collapses_a_long_contiguous_run_into_a_range():
+    # J: "Weeks 1, 2, 3, ..., 52: ..." is a ~250-character wall of numbers
+    # for one shared cause across a whole plan -- collapse a long contiguous
+    # run into a compact range instead of enumerating every week.
+    warnings = [f"Week {n}: shrunk to fit the time budget." for n in range(1, 53)]
+    out = cli._dedupe_warnings(warnings)
+    assert out == ["Weeks 1-52: shrunk to fit the time budget."]
+
+
+def test_dedupe_warnings_collapses_long_non_contiguous_runs_per_range():
+    warnings = ([f"Week {n}: cause." for n in range(1, 4)]
+               + [f"Week {n}: cause." for n in range(10, 20)])
+    out = cli._dedupe_warnings(warnings)
+    assert out == ["Weeks 1-3, 10-19: cause."]
+
+
 def test_plan_per_week_warnings_are_attributed_and_deduplicated(tmp_path):
     # M14: per-week warnings used to be flattened into one list with no week
     # number, printing the identical string repeatedly. A tight-time-budget

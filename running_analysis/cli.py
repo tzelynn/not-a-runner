@@ -22,6 +22,31 @@ _CONF_RANK = {"insufficient": 0, "low": 1, "moderate": 2}
 
 _WEEK_WARNING_RE = re.compile(r"^Week (\d+): (.*)$", re.DOTALL)
 
+# J: below this many affected weeks, list them individually ("Weeks 1, 2, 3")
+# -- readable, and matches established behaviour/tests for a handful of
+# weeks. At or above it, collapse contiguous runs into ranges ("Weeks
+# 4-52") instead, since a 52-week plan sharing one cause otherwise renders
+# as a ~250-character wall of comma-separated week numbers.
+_WEEK_LIST_MAX_ITEMS = 4
+
+
+def _format_weeks_label(weeks: list[int]) -> str:
+    if len(weeks) == 1:
+        return f"Week {weeks[0]}"
+    if len(weeks) <= _WEEK_LIST_MAX_ITEMS:
+        return "Weeks " + ", ".join(str(w) for w in weeks)
+    ranges: list[tuple[int, int]] = []
+    start = prev = weeks[0]
+    for week_n in weeks[1:]:
+        if week_n == prev + 1:
+            prev = week_n
+            continue
+        ranges.append((start, prev))
+        start = prev = week_n
+    ranges.append((start, prev))
+    parts = [str(a) if a == b else f"{a}-{b}" for a, b in ranges]
+    return "Weeks " + ", ".join(parts)
+
 
 def _dedupe_warnings(warnings: list[str]) -> list[str]:
     """Collapse repeated per-week warnings into one line naming every
@@ -59,9 +84,7 @@ def _dedupe_warnings(warnings: list[str]) -> list[str]:
             out.append(payload)
             continue
         weeks = sorted(weeks_by_body[payload])
-        label = (f"Week {weeks[0]}" if len(weeks) == 1
-                else "Weeks " + ", ".join(str(w) for w in weeks))
-        out.append(f"{label}: {payload}")
+        out.append(f"{_format_weeks_label(weeks)}: {payload}")
     return out
 
 
