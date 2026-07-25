@@ -36,18 +36,35 @@ class DetrainEffect:
     caveats: tuple[str, ...]
 
 
+def weeks_between(today, target_date) -> float:
+    """Non-negative whole-day horizon in weeks."""
+    days = (pd.Timestamp(target_date) - pd.Timestamp(today)).days
+    return max(0.0, days / 7.0)
+
+
+def project_vdot(fitness: CurrentFitness, today, target_date,
+                 cfg: AnalysisConfig = DEFAULTS) -> tuple[float, float, float]:
+    """Projected (mid, low, high) VDOT at target_date.
+
+    Upside slope is capped at a physiological gain rate; a negative observed
+    slope is kept as-is (honest). The band widens with the horizon.
+    """
+    weeks = weeks_between(today, target_date)
+    slope = min(fitness.slope_per_week, cfg.proj_max_vdot_gain_per_week)
+    mid = fitness.vdot + slope * weeks
+    band = cfg.proj_vdot_uncertainty_base + cfg.proj_vdot_uncertainty_per_week * weeks
+    return mid, max(mid - band, 1.0), mid + band
+
+
 def project_to_date(fitness: CurrentFitness, today, target_date, dist_m,
                     cfg: AnalysisConfig = DEFAULTS, cs_fit=None, ref_effort=None) -> ProjectedRace:
-    days = (pd.Timestamp(target_date) - pd.Timestamp(today)).days
-    weeks = max(0.0, days / 7.0)
-    slope = min(fitness.slope_per_week, cfg.proj_max_vdot_gain_per_week)  # cap upside only
-    vdot_mid = fitness.vdot + slope * weeks
-    band = cfg.proj_vdot_uncertainty_base + cfg.proj_vdot_uncertainty_per_week * weeks
+    weeks = weeks_between(today, target_date)
+    vdot_mid, vdot_low, vdot_high = project_vdot(fitness, today, target_date, cfg)
 
     mid = race_models.ensemble_race_time(vdot_mid, dist_m, cs_fit, ref_effort, cfg)
     # higher VDOT -> faster -> shorter time; lower VDOT -> longer time
-    low_time = race_models.vdot_race_time(vdot_mid + band, dist_m)
-    high_time = race_models.vdot_race_time(max(vdot_mid - band, 1.0), dist_m)
+    low_time = race_models.vdot_race_time(vdot_high, dist_m)
+    high_time = race_models.vdot_race_time(vdot_low, dist_m)
     assumptions = (
         "Assumes recent training load is sustained.",
         "Projection capped at physiological gain rate; band widens with horizon.",

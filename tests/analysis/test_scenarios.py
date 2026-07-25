@@ -64,3 +64,33 @@ def test_detrain_hr_none_when_profile_missing_hr():
     prof = _profile(hr_max=None, hr_rest=None)
     d = scenarios.detrain(50.0, 30, 10000.0, prof)
     assert d.hr_rise_bpm is None
+
+
+def test_project_vdot_orders_band_and_widens_with_horizon():
+    fit = _fitness(vdot=50.0, slope=0.0)
+    near_mid, near_lo, near_hi = scenarios.project_vdot(fit, _TODAY, "2026-08-01")
+    far_mid, far_lo, far_hi = scenarios.project_vdot(fit, _TODAY, "2026-12-01")
+    assert near_lo <= near_mid <= near_hi
+    assert (far_hi - far_lo) > (near_hi - near_lo)
+
+
+def test_project_vdot_caps_upside_but_keeps_decline():
+    absurd = scenarios.project_vdot(_fitness(vdot=50.0, slope=5.0), _TODAY, "2026-09-26")
+    weeks = scenarios.weeks_between(_TODAY, "2026-09-26")
+    assert absurd[0] == pytest.approx(50.0 + 0.5 * weeks)  # capped at 0.5/wk
+    declining = scenarios.project_vdot(_fitness(vdot=50.0, slope=-0.3), _TODAY, "2026-09-26")
+    assert declining[0] == pytest.approx(50.0 - 0.3 * weeks)  # decline preserved
+
+
+def test_project_vdot_floors_low_bound_above_zero():
+    _, low, _ = scenarios.project_vdot(_fitness(vdot=1.2, slope=0.0), _TODAY, "2027-07-18")
+    assert low >= 1.0
+
+
+def test_project_to_date_still_agrees_with_project_vdot():
+    fit = _fitness(vdot=50.0, slope=0.2)
+    proj = scenarios.project_to_date(fit, _TODAY, "2026-10-01", 10000.0)
+    mid, low, high = scenarios.project_vdot(fit, _TODAY, "2026-10-01")
+    from running_analysis import race_models
+    assert proj.low_time_s == pytest.approx(race_models.vdot_race_time(high, 10000.0))
+    assert proj.high_time_s == pytest.approx(race_models.vdot_race_time(low, 10000.0))
