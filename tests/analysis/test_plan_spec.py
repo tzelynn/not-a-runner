@@ -187,3 +187,82 @@ def test_weekday_names_are_normalized():
     spec = plan_spec.parse_spec({"goals": [{"kind": "lower_hr"}], "constraints": {
         "days_per_week": 2, "preferred_days": ["monday", "WED"]}})
     assert spec.constraints.preferred_days == ("Mon", "Wed")
+
+
+# -- Numeric goal-param validation/coercion -------------------------------
+
+
+def test_rejects_non_numeric_param_in_lower_hr():
+    with pytest.raises(PlanSpecError, match="lower_hr.avg_hr must be a number"):
+        plan_spec.parse_spec({"goals": [
+            {"kind": "lower_hr", "avg_hr": "abc", "at_pace_s_per_km": 330}]})
+
+
+def test_rejects_non_numeric_param_in_higher_vo2max():
+    with pytest.raises(PlanSpecError,
+                        match="higher_vo2max.target_vdot must be a number"):
+        plan_spec.parse_spec({"goals": [
+            {"kind": "higher_vo2max", "target_vdot": "abc"}]})
+
+
+def test_rejects_non_numeric_param_in_endurance_target():
+    with pytest.raises(PlanSpecError,
+                        match="endurance_target.distance_m must be a number"):
+        plan_spec.parse_spec({"goals": [
+            {"kind": "endurance_target", "distance_m": "5k"}]})
+
+
+def test_rejects_non_numeric_param_in_speed_target():
+    with pytest.raises(PlanSpecError,
+                        match="speed_target.distance_m must be a number"):
+        plan_spec.parse_spec({"goals": [
+            {"kind": "speed_target", "distance_m": "abc", "target_time_s": 2700.0}]})
+
+
+def test_rejects_none_list_and_dict_as_numeric_goal_param():
+    with pytest.raises(PlanSpecError, match="must be a number"):
+        plan_spec.parse_spec({"goals": [
+            {"kind": "endurance_target", "distance_m": [5000]}]})
+    with pytest.raises(PlanSpecError, match="must be a number"):
+        plan_spec.parse_spec({"goals": [
+            {"kind": "endurance_target", "distance_m": {"m": 5000}}]})
+
+
+def test_numeric_strings_are_accepted_and_coerced_to_float():
+    spec = plan_spec.parse_spec({"goals": [
+        {"kind": "endurance_target", "distance_m": "5000"}]})
+    value = spec.goals[0].params["distance_m"]
+    assert value == 5000.0
+    assert isinstance(value, float)
+
+
+def test_numeric_json_values_are_coerced_to_float_too():
+    spec = plan_spec.parse_spec({"goals": [
+        {"kind": "endurance_target", "duration_s": 5000}]})
+    value = spec.goals[0].params["duration_s"]
+    assert value == 5000.0
+    assert isinstance(value, float)
+
+
+def test_rejects_zero_and_negative_distance_duration_time_speed():
+    cases = [
+        {"kind": "endurance_target", "distance_m": 0},
+        {"kind": "endurance_target", "duration_s": -100},
+        {"kind": "speed_target", "distance_m": 5000, "target_time_s": 0},
+        {"kind": "speed_target", "avg_speed_mps": -1.0, "distance_m": 5000},
+    ]
+    for goal in cases:
+        with pytest.raises(PlanSpecError, match="must be positive"):
+            plan_spec.parse_spec({"goals": [goal]})
+
+
+def test_gain_may_be_zero_or_negative():
+    spec_zero = plan_spec.parse_spec({"goals": [
+        {"kind": "higher_vo2max", "gain": 0}]})
+    assert spec_zero.goals[0].params["gain"] == 0.0
+    assert isinstance(spec_zero.goals[0].params["gain"], float)
+
+    spec_neg = plan_spec.parse_spec({"goals": [
+        {"kind": "higher_vo2max", "gain": -1.5}]})
+    assert spec_neg.goals[0].params["gain"] == -1.5
+    assert isinstance(spec_neg.goals[0].params["gain"], float)

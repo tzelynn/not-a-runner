@@ -86,9 +86,43 @@ def _count_present(params: dict, *keys: str) -> int:
     return sum(params.get(k) is not None for k in keys)
 
 
+# Numeric goal params per kind, and whether they must be strictly positive
+# (a distance/duration/time/speed of 0 or below is physically meaningless;
+# `gain` is the deliberate exception -- a runner can target maintenance or
+# model a decline, so its sign is unconstrained).
+_GOAL_NUMERIC_FIELDS: dict[str, tuple[str, ...]] = {
+    "lower_hr": ("avg_hr", "at_pace_s_per_km", "distance_m"),
+    "higher_vo2max": ("target_vdot", "gain"),
+    "endurance_target": ("distance_m", "duration_s"),
+    "speed_target": ("avg_speed_mps", "target_time_s", "distance_m", "duration_s"),
+}
+_GOAL_UNSIGNED_FIELDS: frozenset[str] = frozenset({"gain"})
+
+
+def _coerce_goal_numerics(goal: Goal) -> None:
+    """Coerce every present numeric param for goal.kind to float in-place.
+
+    Numeric JSON values and numeric strings are accepted; anything else (a
+    typo'd string, a unit suffix, None, a list/dict) raises PlanSpecError
+    naming the goal kind and field. Rewrites goal.params so downstream
+    consumers (goals.py) see real floats, not numeric strings.
+    """
+    p = goal.params
+    for key in _GOAL_NUMERIC_FIELDS.get(goal.kind, ()):
+        value = p.get(key)
+        if value is None:
+            continue
+        coerced = _to_float(value, f"{goal.kind}.{key}")
+        if key not in _GOAL_UNSIGNED_FIELDS:
+            _require(coerced > 0,
+                     f"{goal.kind}.{key} must be positive, got {value!r}")
+        p[key] = coerced
+
+
 def _validate_goal(goal: Goal) -> None:
     _require(goal.kind in GOAL_KINDS,
              f"unknown goal kind {goal.kind!r}; expected one of {', '.join(GOAL_KINDS)}")
+    _coerce_goal_numerics(goal)
     p = goal.params
     if goal.kind == "lower_hr":
         if p.get("avg_hr") is not None:

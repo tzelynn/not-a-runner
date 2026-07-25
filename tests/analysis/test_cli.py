@@ -226,6 +226,19 @@ def test_plan_invalid_spec_raises_naming_the_rule(tmp_path):
                      logger=lambda _m: None)
 
 
+def test_plan_non_numeric_goal_param_raises_plan_spec_error_not_value_error(tmp_path):
+    # Regression: a hand-edit typo ("abc" for a distance) must surface as a
+    # clear PlanSpecError from spec validation, not a raw ValueError traceback
+    # from goals.speed_target_pair() deep inside plan generation.
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    spec = _write_spec(data_dir, {"goals": [
+        {"kind": "speed_target", "distance_m": "abc", "target_time_s": 2700.0}]})
+    with pytest.raises(PlanSpecError, match="distance_m must be a number"):
+        cli.run_plan(data_dir, tmp_path / "out", spec, today="2026-07-27",
+                     logger=lambda _m: None)
+
+
 def test_plan_degrades_gracefully_on_thin_data(tmp_path):
     # no runs at all: no fitness estimate, no volume to ramp from
     data_dir = tmp_path / "data"
