@@ -167,17 +167,27 @@ def test_detail_horizon_honours_config_override(tmp_path):
     # NEW-12: the heading must reflect what `detail` actually spans, not
     # blindly echo the configured number regardless of content (that was
     # the bug: a short plan showing "## Next 14 days" over just 7 days of
-    # real content) -- so a full 21-day `detail` is what proves the
-    # override actually reaches the report end to end.
+    # real content).
+    #
+    # K (test repair): the original version of this test built `detail`
+    # spanning EXACTLY as many days as the overridden config value (21 and
+    # 21) -- so "honour the config" and "honour the actual span" produced
+    # the identical heading, and a reverted/mutant implementation that
+    # blindly echoes `cfg.plan_detail_horizon_days` (the pre-NEW-12 bug)
+    # would have passed this test too. Making the detail span (10 real
+    # days) differ from BOTH the override (21) and the untouched default
+    # (14) is what makes only the correct, span-driven behaviour pass.
     from datetime import date, timedelta
 
     cfg = dataclasses.replace(DEFAULTS, plan_detail_horizon_days=21)
     detail = [{"date": str(date(2026, 7, 27) + timedelta(days=i)),
-              "weekday": "Mon", "options": []} for i in range(21)]
+              "weekday": "Mon", "options": []} for i in range(10)]
     results = _results(detail=detail)
     assert "horizon_days" not in results
     text = plan_reports.write_plan_report(results, tmp_path, cfg=cfg).read_text()
-    assert "## Next 21 days" in text
+    assert "## Next 10 days" in text
+    assert "## Next 21 days" not in text
+    assert "## Next 14 days" not in text
 
 
 def test_detail_heading_matches_a_short_plans_actual_day_span(tmp_path):
