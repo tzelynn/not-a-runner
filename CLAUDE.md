@@ -89,10 +89,21 @@ load → profile → performance/load → analysis → report.
 | `race_models.py` | Race-time models: VDOT (primary), Critical-Speed, Riegel + ensemble → central time & range (`RacePrediction`). |
 | `pacing.py` | Optimized per-km splits (even + slight-negative ≤HM; small marathon fade). Total preserved exactly. |
 | `scenarios.py` | Future-date projection (capped trend + widening band) and break/detraining effect (pace + submaximal HR rise). |
+| `formatting.py` | `fmt_time` / `fmt_pace` shared string formatting, used by both `predict_reports.py` and `plan_reports.py`. |
 | `predict_reports.py` | Prediction markdown report + companion CSVs (mirrors `reports.py`). |
+| `plan_spec.py` | Training-plan goal/constraint model + JSON load/validation (`PlanSpecError`) and the `--init` template. **The only stored plan state** — editing the file is how a plan adapts. |
+| `goals.py` | Goal → required fitness (VDOT or peak weekly volume) + session emphasis profile; primary-weighted blending; conflict detection. |
+| `feasibility.py` | Verdict ladder (comfortable/realistic/ambitious/out-of-reach/not-applicable) + earliest realistic date. Always plans anyway. |
+| `periodization.py` | Trailing weekly volume, phase sequence (base/build/peak/taper), capped volume ramp with down-weeks. |
+| `sessions.py` | Session catalogue (easy/long/T/I/R/MP/recovery/checkpoint) with paces, expected HR, estimated TRIMP. Memoizes `zones.pace_zones`. |
+| `week_builder.py` | Places a week's sessions onto available days within per-day time budgets, honouring hard-day spacing. |
+| `readiness.py` | Composite readiness (wellness z-scores + ACWR + days-since-hard); wellness weights personalized by `factors` when available. |
+| `day_options.py` | 2–3 session variants per day (harder/as-planned/easier), exactly one recommended by the readiness band. |
+| `checkpoints.py` | Checkpoint time trials with time/pace/HR predicted **at the checkpoint's own future date**. |
+| `plan_reports.py` | `plan.md` + `plan_overview.csv` / `plan_detail.csv` / `plan_checkpoints.csv` / `plan_progress.csv` (the last only when a tracked-metric trend applies, e.g. a bare `lower_hr` goal with no numeric target). |
 | `charts.py` | matplotlib Agg headless PNGs; one function per chart. |
 | `reports.py` | `write_report(results, out_dir)` — markdown report + companion CSVs, embedded chart links, always renders science caveats. |
-| `cli.py` | `run_analysis(data_dir, out_dir, today, logger=print, cfg=DEFAULTS) -> dict` (impure inputs injected) + `main()` argparse. Subcommand `analyze` with `--data-dir` / `--out-dir`; `run_prediction(...)` + `predict` subcommand. |
+| `cli.py` | `run_analysis(data_dir, out_dir, today, logger=print, cfg=DEFAULTS) -> dict`, `run_prediction(...)`, `run_plan(...)` (impure inputs injected) + `main()` argparse. Subcommands `analyze`, `predict`, `plan` (`--data-dir`, `--out-dir`, plus `--spec`/`--init` for `plan`). |
 | `__main__.py` | `sys.exit(main())`. |
 
 Tests mirror modules under `tests/` and `tests/analysis/`. Pure logic is
@@ -137,6 +148,19 @@ Analysis layer (mirrors the export's discipline):
 - **Per-item resilience mirrors the export:** a single unparseable run/stream is
   caught, logged, counted, and skipped — the broad `except Exception
   # noqa: BLE001` blocks in `cli.py` are intentional.
+- **Plan paces come from *current* fitness VDOT, never `profile.vdot`.**
+  `athlete.derive_profile` takes a `max()` over all history, so `profile.vdot` is
+  an all-time best that would prescribe paces the runner cannot hold today. It is
+  only a labelled fallback when no recent qualifying effort exists.
+- **The training plan is stateless.** `data/plan_spec.json` is the only stored
+  state; every `plan` run re-derives the whole plan from it plus the current CSVs.
+  There is no plan state file and no adherence log — actual training is read back
+  from `activities.csv`. Never add in-place plan mutation.
+- **The volume ramp resumes from the pre-down-week value.** A recovery week dips
+  to `plan_down_week_frac`, but the ramp reference is *not* updated to that dip —
+  the following week's target is computed from the value the ramp had reached
+  before the down-week, so training resumes the pre-dip trend. Updating the
+  reference on a down-week would make every deload permanently cost volume.
 
 ## Non-obvious gotchas (learned the hard way)
 
@@ -165,6 +189,33 @@ Analysis layer (mirrors the export's discipline):
 - **Factor attribution only runs with ≥20 scored runs**; runner typing only when
   the critical-speed fit succeeds. Both are best-effort and degrade gracefully
   (report says "not enough data") rather than erroring.
+- **`STANDARD_DISTANCES` lives in `config.py`, not `cli.py`.** `checkpoints.py`
+  needs it, and importing `cli` from a module that `cli` imports is a cycle.
+- **`readiness` never personalizes the training-state weights** (`acwr`,
+  `days_since_hard`) — only the five wellness weights, blended 50/50 with the
+  defaults via `ready_personalize_blend` so a noisy small-n attribution cannot
+  take over. The report always states `weights_mode`.
+- **Goal-conflict detection uses total-variation distance, not cosine.** Every
+  emphasis profile is easy-dominant, so cosine distance spans only ~0.03–0.24
+  across all goal pairs and no threshold can separate conflicts from compatible
+  pairs. Total variation spreads them over 0.13–0.38.
+- **`AnalysisConfig` is no longer hashable** — `ready_weights` and
+  `plan_emphasis_profiles` are `MappingProxyType` fields. Nothing hashes a config,
+  but don't add an `lru_cache` keyed on `cfg` without converting them to tuples.
+- **Interval sessions land near, not exactly on, their target distance.** Rep
+  lengths are quantized by duration, so `Session.distance_m` is derived from the
+  segments rather than forced to the request. Don't "fix" this.
+- **The 80/20 easy-volume rule is measured on `work` segments, not whole
+  sessions.** `week_builder` computes hard volume as the `work`-role segments of
+  quality sessions only, because a quality session's warmup, recovery jogs and
+  cooldown are run at easy pace and ARE easy volume. Counting whole sessions as
+  hard caps quality at 20% of the week, which produced absurd 3–4 km "workouts",
+  dumped half the weekly volume onto one day, and left weeks 22% short of
+  target. Don't "simplify" it back to whole-session accounting.
+- **`sessions.est_trimp` is segment-weighted.** Planned session load sums each
+  segment's own HR band over its own time contribution. Charging the work-zone
+  HR across the whole session duration (including warmup and recovery) inflated
+  interval sessions by ~40%.
 
 ## Output
 
@@ -172,13 +223,17 @@ Export, under `data/` (gitignored): `activities.csv` (per run),
 `activity_splits.csv` (per lap), `activity_streams/<activity_id>.csv` (per
 sample), `wellness_daily.csv` (per day).
 
-Analysis, under `data/analysis/` (gitignored): `report.md` plus companion CSVs
-(`factor_importances.csv`, `progression_*.csv`, `training_load_*.csv`) and chart
-PNGs (`perf_trend.png`).
+Analysis, under `data/analysis/` (gitignored): `report.md`, `predictions.md`,
+`plan.md` plus companion CSVs (`factor_importances.csv`, `progression_*.csv`,
+`training_load_*.csv`, `race_predictions.csv`, `splits_*.csv`,
+`plan_overview.csv`, `plan_detail.csv`, `plan_checkpoints.csv`,
+`plan_progress.csv`) and chart PNGs
+(`perf_trend.png`, `plan_volume.png`). The plan reads `data/plan_spec.json`,
+which the user owns and edits (`plan --init` writes a template).
 
 ## Status / known follow-ups
 
-- Fully unit-tested (126 tests: 36 export + 90 analysis). **Not yet run against a
+- Fully unit-tested (321 tests: 36 export + 285 analysis). **Not yet run against a
   real Garmin account / the actual export** — the export flattener field names
   are based on documented `garminconnect` shapes, and the analysis layer treats
   the provisional export fields defensively. Validate on the first authenticated
@@ -187,8 +242,11 @@ PNGs (`perf_trend.png`).
 - Prediction subsystem (`predict` subcommand) is built and unit-tested; the
   race/scenario predictions reuse the foundation's VDOT + critical-speed math
   unchanged. Not yet validated against a real Garmin export.
-- Training-plan generation remains a future cycle; it will consume
-  `race_fitness`, `race_models`, and `scenarios`.
+- Training-plan generation (`plan` subcommand) is built and unit-tested: goals
+  and constraints from `data/plan_spec.json`, periodized phases and volume ramp,
+  per-day session options modulated by readiness, and checkpoint time trials.
+  Like the rest of the layer it has **not** been validated against a real Garmin
+  export yet.
 
 ## Git
 

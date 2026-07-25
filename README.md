@@ -100,6 +100,28 @@ Writes `data/analysis/predictions.md` plus `race_predictions.csv` and
 `splits_<label>.csv`. Every prediction carries a range and a confidence label;
 marathon, projection, and detraining estimates always render caveats.
 
+## Training plans
+
+```bash
+# 1. create a goal file (writes a documented template)
+.venv/bin/python -m running_analysis plan --init
+
+# 2. edit data/plan_spec.json — set your goals, days, and time available
+
+# 3. generate the plan; re-run any time to adapt it to new data
+.venv/bin/python -m running_analysis plan
+```
+
+Goals (`goals[].kind`, first is primary): `lower_hr`, `higher_vo2max`,
+`endurance_target` (distance or time without stopping), `speed_target`.
+Optional `target_date`, preferred training days, minutes available per day, and
+blackout ranges. Output: `data/analysis/plan.md` with a full-horizon progression
+overview, concrete sessions for the next 14 days with 2–3 options each, and
+checkpoint time trials carrying predicted time, pace and heart rate.
+
+The plan is regenerated from scratch on every run — the spec file is the only
+stored state, so editing it is how the plan adapts.
+
 ## Incremental behavior
 
 - Watermarks are stored in `.sync_state.json` (last activity + last wellness day
