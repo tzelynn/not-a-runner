@@ -157,6 +157,10 @@ class AnalysisConfig:
     plan_detail_horizon_days: int = 14
     plan_feasibility_comfortable_frac: float = 0.75
     plan_feasibility_ambitious_frac: float = 1.25
+    # E: a slope this close to zero (VDOT points/week) is flat for any
+    # practical horizon -- treated the same as slope <= 0 -- rather than
+    # feeding `timedelta` a years-long horizon that overflows it.
+    plan_flat_slope_epsilon: float = 1e-6
 
     # --- Checkpoints ---
     plan_checkpoint_every_weeks: int = 3

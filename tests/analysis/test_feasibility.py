@@ -74,6 +74,38 @@ def test_earliest_date_is_none_on_a_flat_or_declining_trend():
     assert any("flat or declining" in n for n in flat.notes)
 
 
+def test_earliest_date_is_none_not_an_overflow_on_a_near_zero_positive_slope():
+    # E: a slope this close to zero (e.g. a plateaued effort series producing
+    # slope_per_week=1e-15) must be treated the same as slope <= 0 -- left
+    # unguarded, `gap / slope` produces a horizon of years-to-millennia and
+    # `_date_after_weeks` raises OverflowError building the timedelta, which
+    # the deliberate broad except in cli.run_plan's goal loop then catches by
+    # dropping the ENTIRE goal (and, pre-fix, the whole Goals section with
+    # it -- see test_cli.py's `test_plan_flat_slope_goal_does_not_drop_the_
+    # goals_section`).
+    tiny = feasibility.assess(
+        _vdot_target(55.0), _fitness(vdot=45.0, slope=1e-15), _TODAY,
+        "2026-12-05", 30000.0)
+    assert tiny.earliest_date is None
+    assert any("flat or declining" in n for n in tiny.notes)
+
+
+def test_earliest_date_is_none_on_a_slope_just_below_the_flat_epsilon():
+    just_below = DEFAULTS.plan_flat_slope_epsilon * 0.5
+    result = feasibility.assess(
+        _vdot_target(55.0), _fitness(vdot=45.0, slope=just_below), _TODAY,
+        "2026-12-05", 30000.0)
+    assert result.earliest_date is None
+
+
+def test_earliest_date_is_computed_for_a_slope_meaningfully_above_the_epsilon():
+    # sanity: the epsilon only swallows near-zero slopes, not ordinary ones
+    result = feasibility.assess(
+        _vdot_target(55.0), _fitness(vdot=45.0, slope=0.3), _TODAY,
+        "2026-12-05", 30000.0)
+    assert result.earliest_date is not None
+
+
 def test_already_met_goal_reports_today():
     met = feasibility.assess(_vdot_target(40.0), _fitness(vdot=45.0), _TODAY, "2026-10-17", 30000.0)
     assert met.earliest_date == _TODAY

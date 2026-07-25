@@ -24,7 +24,7 @@ _VERDICT_RANK: dict[str, int] = {
 }
 
 
-def _worse_verdict(a: str, b: str) -> str:
+def worse_verdict(a: str, b: str) -> str:
     return a if _VERDICT_RANK[a] >= _VERDICT_RANK[b] else b
 
 
@@ -72,7 +72,15 @@ def _earliest_vdot_date(required: float, fitness: CurrentFitness, today,
     if gap <= 0:
         return str(date.fromisoformat(str(today))), ()
     slope = min(fitness.slope_per_week, cfg.proj_max_vdot_gain_per_week)
-    if slope <= 0:
+    # E: a slope this close to zero is flat for any practical horizon -- left
+    # unguarded, `gap / slope` for e.g. slope_per_week=1e-15 produces a
+    # horizon of years-to-millennia, and `_date_after_weeks` raises
+    # OverflowError building the timedelta. Treat it the same as slope <= 0
+    # rather than let that exception propagate into the broad except in
+    # cli.run_plan's goal loop, which used to silently drop the ENTIRE goals
+    # section (and the goal-derived volume floor with it) for a single
+    # plateaued goal.
+    if slope <= cfg.plan_flat_slope_epsilon:
         return None, (
             "The current fitness trend is flat or declining, so this goal is not "
             "reached on the present trajectory; the plan aims to change that trend.",
@@ -121,13 +129,20 @@ def _assess_volume(goal_target: GoalTarget, today, weeks: float,
         )
 
     if peak <= current_weekly_m:
+        # I: without this note, a goal whose volume requirement is already
+        # met renders as a flat line for the ENTIRE plan under base/build/
+        # peak headings with nothing explaining why -- looking like a plan
+        # that forgot to ramp, rather than one deliberately holding volume
+        # steady because this goal is pursued through intensity instead.
         return Feasibility(
             kind=goal_target.kind, verdict="comfortable", required=peak,
             projected=float(current_weekly_m), projected_low=None,
             projected_high=None, earliest_date=str(date.fromisoformat(str(today))),
             weeks_available=weeks,
-            notes=("Current weekly volume already supports this distance.",)
-                  + goal_target.notes,
+            notes=("Current weekly volume already supports this distance; volume "
+                  "is held steady rather than ramped further, and this goal is "
+                  "pursued through quality/intensity emphasis instead of "
+                  "additional volume.",) + goal_target.notes,
         )
 
     # NEW-2: the plan itself (periodization.weekly_volumes) never lets the
@@ -157,7 +172,7 @@ def _assess_volume(goal_target: GoalTarget, today, weeks: float,
     else:
         verdict = "out_of_reach"
     if capped_by_ceiling:
-        verdict = _worse_verdict(verdict, "ambitious")
+        verdict = worse_verdict(verdict, "ambitious")
 
     notes: tuple[str, ...] = (
         f"Needs about {needed:.0f} ramp weeks at "
@@ -209,7 +224,7 @@ def _assess_dual(goal_target: GoalTarget, fitness: CurrentFitness, today,
         )
 
     vdot_feas = _assess_vdot(goal_target, fitness, today, target_date, weeks, cfg)
-    verdict = _worse_verdict(vdot_feas.verdict, volume_feas.verdict)
+    verdict = worse_verdict(vdot_feas.verdict, volume_feas.verdict)
     # NEW-3: a None earliest_date on either dimension means "not reached on
     # this trajectory," not "reached immediately" -- dropping the None and
     # maxing over what's left silently turned that into `today` whenever the

@@ -409,8 +409,17 @@ def test_plan_per_week_warnings_are_attributed_and_deduplicated(tmp_path):
 def test_plan_past_target_date_warns_and_skips_the_goal_race(tmp_path):
     # I3: a past target_date is treated as absent, with a warning, and must
     # not schedule the goal race months in the past.
+    #
+    # K (test repair): the original fixture here (`_make_pred_data`) put
+    # current_weekly_m in the sub-8-km/week regime where NEW-7's long-run
+    # safety guard honestly refuses to schedule ANY checkpoint at all --
+    # so this test's `if checkpoints_path.exists()` branch was NEVER taken,
+    # and both of that branch's assertions (the ones actually specific to
+    # this test's claim -- no goal race, no 2026-01-01 date) were dead code.
+    # `_make_higher_volume_pred_data` gives the plan real weekly volume so a
+    # checkpoint genuinely gets scheduled and that branch is exercised.
     data_dir = tmp_path / "data"
-    _make_pred_data(data_dir)
+    _make_higher_volume_pred_data(data_dir)
     spec = _write_spec(data_dir, {
         "target_date": "2026-01-01",
         "goals": [{"kind": "speed_target", "distance_m": 10000.0, "target_time_s": 2700.0}],
@@ -421,18 +430,87 @@ def test_plan_past_target_date_warns_and_skips_the_goal_race(tmp_path):
     assert summary["errors"] == 0
     text = (out_dir / "plan.md").read_text()
     assert "2026-01-01" in text and "past" in text.lower()
-    # NEW-7/NEW-8: this fixture's recent volume is low enough (~4.5 km/week)
-    # that every week's long run is too short to safely support even the
-    # smallest configured checkpoint distance -- so no checkpoints at all
-    # (goal race included) get scheduled, honestly, with a warning per week
-    # rather than a plan_checkpoints.csv that silently omits the race.
     checkpoints_path = out_dir / "plan_checkpoints.csv"
-    if checkpoints_path.exists():
-        checkpoints_df = pd.read_csv(checkpoints_path)
-        assert not checkpoints_df["is_goal_race"].any()
-        assert "2026-01-01" not in set(checkpoints_df["date"])
-    else:
-        assert "no configured checkpoint distance fits" in text
+    assert checkpoints_path.exists(), (
+        "expected the higher-volume fixture to produce at least one "
+        "checkpoint, so this test actually exercises the assertions below")
+    checkpoints_df = pd.read_csv(checkpoints_path)
+    assert not checkpoints_df.empty
+    assert not checkpoints_df["is_goal_race"].any()
+    assert "2026-01-01" not in set(checkpoints_df["date"])
+
+
+def test_plan_flat_slope_goal_does_not_drop_the_goals_section(tmp_path, monkeypatch):
+    # E: a slope_per_week this close to zero (e.g. a plateaued effort series
+    # can genuinely produce 1e-15) used to raise OverflowError deep inside
+    # feasibility._earliest_vdot_date's `timedelta` construction. cli.
+    # run_plan's deliberate broad except around the goal loop then caught
+    # it -- but silently dropped the ENTIRE goal, which (pre-fix) meant the
+    # ENTIRE "## Goals and feasibility" section, every checkpoint, and the
+    # goal-derived volume floor vanished from the report with nothing but a
+    # log line to explain why. Confirm the goal survives, AND that a goal
+    # that genuinely fails to assess is surfaced as a warning in the report
+    # itself, not just a log line.
+    import dataclasses
+    from running_analysis import race_fitness
+
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    spec = _write_spec(data_dir, {
+        "goals": [{"kind": "speed_target", "distance_m": 10000.0, "target_time_s": 2000.0}],
+    })
+    out_dir = tmp_path / "out"
+
+    real_estimate = race_fitness.estimate_fitness
+
+    def tiny_positive_slope(activities, profile, today, cfg):
+        fitness, efforts = real_estimate(activities, profile, today, cfg)
+        if fitness.vdot is not None:
+            fitness = dataclasses.replace(fitness, slope_per_week=1e-15)
+        return fitness, efforts
+
+    monkeypatch.setattr(race_fitness, "estimate_fitness", tiny_positive_slope)
+
+    summary = cli.run_plan(data_dir, out_dir, spec, today="2026-07-27",
+                           logger=lambda _m: None)
+    assert summary["errors"] == 0
+    text = (out_dir / "plan.md").read_text()
+    assert "## Goals and feasibility" in text
+    assert "not reached on the present trajectory" in text
+
+
+def test_dropped_goal_is_surfaced_as_a_warning_not_only_a_log_line(tmp_path, monkeypatch):
+    # E (second half): a goal that fails to assess (for ANY reason -- this
+    # test forces it directly, rather than relying on one specific trigger)
+    # must not be silent in the report: it must show up as a warning, not
+    # only a log() line the runner never sees. A second, healthy goal
+    # confirms the rest of the plan still renders around the dropped one.
+    from running_analysis import goals as goals_mod
+
+    logged = []
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    spec = _write_spec(data_dir, {
+        "goals": [{"kind": "higher_vo2max"}, {"kind": "lower_hr"}],
+    })
+    out_dir = tmp_path / "out"
+
+    real_required_fitness = goals_mod.required_fitness
+
+    def flaky(goal, current_vdot, profile, cfg):
+        if goal.kind == "higher_vo2max":
+            raise ValueError("synthetic failure for this test")
+        return real_required_fitness(goal, current_vdot, profile, cfg)
+
+    monkeypatch.setattr(goals_mod, "required_fitness", flaky)
+
+    summary = cli.run_plan(data_dir, out_dir, spec, today="2026-07-27",
+                           logger=logged.append)
+    assert summary["errors"] >= 1
+    assert any("higher_vo2max" in m and "synthetic failure" in m for m in logged)
+    text = (out_dir / "plan.md").read_text()
+    assert "## Warnings" in text
+    assert any("higher_vo2max" in w and "dropped" in w for w in text.splitlines())
 
 
 def _make_higher_volume_pred_data(data_dir: Path):

@@ -520,7 +520,17 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
             if target.required_peak_weekly_m is not None:
                 peak_target_m = max(peak_target_m or 0.0, target.required_peak_weekly_m)
         except Exception as exc:  # noqa: BLE001
+            # E: this used to be a log-only line -- with the flat-slope
+            # OverflowError this except block was built to catch (see
+            # feasibility.py), a dropped goal silently deleted the entire
+            # Goals section, every checkpoint, and the goal-derived volume
+            # floor from the report, leaving nothing but this log line to
+            # explain why. Surface it in the report itself so a dropped goal
+            # is never silent.
             logger(f"ERROR goal {goal.kind}: {exc}")
+            warnings.append(
+                f"Goal '{goal.kind}' could not be assessed and was dropped "
+                f"from this plan: {exc}")
             errors += 1
     results["goals"] = goal_entries
 
