@@ -112,11 +112,16 @@ def weekly_volumes(current_weekly_m, peak_target_m, phases: list[Phase],
     else:
         base = current
     cap = base * cfg.plan_peak_volume_cap_mult
-    peak = min(float(peak_target_m), cap) if peak_target_m is not None else cap
+    # A goal-derived peak is a FLOOR, never a ceiling: it may RAISE the plan's
+    # peak above the runner's current volume (an under-prepared runner training
+    # for a longer race), but must never LOWER it below what they already do
+    # (a short-race goal must not prescribe detraining). The safety ceiling
+    # (`cap`, a multiple of current volume) still applies on top of that.
+    peak = min(max(float(peak_target_m), base), cap) if peak_target_m is not None else cap
     if peak_target_m is not None and float(peak_target_m) > cap:
         warnings.append(
-            f"The goal implies a {float(peak_target_m) / 1000:.0f} km peak week; "
-            f"capped at {cap / 1000:.0f} km "
+            f"The goal implies a {float(peak_target_m) / 1000:.1f} km peak week; "
+            f"capped at {cap / 1000:.1f} km "
             f"({cfg.plan_peak_volume_cap_mult:.1f}x current volume) to keep the "
             "ramp within a safe progression rate.")
 

@@ -142,11 +142,35 @@ def test_peak_target_of_exactly_zero_is_not_treated_as_absent():
     # T6: `if peak_target_m` (falsy check) treated 0.0 the same as None,
     # silently discarding an explicit zero target in favor of the
     # current-volume cap. `is None` must be the only "no target" signal.
+    #
+    # NEW-1 changed what "honoured" means for a below-current target: a
+    # goal-derived requirement is now a FLOOR, never a ceiling, so an explicit
+    # 0.0 target must land at the runner's current volume (the floor), not
+    # silently drift toward zero -- that would be the exact detraining
+    # regression NEW-1 fixes. It must still differ from the "no target"
+    # case, which uses the current-volume CAP (64000 here) rather than the
+    # current volume itself (40000) -- that distinction is what proves 0.0
+    # isn't being conflated with None.
     phases, _ = periodization.build_phases(12)
     vols, _ = periodization.weekly_volumes(40000.0, 0.0, phases)
-    # An explicit 0.0 target must be honoured (peak stays ~0), not silently
-    # replaced by the current-volume cap (which a falsy check would do).
-    assert max(vols) == pytest.approx(0.0, abs=1.0)
+    assert max(vols) == pytest.approx(40000.0)
+
+
+def test_goal_derived_peak_below_current_volume_never_reduces_the_plan():
+    # NEW-1 (CRITICAL): a short-race goal derives a SMALL required_peak_weekly_m
+    # (e.g. a 5K's required long run is tiny), which used to be wired in as a
+    # CEILING (`peak = min(peak_target_m, cap)`), cutting a well-trained
+    # runner's volume to a fraction of what they already run and even
+    # collapsing week 1 to equal peak (a flat-then-declining plan). The
+    # requirement must only ever RAISE the plan's peak, never lower it below
+    # the runner's current volume.
+    phases, _ = periodization.build_phases(12)
+    current = 49500.0
+    small_goal_peak = 16700.0  # e.g. a 5K goal's derived requirement
+    vols, warnings = periodization.weekly_volumes(current, small_goal_peak, phases)
+    assert vols[0] == pytest.approx(current)
+    assert max(vols) >= current
+    assert not any("capped" in w for w in warnings)
 
 
 def test_feasibility_and_periodization_agree_on_the_starting_volume():
