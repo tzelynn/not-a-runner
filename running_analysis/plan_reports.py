@@ -1,0 +1,245 @@
+"""Assemble the training-plan markdown report + companion CSVs (mirrors reports.py)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pandas as pd
+
+from .formatting import fmt_pace, fmt_time
+
+_ALWAYS_CAVEATS: tuple[str, ...] = (
+    "This plan is a decision aid, not a coach; pain, illness or injury overrides "
+    "any prescription here.",
+    "Paces and predictions come from your own recent data and published models; "
+    "they are estimates with real uncertainty, not guarantees.",
+    "Volume ramps are capped conservatively. Do not 'catch up' on missed weeks.",
+    "Readiness personalization derives from factor attribution, which is "
+    "predictive, not causal.",
+)
+
+
+def _pace_range(session) -> str:
+    if session.pace_lo_s_per_km is None:
+        return "by effort"
+    return f"{fmt_pace(session.pace_lo_s_per_km)}-{fmt_pace(session.pace_hi_s_per_km)}"
+
+
+def _hr_range(session) -> str:
+    if session.hr_lo is None:
+        return "-"
+    return f"{session.hr_lo:.0f}-{session.hr_hi:.0f}"
+
+
+def _long_run_m(week) -> float:
+    longs = [d.session.distance_m for d in week.days
+             if d.session is not None and d.session.kind == "long"]
+    return max(longs) if longs else 0.0
+
+
+def _goals_section(entries, lines):
+    lines.append("## Goals and feasibility")
+    lines.append("")
+    lines.append("| Goal | Target | Verdict | Required | Projected | Earliest |")
+    lines.append("|---|---|---|---|---|---|")
+    for entry in entries:
+        target, feas = entry["target"], entry["feasibility"]
+        required = "-" if feas.required is None else f"{feas.required:.1f}"
+        projected = "-" if feas.projected is None else f"{feas.projected:.1f}"
+        lines.append(
+            f"| {target.kind} | {target.description} | **{feas.verdict}** | "
+            f"{required} | {projected} | {feas.earliest_date or '-'} |")
+    lines.append("")
+    for entry in entries:
+        for note in entry["feasibility"].notes:
+            lines.append(f"- {note}")
+    lines.append("")
+
+
+def _overview_section(weeks, checkpoints, out_dir, lines):
+    marks: dict[int, str] = {}
+    for checkpoint in checkpoints or []:
+        label = "RACE" if checkpoint.is_goal_race else f"{checkpoint.distance_m / 1000:.0f}K TT"
+        marks[checkpoint.week_index] = label
+
+    rows = []
+    lines.append("## Progression overview")
+    lines.append("")
+    lines.append("| Week | Phase | Volume | Quality | Long run | Checkpoint |")
+    lines.append("|---|---|---|---|---|---|")
+    for week in weeks:
+        long_km = _long_run_m(week) / 1000.0
+        mark = marks.get(week.index, "")
+        lines.append(
+            f"| {week.index} | {week.phase_name} | {week.volume_m / 1000:.1f} km | "
+            f"{week.quality_count} | {long_km:.1f} km | {mark} |")
+        rows.append({"week": week.index, "phase": week.phase_name,
+                     "start_date": week.start_date,
+                     "volume_km": round(week.volume_m / 1000.0, 2),
+                     "quality": week.quality_count,
+                     "long_run_km": round(long_km, 2),
+                     "checkpoint": mark})
+    lines.append("")
+    pd.DataFrame(rows).to_csv(out_dir / "plan_overview.csv", index=False)
+
+
+def _detail_section(detail, horizon_days, out_dir, lines):
+    rows = []
+    lines.append(f"## Next {horizon_days} days")
+    lines.append("")
+    for day in detail:
+        lines.append(f"**{day['date']} ({day['weekday']})**")
+        lines.append("")
+        for option in day["options"]:
+            session = option.session
+            mark = " — **recommended**" if option.recommended else ""
+            if session.kind == "rest":
+                lines.append(f"- _{option.letter}_ Rest{mark} — {option.rationale}")
+            else:
+                lines.append(
+                    f"- _{option.letter}_ {session.label} @ {_pace_range(session)}/km "
+                    f"(HR {_hr_range(session)}, {session.duration_s / 60:.0f} min)"
+                    f"{mark} — {option.rationale}")
+            rows.append({
+                "date": day["date"], "weekday": day["weekday"],
+                "option": option.letter, "kind": session.kind,
+                "label": session.label,
+                "distance_km": round(session.distance_m / 1000.0, 2),
+                "duration_min": round(session.duration_s / 60.0, 1),
+                "pace_lo_s_per_km": session.pace_lo_s_per_km,
+                "pace_hi_s_per_km": session.pace_hi_s_per_km,
+                "hr_lo": session.hr_lo, "hr_hi": session.hr_hi,
+                "est_trimp": session.est_trimp,
+                "recommended": bool(option.recommended),
+            })
+        lines.append("")
+    pd.DataFrame(rows).to_csv(out_dir / "plan_detail.csv", index=False)
+
+
+def _readiness_section(readiness, lines):
+    lines.append("## Readiness today")
+    lines.append("")
+    score = "-" if readiness.score is None else f"{readiness.score:.2f}"
+    lines.append(f"**{score}** ({readiness.band}) — weights: {readiness.weights_mode}")
+    lines.append("")
+    lines.append("| Component | Value | Baseline | Score | Weight |")
+    lines.append("|---|---|---|---|---|")
+    for component in readiness.components:
+        value = "-" if component.value is None else f"{component.value:.1f}"
+        baseline = "-" if component.baseline is None else f"{component.baseline:.1f}"
+        lines.append(f"| {component.name} | {value} | {baseline} | "
+                     f"{component.score:.2f} | {component.weight:.2f} |")
+    lines.append("")
+    for note in readiness.notes:
+        lines.append(f"- {note}")
+    lines.append("")
+
+
+def _checkpoints_section(checkpoints, out_dir, lines):
+    lines.append("## Checkpoints")
+    lines.append("")
+    lines.append("| Date | Distance | Predicted | Range | Pace/km | Avg HR |")
+    lines.append("|---|---|---|---|---|---|")
+    rows = []
+    for checkpoint in checkpoints:
+        label = f"{checkpoint.distance_m / 1000:.1f} km"
+        if checkpoint.is_goal_race:
+            label += " (goal race)"
+        hr = "-" if checkpoint.predicted_avg_hr is None else f"{checkpoint.predicted_avg_hr:.0f}"
+        lines.append(
+            f"| {checkpoint.date} | {label} | {fmt_time(checkpoint.predicted_time_s)} | "
+            f"{fmt_time(checkpoint.low_time_s)}-{fmt_time(checkpoint.high_time_s)} | "
+            f"{fmt_pace(checkpoint.predicted_pace_s_per_km)} | {hr} |")
+        rows.append({
+            "date": checkpoint.date, "week": checkpoint.week_index,
+            "distance_m": checkpoint.distance_m,
+            "predicted_time_s": round(checkpoint.predicted_time_s, 1),
+            "predicted_pace_s_per_km": round(checkpoint.predicted_pace_s_per_km, 1),
+            "predicted_avg_hr": checkpoint.predicted_avg_hr,
+            "low_time_s": round(checkpoint.low_time_s, 1),
+            "high_time_s": round(checkpoint.high_time_s, 1),
+            "tolerance_s": round(checkpoint.tolerance_s, 1),
+            "is_goal_race": bool(checkpoint.is_goal_race),
+        })
+    lines.append("")
+    pd.DataFrame(rows).to_csv(out_dir / "plan_checkpoints.csv", index=False)
+
+
+def _progress_section(progress: pd.DataFrame, out_dir, lines):
+    """Trend for goals with no numeric target (bare lower_hr): EF and submax HR."""
+    lines.append("## Progress on tracked metrics")
+    lines.append("")
+    lines.append("_Goals without a single numeric target are tracked as trends._")
+    lines.append("")
+    lines.append("| Date | Efficiency factor | Submax HR (frac of reserve) |")
+    lines.append("|---|---|---|")
+    for row in progress.itertuples():
+        ef = "-" if pd.isna(row.efficiency_factor) else f"{row.efficiency_factor:.2f}"
+        hr = "-" if pd.isna(row.submax_hr_frac) else f"{row.submax_hr_frac:.2f}"
+        lines.append(f"| {row.date} | {ef} | {hr} |")
+    lines.append("")
+    progress.to_csv(out_dir / "plan_progress.csv", index=False)
+
+
+def write_plan_report(results: dict, out_dir) -> Path:
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = ["# Training Plan", ""]
+
+    note = results.get("note")
+    if note:
+        lines.append(f"_{note}_")
+        lines.append("")
+
+    fitness = results.get("fitness")
+    if fitness and fitness.get("vdot") is not None:
+        lines.append(f"_Current fitness: VDOT ~{fitness['vdot']:.1f}, confidence "
+                     f"{fitness['confidence']} ({fitness['n_efforts']} qualifying "
+                     "efforts)._")
+        lines.append("")
+    if results.get("plan_weeks"):
+        lines.append(f"_Plan length: {results['plan_weeks']} weeks. Paces from "
+                     f"{results.get('pace_source', 'current fitness')}._")
+        lines.append("")
+
+    if results.get("goals"):
+        _goals_section(results["goals"], lines)
+
+    emphasis = results.get("emphasis")
+    if emphasis:
+        share = ", ".join(f"{k} {v * 100:.0f}%" for k, v in sorted(
+            emphasis.items(), key=lambda kv: -kv[1]) if v > 0)
+        lines.append(f"**Training emphasis:** {share}")
+        lines.append("")
+
+    if results.get("weeks"):
+        _overview_section(results["weeks"], results.get("checkpoints"), out_dir, lines)
+    if results.get("detail"):
+        _detail_section(results["detail"], results.get("horizon_days", 14),
+                        out_dir, lines)
+    if results.get("readiness") is not None:
+        _readiness_section(results["readiness"], lines)
+    if results.get("checkpoints"):
+        _checkpoints_section(results["checkpoints"], out_dir, lines)
+    progress = results.get("progress")
+    if progress is not None and not progress.empty:
+        _progress_section(progress, out_dir, lines)
+
+    for path in results.get("chart_paths") or []:
+        lines.append(f"![{Path(path).stem}]({Path(path).name})")
+        lines.append("")
+
+    warnings = results.get("warnings") or []
+    if warnings:
+        lines.append("## Warnings")
+        for warning in warnings:
+            lines.append(f"- {warning}")
+        lines.append("")
+
+    lines.append("## Caveats")
+    for caveat in list(_ALWAYS_CAVEATS) + list(results.get("caveats") or []):
+        lines.append(f"- {caveat}")
+    lines.append("")
+
+    path = out_dir / "plan.md"
+    path.write_text("\n".join(lines))
+    return path

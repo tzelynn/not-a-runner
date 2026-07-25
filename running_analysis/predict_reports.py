@@ -5,18 +5,13 @@ from pathlib import Path
 
 import pandas as pd
 
+from .formatting import fmt_time
+
 _DIST_LABELS = {5000.0: "5K", 10000.0: "10K", 21097.5: "HM", 42195.0: "Marathon"}
 
 
 def label_for(dist_m: float) -> str:
     return _DIST_LABELS.get(round(dist_m, 1), f"{dist_m / 1000:.1f}K")
-
-
-def _fmt_time(seconds) -> str:
-    seconds = int(round(seconds))
-    h, rem = divmod(seconds, 3600)
-    m, s = divmod(rem, 60)
-    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
 def render_current_race_table(predictions) -> list[str]:
@@ -26,9 +21,9 @@ def render_current_race_table(predictions) -> list[str]:
     ]
     for p in predictions:
         lines.append(
-            f"| {label_for(p.distance_m)} | {_fmt_time(p.central_time_s)} | "
-            f"{_fmt_time(p.low_s)}–{_fmt_time(p.high_s)} | "
-            f"{_fmt_time(p.pace_s_per_km)} | {p.confidence} |"
+            f"| {label_for(p.distance_m)} | {fmt_time(p.central_time_s)} | "
+            f"{fmt_time(p.low_s)}–{fmt_time(p.high_s)} | "
+            f"{fmt_time(p.pace_s_per_km)} | {p.confidence} |"
         )
     return lines
 
@@ -81,8 +76,8 @@ def write_prediction_report(results: dict, out_dir) -> Path:
     if proj is not None:
         lines.append(f"## Projection — {label_for(proj.distance_m)} on {proj.target_date}")
         lines.append(
-            f"- Predicted: {_fmt_time(proj.mid.central_time_s)} "
-            f"({_fmt_time(proj.low_time_s)}–{_fmt_time(proj.high_time_s)})"
+            f"- Predicted: {fmt_time(proj.mid.central_time_s)} "
+            f"({fmt_time(proj.low_time_s)}–{fmt_time(proj.high_time_s)})"
         )
         lines.append(f"- Horizon: {proj.weeks:.1f} weeks")
         lines.append("")
@@ -91,10 +86,10 @@ def write_prediction_report(results: dict, out_dir) -> Path:
     det = results.get("detrain")
     if det is not None:
         lines.append(f"## Effect of a {det.break_days}-day break — {label_for(det.distance_m)}")
-        lines.append(f"- Before: {_fmt_time(det.time_before_s)}")
+        lines.append(f"- Before: {fmt_time(det.time_before_s)}")
         lines.append(
-            f"- After: {_fmt_time(det.time_after_s)} "
-            f"(+{_fmt_time(det.time_after_s - det.time_before_s)})"
+            f"- After: {fmt_time(det.time_after_s)} "
+            f"(+{fmt_time(det.time_after_s - det.time_before_s)})"
         )
         lines.append(f"- Pace change: +{det.pace_delta_s_per_km:.1f} s/km")
         if det.hr_rise_bpm is not None:
