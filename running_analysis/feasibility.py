@@ -130,6 +130,18 @@ def _assess_volume(goal_target: GoalTarget, today, weeks: float,
                   + goal_target.notes,
         )
 
+    # NEW-2: the plan itself (periodization.weekly_volumes) never lets the
+    # peak week exceed `plan_peak_volume_cap_mult` x current volume, no
+    # matter what a goal's distance implies -- so scoring the ramp against an
+    # uncapped literal requirement while every other number in the report
+    # (periodization's actual peak, the overview table) reflects the capped
+    # plan produced self-contradicting reports: a "comfortable" verdict next
+    # to a peak the plan will never reach. When the cap binds, this
+    # dimension can be at best 'ambitious', never 'comfortable'.
+    achievable_peak = current_weekly_m * cfg.plan_peak_volume_cap_mult
+    capped_by_ceiling = peak > achievable_peak
+    plan_peak = min(peak, achievable_peak)
+
     # Weeks of compounding ramp needed, inflated for the recovery-week overhead.
     ramp_weeks = (math.log(peak / current_weekly_m)
                   / math.log(1.0 + cfg.plan_max_volume_ramp_pct))
@@ -144,18 +156,28 @@ def _assess_volume(goal_target: GoalTarget, today, weeks: float,
         verdict = "ambitious"
     else:
         verdict = "out_of_reach"
+    if capped_by_ceiling:
+        verdict = _worse_verdict(verdict, "ambitious")
 
     notes: tuple[str, ...] = (
         f"Needs about {needed:.0f} ramp weeks at "
         f"{cfg.plan_max_volume_ramp_pct * 100:.0f}%/week from "
         f"{current_weekly_m / 1000:.1f} km to a {peak / 1000:.1f} km peak week.",
     )
+    if capped_by_ceiling:
+        notes += (
+            f"The goal implies a {peak / 1000:.1f} km peak week, above the "
+            f"{achievable_peak / 1000:.1f} km safe ceiling "
+            f"({cfg.plan_peak_volume_cap_mult:.1f}x current volume) the plan "
+            "will actually build to; this dimension cannot be rated better "
+            "than 'ambitious'.",
+        )
     if verdict == "out_of_reach":
         notes += ("The plan ramps as far as is safe within the horizon rather "
                   "than reaching the target distance.",)
     return Feasibility(
         kind=goal_target.kind, verdict=verdict, required=peak,
-        projected=float(current_weekly_m), projected_low=None, projected_high=None,
+        projected=float(plan_peak), projected_low=None, projected_high=None,
         earliest_date=_date_after_weeks(today, needed), weeks_available=weeks,
         notes=notes + goal_target.notes,
     )
@@ -188,9 +210,15 @@ def _assess_dual(goal_target: GoalTarget, fitness: CurrentFitness, today,
 
     vdot_feas = _assess_vdot(goal_target, fitness, today, target_date, weeks, cfg)
     verdict = _worse_verdict(vdot_feas.verdict, volume_feas.verdict)
-    dates = [d for d in (vdot_feas.earliest_date, volume_feas.earliest_date)
-             if d is not None]
-    earliest = max(dates) if dates else None
+    # NEW-3: a None earliest_date on either dimension means "not reached on
+    # this trajectory," not "reached immediately" -- dropping the None and
+    # maxing over what's left silently turned that into `today` whenever the
+    # OTHER dimension happened to have a date. Both conditions must hold at
+    # once, so if either is unreached the combined goal is unreached too.
+    if vdot_feas.earliest_date is None or volume_feas.earliest_date is None:
+        earliest = None
+    else:
+        earliest = max(vdot_feas.earliest_date, volume_feas.earliest_date)
     notes = tuple(dict.fromkeys(vdot_feas.notes + volume_feas.notes))
     return Feasibility(
         kind=goal_target.kind, verdict=verdict,

@@ -81,13 +81,34 @@ def test_already_met_goal_reports_today():
 
 
 def test_volume_goal_verdict_scales_with_the_horizon():
-    # 21.1 km long run -> 70.3 km peak week, from 40 km now: needs ~9 ramp weeks
+    # 21.1 km long run -> 70.3 km peak week, from 45 km now: needs ~8 ramp
+    # weeks. NEW-2: the base here is 45 km (not the round 40 km originally
+    # used) specifically so 70.3 km stays UNDER the 1.6x safety cap
+    # (72 km) -- this test isolates verdict-scales-with-horizon from the
+    # separate cap-floor behavior (which has its own dedicated test below).
     target = goals.required_fitness(
         Goal("endurance_target", {"distance_m": 21097.5}), 45.0, _profile())
-    tight = feasibility.assess(target, _fitness(), _TODAY, "2026-08-22", 40000.0)
-    roomy = feasibility.assess(target, _fitness(), _TODAY, "2027-07-25", 40000.0)
+    tight = feasibility.assess(target, _fitness(), _TODAY, "2026-08-22", 45000.0)
+    roomy = feasibility.assess(target, _fitness(), _TODAY, "2027-07-25", 45000.0)
     assert tight.verdict == "out_of_reach"
     assert roomy.verdict == "comfortable"
+
+
+# --- NEW-2: volume verdict must be scored against the ACHIEVABLE (capped) peak ---
+
+def test_volume_requirement_above_the_cap_can_never_read_comfortable():
+    # A marathon-length speed_target derives a peak week far beyond what the
+    # plan_peak_volume_cap_mult ceiling permits; even with a generous horizon
+    # that would make an uncapped ramp look "comfortable", the plan will
+    # never actually build past the cap, so this dimension must never read
+    # comfortable.
+    target = goals.GoalTarget("endurance_target", None, 106666.67, 32000.0,
+                              "long-run distance", "32 km")
+    current = 49500.0  # cap = 49500 * 1.6 = 79200, well below the 106.7 km ask
+    result = feasibility.assess(target, _fitness(), _TODAY, "2029-07-25", current)
+    assert result.verdict != "comfortable"
+    assert result.verdict in ("ambitious", "out_of_reach")
+    assert any("safe ceiling" in n for n in result.notes)
 
 
 def test_volume_goal_out_of_reach_without_a_base():
@@ -147,6 +168,21 @@ def test_speed_target_verdict_is_the_worse_of_the_two_dimensions():
     fit = CurrentFitness(vdot=80.0, slope_per_week=0.0, n_efforts=6, confidence="moderate")
     result = feasibility.assess(target, fit, _TODAY, _weeks_from_today(16), 1000.0)
     assert result.verdict == "out_of_reach"
+
+
+def test_out_of_reach_dual_goal_never_reports_earliest_as_today():
+    # NEW-3: a flat/declining VDOT trend makes the fitness dimension's
+    # earliest_date None (not reached on this trajectory). The volume
+    # dimension, with plenty of current base, reports earliest_date=today
+    # (already comfortable). The old `max(dates)` (dropping Nones first)
+    # collapsed this to `today` -- the combined goal reads out_of_reach yet
+    # claims it's already been reached, which is incoherent.
+    goal = Goal("speed_target", {"distance_m": 10000.0, "target_time_s": 2100.0})  # 35:00 10K
+    target = goals.required_fitness(goal, 30.0, _profile())
+    flat = CurrentFitness(vdot=30.0, slope_per_week=0.0, n_efforts=6, confidence="moderate")
+    result = feasibility.assess(target, flat, _TODAY, "2026-10-17", 60000.0)
+    assert result.verdict == "out_of_reach"
+    assert result.earliest_date is None
 
 
 def test_speed_target_without_current_fitness_still_scores_volume():
