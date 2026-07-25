@@ -1,0 +1,102 @@
+import pandas as pd
+import pytest
+
+from running_analysis import periodization
+from running_analysis.config import DEFAULTS
+
+_TODAY = "2026-07-25"
+
+
+def _activities(rows):
+    return pd.DataFrame(rows, columns=["start_time_local", "distance_m"])
+
+
+def test_recent_weekly_m_averages_over_the_lookback_window():
+    # 4 runs of 10 km, one per week, over the trailing 4 weeks -> 10 km/week
+    rows = [(pd.Timestamp("2026-07-24") - pd.Timedelta(days=7 * i), 10000.0)
+            for i in range(4)]
+    assert periodization.recent_weekly_m(_activities(rows), _TODAY) == pytest.approx(10000.0)
+
+
+def test_recent_weekly_m_ignores_runs_outside_the_window():
+    rows = [(pd.Timestamp("2020-01-01"), 100000.0)]
+    assert periodization.recent_weekly_m(_activities(rows), _TODAY) == 0.0
+
+
+def test_recent_weekly_m_handles_empty_and_missing_data():
+    assert periodization.recent_weekly_m(_activities([]), _TODAY) == 0.0
+    ragged = _activities([(pd.NaT, 5000.0), (pd.Timestamp("2026-07-20"), None)])
+    assert periodization.recent_weekly_m(ragged, _TODAY) == 0.0
+
+
+def test_phases_are_ordered_and_end_with_a_taper():
+    phases, warnings = periodization.build_phases(12)
+    assert [p.name for p in phases] == ["base", "build", "peak", "taper"]
+    assert sum(p.weeks for p in phases) >= 12 - 1
+    assert warnings == []
+    for phase in phases:
+        assert phase.weeks >= 1
+        assert phase.quality_per_week <= DEFAULTS.plan_max_quality_per_week
+
+
+def test_quality_load_rises_through_the_phases_then_drops_in_taper():
+    phases = {p.name: p for p in periodization.build_phases(16)[0]}
+    assert phases["base"].quality_per_week < phases["build"].quality_per_week
+    assert phases["build"].quality_per_week <= phases["peak"].quality_per_week
+    assert phases["taper"].quality_per_week < phases["peak"].quality_per_week
+
+
+def test_short_horizon_drops_peak_then_build_with_warnings():
+    phases, warnings = periodization.build_phases(6)
+    names = [p.name for p in phases]
+    assert "taper" in names
+    assert "peak" not in names
+    assert any("peak" in w for w in warnings)
+
+
+def test_horizon_below_the_minimum_becomes_one_sharpening_block():
+    phases, warnings = periodization.build_phases(3)
+    assert [p.name for p in phases] == ["sharpening"]
+    assert any("too short to periodize" in w for w in warnings)
+
+
+def test_volume_ramp_never_exceeds_the_cap_between_rising_weeks():
+    phases, _ = periodization.build_phases(12)
+    vols, _ = periodization.weekly_volumes(40000.0, 200000.0, phases)
+    assert len(vols) == sum(p.weeks for p in phases)
+    for prev, cur in zip(vols, vols[1:]):
+        if cur > prev:
+            assert cur / prev <= 1.0 + DEFAULTS.plan_max_volume_ramp_pct + 1e-9
+
+
+def test_down_weeks_appear_and_the_ramp_resumes_from_before_them():
+    phases, _ = periodization.build_phases(12)
+    vols, _ = periodization.weekly_volumes(40000.0, 500000.0, phases)
+    every = DEFAULTS.plan_down_week_every
+    down_index = every - 1  # 0-based index of the 4th week
+    assert vols[down_index] < vols[down_index - 1]
+    # the week after a down week resumes above the pre-down value, not from the dip
+    assert vols[down_index + 1] > vols[down_index - 1]
+
+
+def test_peak_is_capped_at_a_multiple_of_current_volume_and_warns():
+    phases, _ = periodization.build_phases(24)
+    vols, warnings = periodization.weekly_volumes(40000.0, 500000.0, phases)
+    assert max(vols) <= 40000.0 * DEFAULTS.plan_peak_volume_cap_mult + 1e-6
+    assert any("capped" in w for w in warnings)
+
+
+def test_taper_weeks_descend_from_the_peak():
+    phases, _ = periodization.build_phases(12)
+    vols, _ = periodization.weekly_volumes(40000.0, 60000.0, phases)
+    taper_weeks = sum(p.weeks for p in phases if p.name == "taper")
+    taper = vols[-taper_weeks:]
+    assert taper == sorted(taper, reverse=True)
+    assert taper[0] < max(vols[:-taper_weeks])
+
+
+def test_zero_current_volume_ramps_from_the_configured_floor():
+    phases, _ = periodization.build_phases(12)
+    vols, _ = periodization.weekly_volumes(0.0, 60000.0, phases)
+    assert vols[0] == pytest.approx(DEFAULTS.plan_min_weekly_m)
+    assert all(v > 0 for v in vols)
