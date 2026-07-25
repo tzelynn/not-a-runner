@@ -39,6 +39,7 @@
 | `running_analysis/readiness.py` (create) | Composite readiness score, personalized by attribution when available |
 | `running_analysis/day_options.py` (create) | 2–3 variants per day, exactly one recommended |
 | `running_analysis/checkpoints.py` (create) | Checkpoint time trials with predicted time/pace/HR |
+| `running_analysis/formatting.py` (create) | `fmt_time` / `fmt_pace`, shared by both report modules |
 | `running_analysis/plan_reports.py` (create) | `plan.md` + four companion CSVs |
 | `running_analysis/cli.py` (modify) | `run_plan(...)` orchestration, `plan` subparser, `--init` |
 | `tests/analysis/test_*.py` | One test module per new module, mirroring the existing layout |
@@ -3320,10 +3321,10 @@ def options_for(planned_day, readiness: Readiness, vdot,
     # harder (green only) or rest (red on an already-easy day)
     if band == "green":
         harder = harder_kind(planned.kind)
-        target = (planned.distance_m if harder != planned.kind
-                  else planned.distance_m * cfg.plan_harder_volume_frac)
-        if harder == planned.kind:
-            target = planned.distance_m * cfg.plan_harder_volume_frac
+        # Stepping up a zone is already harder at the same volume; when the kind
+        # is already at the ceiling, add volume instead.
+        target = (planned.distance_m * cfg.plan_harder_volume_frac
+                  if harder == planned.kind else planned.distance_m)
         harder_session = sessions_mod.build_session(harder, target, vdot, profile, cfg)
         variants.append((
             "harder",
@@ -3704,12 +3705,22 @@ git commit -m "feat: schedule checkpoint time trials with dated predictions"
 ### Task 12: `plan_reports.py` — the markdown report and CSVs
 
 **Files:**
-- Create: `running_analysis/plan_reports.py`
-- Test: `tests/analysis/test_plan_reports.py`
+- Create: `running_analysis/formatting.py`, `running_analysis/plan_reports.py`
+- Modify: `running_analysis/predict_reports.py` (drop its private `_fmt_time`, use the shared one)
+- Test: `tests/analysis/test_formatting.py`, `tests/analysis/test_plan_reports.py`
 
 **Interfaces:**
-- Consumes: every dataclass from Tasks 4–11; `predict_reports._fmt_time` is re-implemented locally rather than imported (it is a private helper there; duplicating four lines beats coupling two report modules).
-- Produces: `write_plan_report(results: dict, out_dir) -> Path`, plus `fmt_time(seconds) -> str` and `fmt_pace(s_per_km) -> str` for reuse in tests.
+- Consumes: every dataclass from Tasks 4–11.
+- Produces:
+  - `formatting.fmt_time(seconds) -> str` (`"22:00"`, `"1:02:05"`) and `formatting.fmt_pace(s_per_km) -> str` (`"4:24"`, `"-"` for `None`)
+  - `plan_reports.write_plan_report(results: dict, out_dir) -> Path`; `plan_reports` re-exports `fmt_time`/`fmt_pace` via `from .formatting import fmt_pace, fmt_time` so the tests below can call `plan_reports.fmt_time`.
+
+Both report modules share one formatter rather than each carrying a copy.
+`predict_reports.py` currently defines a private `_fmt_time` at line 15 and calls
+it in five places; replace the definition with the shared import and rename the
+call sites. Its existing tests (`tests/analysis/test_predict_reports.py`) cover
+the rendered output and must keep passing unchanged — that is the parity check on
+this refactor.
 
 Expected `results` dict keys, all optional except `weeks`:
 `goals` (list of `{"goal": Goal, "target": GoalTarget, "feasibility": Feasibility}`), `weeks` (list of `Week`), `detail` (list of `{"date", "weekday", "options": list[SessionOption]}`), `readiness` (`Readiness`), `checkpoints` (list of `Checkpoint`), `fitness` (dict with `vdot`, `confidence`, `n_efforts`), `emphasis` (dict), `warnings` (list of str), `caveats` (list of str), `chart_paths` (list of str), `plan_weeks` (int), `pace_source` (str), `progress` (DataFrame with columns `date`, `efficiency_factor`, `submax_hr_frac`).
@@ -3719,6 +3730,82 @@ The `progress` section exists because goals whose feasibility verdict is
 — have no numeric threshold to score against. Their progress is a *trend*
 instead: efficiency factor and submaximal HR fraction over recent runs, so the
 runner can still see whether the goal is being served.
+
+- [ ] **Step 1a: Write the failing formatter tests**
+
+Create `tests/analysis/test_formatting.py`:
+
+```python
+import pytest
+
+from running_analysis.formatting import fmt_pace, fmt_time
+
+
+def test_fmt_time_omits_hours_under_an_hour():
+    assert fmt_time(0) == "0:00"
+    assert fmt_time(59) == "0:59"
+    assert fmt_time(1320) == "22:00"
+    assert fmt_time(3599) == "59:59"
+
+
+def test_fmt_time_includes_hours_when_needed():
+    assert fmt_time(3600) == "1:00:00"
+    assert fmt_time(3725) == "1:02:05"
+    assert fmt_time(14400) == "4:00:00"
+
+
+def test_fmt_time_rounds_to_the_nearest_second():
+    assert fmt_time(1319.6) == "22:00"
+    assert fmt_time(1320.4) == "22:00"
+
+
+def test_fmt_pace_formats_like_time_but_handles_none():
+    assert fmt_pace(264.0) == "4:24"
+    assert fmt_pace(None) == "-"
+```
+
+- [ ] **Step 1b: Create `formatting.py` and run its tests**
+
+Create `running_analysis/formatting.py`:
+
+```python
+"""Duration and pace formatting shared by the report modules."""
+from __future__ import annotations
+
+
+def fmt_time(seconds) -> str:
+    """Seconds as m:ss, or h:mm:ss once it reaches an hour."""
+    seconds = int(round(float(seconds)))
+    hours, rest = divmod(seconds, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
+
+
+def fmt_pace(s_per_km) -> str:
+    """Pace as m:ss per km; '-' when unknown."""
+    if s_per_km is None:
+        return "-"
+    return fmt_time(s_per_km)
+```
+
+Run: `.venv/bin/python -m pytest tests/analysis/test_formatting.py -q -W error::FutureWarning`
+Expected: PASS, 4 passed.
+
+- [ ] **Step 1c: Point `predict_reports.py` at the shared formatter**
+
+In `running_analysis/predict_reports.py`, delete the `_fmt_time` definition
+(lines 15–19) and add the import below the existing `import pandas as pd`:
+
+```python
+from .formatting import fmt_time
+```
+
+Then rename all five `_fmt_time(` call sites to `fmt_time(` (they are in
+`render_current_race_table` and the projection/detraining sections).
+
+Run: `.venv/bin/python -m pytest tests/analysis/test_predict_reports.py -q -W error::FutureWarning`
+Expected: PASS with no test changes — the rendered output is byte-identical, which
+is the parity check on this refactor.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -3910,6 +3997,8 @@ from pathlib import Path
 
 import pandas as pd
 
+from .formatting import fmt_pace, fmt_time
+
 _ALWAYS_CAVEATS: tuple[str, ...] = (
     "This plan is a decision aid, not a coach; pain, illness or injury overrides "
     "any prescription here.",
@@ -3919,19 +4008,6 @@ _ALWAYS_CAVEATS: tuple[str, ...] = (
     "Readiness personalization derives from factor attribution, which is "
     "predictive, not causal.",
 )
-
-
-def fmt_time(seconds) -> str:
-    seconds = int(round(float(seconds)))
-    hours, rest = divmod(seconds, 3600)
-    minutes, secs = divmod(rest, 60)
-    return f"{hours}:{minutes:02d}:{secs:02d}" if hours else f"{minutes}:{secs:02d}"
-
-
-def fmt_pace(s_per_km) -> str:
-    if s_per_km is None:
-        return "-"
-    return fmt_time(s_per_km)
 
 
 def _pace_range(session) -> str:
@@ -4163,13 +4239,16 @@ def write_plan_report(results: dict, out_dir) -> Path:
 
 - [ ] **Step 4: Run the tests**
 
-Run: `.venv/bin/python -m pytest tests/analysis/test_plan_reports.py -q -W error::FutureWarning`
-Expected: PASS, 14 passed.
+Run: `.venv/bin/python -m pytest tests/analysis/test_plan_reports.py tests/analysis/test_formatting.py tests/analysis/test_predict_reports.py -q -W error::FutureWarning`
+Expected: PASS — 14 plan-report tests, 4 formatter tests, and the existing
+prediction-report tests all green.
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add running_analysis/plan_reports.py tests/analysis/test_plan_reports.py
+git add running_analysis/formatting.py running_analysis/plan_reports.py \
+        running_analysis/predict_reports.py \
+        tests/analysis/test_formatting.py tests/analysis/test_plan_reports.py
 git commit -m "feat: assemble training plan report and companion CSVs"
 ```
 
