@@ -13,7 +13,7 @@ from .config import DEFAULTS, AnalysisConfig
 from .athlete import AthleteProfile
 from .periodization import Phase
 from .plan_spec import Constraints, WEEKDAYS
-from . import sessions as sessions_mod
+from . import scenarios, sessions as sessions_mod
 
 _QUALITY_KINDS: tuple[str, ...] = ("threshold", "intervals", "reps")
 
@@ -43,11 +43,108 @@ def week_start_for(today) -> date:
     return day - timedelta(days=day.weekday())
 
 
+def _blackout_streaks(blackouts: frozenset) -> list[tuple[date, date]]:
+    """Contiguous (start, end) date ranges covered by a flattened blackout
+    set. A single multi-day blackout, or several adjacent ones, collapse
+    into one run -- what matters for detraining is how many consecutive
+    days off it actually was, not how many spec entries produced it.
+    """
+    if not blackouts:
+        return []
+    days = sorted(blackouts)
+    streaks: list[tuple[date, date]] = []
+    start = prev = days[0]
+    for day in days[1:]:
+        if (day - prev).days == 1:
+            prev = day
+            continue
+        streaks.append((start, prev))
+        start = prev = day
+    streaks.append((start, prev))
+    return streaks
+
+
+def vdot_for_week(week_start: date, base_vdot, blackouts: frozenset,
+                  cfg: AnalysisConfig = DEFAULTS) -> tuple[float | None, str | None]:
+    """The VDOT to prescribe sessions from for the week starting `week_start`.
+
+    A blackout run of >= `plan_blackout_detrain_days` that fully ended before
+    this week started means the runner detrained during it; this week (and
+    every week after it, until a later qualifying blackout supersedes it) is
+    re-anchored to the `scenarios.detrain`-adjusted VDOT rather than assuming
+    training continued unbroken through the break (Mujika & Padilla 2000).
+    Returns (vdot, note) -- note is None when no re-anchor applies.
+    """
+    if base_vdot is None or not blackouts:
+        return base_vdot, None
+    qualifying = [
+        (start, end) for start, end in _blackout_streaks(blackouts)
+        if (end - start).days + 1 >= cfg.plan_blackout_detrain_days and end < week_start
+    ]
+    if not qualifying:
+        return base_vdot, None
+    _, latest_end = max(qualifying, key=lambda se: se[1])
+    latest_start = next(s for s, e in qualifying if e == latest_end)
+    break_days = (latest_end - latest_start).days + 1
+    adjusted = float(scenarios.detrained_vdot(float(base_vdot), break_days, cfg))
+    note = (f"re-anchored to a detrained VDOT {adjusted:.1f} (from {base_vdot:.1f}) "
+           f"after a {break_days}-day blackout")
+    return adjusted, note
+
+
+def _spread_weekday_indices(n: int) -> list[int]:
+    """`n` weekday indices (0=Mon..6=Sun) spread as evenly as possible.
+
+    Used when no `preferred_days` is given: the spec calls for days "spread
+    evenly", and picking the first `n` weekdays (Mon, Tue, ...) instead gives
+    consecutive days, which makes the hard-session spacing rule unsatisfiable
+    every single week.
+    """
+    if n >= 7:
+        return list(range(7))
+    used: set[int] = set()
+    indices: list[int] = []
+    for i in range(n):
+        idx = round(i * 7 / n) % 7
+        while idx in used:
+            idx = (idx + 1) % 7
+        used.add(idx)
+        indices.append(idx)
+    return sorted(indices)
+
+
+def _circular_gap(a: date, b: date) -> int:
+    """Days between two dates, the short way around a 7-day week."""
+    diff = abs((a - b).days) % 7
+    return min(diff, 7 - diff)
+
+
+def _select_days(candidates: list, days_per_week: int) -> list:
+    """Choose `days_per_week` of `candidates`, preferring the largest time
+    budgets first and then spreading the rest across the week -- rather than
+    truncating in Mon->Sun order, which can silently drop the day with the
+    most available time (e.g. a long Sunday run) in favour of whichever days
+    happen to sort first.
+    """
+    if len(candidates) <= days_per_week:
+        return list(candidates)
+    remaining = sorted(candidates, key=lambda e: (-e[2], e[0]))
+    chosen = [remaining.pop(0)]  # the single largest time budget, unconditionally
+    while len(chosen) < days_per_week and remaining:
+        def _spacing_key(entry):
+            gap = min(_circular_gap(entry[0], c[0]) for c in chosen)
+            return (gap, entry[2])  # farthest from what's chosen, then biggest
+        remaining.sort(key=_spacing_key, reverse=True)
+        chosen.append(remaining.pop(0))
+    return sorted(chosen, key=lambda e: e[0])
+
+
 def _available_days(week_start: date, constraints: Constraints,
                     blackouts: frozenset, cfg: AnalysisConfig):
     """[(date, weekday, minutes)] for days the runner can actually train on."""
-    preferred = set(constraints.preferred_days) or set(
-        WEEKDAYS[: constraints.days_per_week])
+    preferred = set(constraints.preferred_days) or {
+        WEEKDAYS[i] for i in _spread_weekday_indices(constraints.days_per_week)
+    }
     out = []
     for offset in range(7):
         day = week_start + timedelta(days=offset)
@@ -59,7 +156,7 @@ def _available_days(week_start: date, constraints: Constraints,
         if minutes < cfg.plan_min_session_min:
             continue
         out.append((day, weekday, float(minutes)))
-    return out[: constraints.days_per_week]
+    return _select_days(out, constraints.days_per_week)
 
 
 def _quality_kinds_for(emphasis: dict, count: int) -> list[str]:
@@ -250,12 +347,30 @@ def build_week(index: int, phase: Phase, volume_m: float, emphasis: dict,
                 warnings.append(warning)
             built[entry[0]] = (kind, session)
 
+    # I7: this check used to live inside `if remaining_days:` gated on
+    # `capped_fill`, which is only ever set inside that same block -- making
+    # the warning unreachable whenever quality sessions consumed every
+    # non-long day (no `remaining_days` left to even set `capped_fill`).
+    # Compare realized-against-target unconditionally, and name the actual
+    # cause rather than always blaming the per-day time budget.
     total_so_far = sum(session.distance_m for _, session in built.values())
-    if capped_fill and total_so_far < volume_m * (1.0 - cfg.plan_volume_tolerance_frac):
-        warnings.append(
-            "Weekly volume target not fully met: filling every remaining day "
-            "up to the time budget would have made an easy day longer than "
-            "the long run, so easy volume was capped there instead.")
+    if total_so_far < volume_m * (1.0 - cfg.plan_volume_tolerance_frac) - 1e-6:
+        summary = (f"Weekly volume target not fully met "
+                  f"({total_so_far / 1000:.1f} of {volume_m / 1000:.1f} km): ")
+        if not remaining_days:
+            warnings.append(
+                summary + "the long run and quality sessions filled every "
+                "available day this week, leaving none free to carry the "
+                "rest as easy volume.")
+        elif capped_fill:
+            warnings.append(
+                summary + "filling every remaining day up to the time budget "
+                "would have made an easy day longer than the long run, so "
+                "easy volume was capped there instead.")
+        else:
+            warnings.append(
+                summary + "the day/time budget did not allow the full "
+                "target to be scheduled.")
 
     # 5. Assemble the week from the built sessions.
     quality_count = 0

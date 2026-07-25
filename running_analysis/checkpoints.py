@@ -6,6 +6,7 @@ today, so the runner can verify the plan is working (or find out that it isn't).
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 
 from .config import DEFAULTS, AnalysisConfig
 from .athlete import AthleteProfile
@@ -47,11 +48,16 @@ def checkpoint_distance_for(goal_distance_m, week_long_run_m=None, kind=None,
     return max(candidates) if candidates else cfg.plan_min_checkpoint_m
 
 
-def _checkpoint_day(week) -> str:
-    """The week's first quality day, else its long-run day, else its first run."""
+def _checkpoint_day(week) -> str | None:
+    """The week's first quality day, else its long-run day, else its first run.
+
+    Returns None when the week has no training days at all (e.g. a fully
+    blacked-out week) -- falling back to `week.start_date` in that case would
+    land the checkpoint squarely inside the blackout that emptied the week.
+    """
     runs = [d for d in week.days if d.session is not None and d.session.kind != "rest"]
     if not runs:
-        return week.start_date
+        return None
     for day in runs:
         if day.session.kind in _QUALITY_KINDS:
             return day.date
@@ -102,15 +108,27 @@ def schedule_checkpoints(weeks, goal_target: GoalTarget, fitness: CurrentFitness
             continue
         if week.phase_name == "taper":
             continue  # racing into a taper defeats its purpose
+        day = _checkpoint_day(week)
+        if day is None:
+            continue  # no training days this week (e.g. fully blacked out)
         distance_m = checkpoint_distance_for(
             goal_target.distance_m, _long_run_m(week), goal_target.kind, cfg)
+        if week.volume_m and distance_m > week.volume_m:
+            # A time trial longer than the week's entire planned volume is not
+            # a meaningful checkpoint -- skip rather than schedule a distance
+            # the week was never built to support.
+            continue
         out.append(_predict(
-            distance_m, fitness, today, _checkpoint_day(week), profile,
+            distance_m, fitness, today, day, profile,
             cs_fit, ref_effort, cfg, week.index, False,
             notes=("Run this as a genuine time trial on a flat route; a result "
                    "outside the tolerance means the plan needs retuning.",)))
 
-    if target_date is not None and goal_target.distance_m:
+    # I3: a target_date in the past is treated as absent everywhere else in
+    # the plan (feasibility.horizon_weeks); the goal race must not be the one
+    # place that still schedules against it literally.
+    if (target_date is not None and goal_target.distance_m
+            and date.fromisoformat(str(target_date)) > date.fromisoformat(str(today))):
         out.append(_predict(
             float(goal_target.distance_m), fitness, today, target_date, profile,
             cs_fit, ref_effort, cfg, weeks[-1].index, True,

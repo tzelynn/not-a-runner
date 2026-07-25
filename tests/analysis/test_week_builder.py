@@ -191,7 +191,157 @@ def test_recovery_follows_a_quality_day_when_days_are_adjacent():
             assert by_day[order[idx + 1]] in ("recovery", "easy", "long")
 
 
+# --- I8: day selection must not discard the biggest time window, or
+# default to consecutive days when no preferred_days is given ---
+
+def test_selection_keeps_the_biggest_time_window_over_mon_sun_order():
+    # preferred_days=(Mon,Wed,Fri,Sun), minutes={40,40,40,180}, days_per_week=3:
+    # truncating in Mon->Sun order picks Mon/Wed/Fri and silently drops
+    # Sunday's 180-minute window -- the long run then gets a 40-minute budget
+    # instead of the time it actually needs.
+    constraints = Constraints(
+        days_per_week=3, preferred_days=("Mon", "Wed", "Fri", "Sun"),
+        minutes_available={"Mon": 40.0, "Wed": 40.0, "Fri": 40.0, "Sun": 180.0})
+    week = _build(volume_m=40000.0, phase=Phase("base", 4, 1), constraints=constraints)
+    long_day = next(d for d in _sessions_of(week) if d.session.kind == "long")
+    assert long_day.weekday == "Sun"
+
+
+def test_selected_days_are_a_proper_subset_when_more_are_offered_than_needed():
+    constraints = Constraints(
+        days_per_week=3, preferred_days=("Mon", "Wed", "Fri", "Sun"),
+        minutes_available={"Mon": 40.0, "Wed": 40.0, "Fri": 40.0, "Sun": 180.0})
+    week = _build(volume_m=40000.0, phase=Phase("base", 4, 1), constraints=constraints)
+    running_days = {d.weekday for d in _sessions_of(week)}
+    assert len(running_days) == 3
+    assert running_days <= {"Mon", "Wed", "Fri", "Sun"}
+
+
+def test_no_preferred_days_spreads_across_the_week_not_consecutively():
+    constraints = Constraints(days_per_week=3, preferred_days=(),
+                              minutes_available={})
+    week = _build(volume_m=40000.0, phase=Phase("build", 4, 2), constraints=constraints)
+    days = sorted(date.fromisoformat(d.date) for d in _sessions_of(week))
+    assert days  # sanity: sessions were actually placed
+    # Consecutive (Mon,Tue,Wed) would make the >=2-day hard-session spacing
+    # rule unsatisfiable; a spread selection must not collapse to that.
+    assert not all((b - a).days == 1 for a, b in zip(days, days[1:]))
+
+
+def test_no_preferred_days_quality_spacing_is_satisfiable_over_many_weeks():
+    # I8 repro: consecutive-day selection with no preferred_days dropped a
+    # quality session almost every week. Over 12 weeks with a spread
+    # selection, quality sessions should be droppable only rarely, not
+    # systematically.
+    constraints = Constraints(days_per_week=4, preferred_days=(),
+                              minutes_available={})
+    start = _MONDAY
+    dropped = 0
+    for i in range(12):
+        week = week_builder.build_week(
+            i + 1, Phase("build", 4, 2), 40000.0, _EMPHASIS, constraints,
+            _VDOT, _profile(), start, frozenset())
+        if any("spacing" in w for w in week.warnings):
+            dropped += 1
+        start = start + timedelta(days=7)
+    assert dropped <= 1
+
+
 def test_no_vdot_still_produces_a_week():
     week = _build(vdot=None)
     assert _sessions_of(week)
     assert all(d.session.pace_lo_s_per_km is None for d in _sessions_of(week))
+
+
+# --- I6: post-blackout weeks re-anchor to a detrained VDOT ---
+
+def test_vdot_for_week_unaffected_by_a_short_or_future_blackout():
+    week_start = date(2026, 8, 24)  # a Monday
+    # A blackout shorter than the detrain threshold: no re-anchor.
+    short = frozenset(date(2026, 8, 3) + timedelta(days=i) for i in range(3))
+    vdot, note = week_builder.vdot_for_week(week_start, 45.0, short)
+    assert vdot == 45.0 and note is None
+    # A qualifying-length blackout that hasn't ended yet by this week: no
+    # re-anchor either (nothing to re-anchor to until it's over).
+    future = frozenset(week_start + timedelta(days=i) for i in range(10))
+    vdot, note = week_builder.vdot_for_week(week_start, 45.0, future)
+    assert vdot == 45.0 and note is None
+
+
+def test_vdot_for_week_re_anchors_after_a_qualifying_blackout():
+    from running_analysis import scenarios
+    week_start = date(2026, 8, 24)
+    blackout_start = date(2026, 8, 3)
+    length = DEFAULTS.plan_blackout_detrain_days  # exactly qualifying
+    blackout = frozenset(blackout_start + timedelta(days=i) for i in range(length))
+    vdot, note = week_builder.vdot_for_week(week_start, 45.0, blackout)
+    expected = scenarios.detrained_vdot(45.0, length)
+    assert vdot == pytest.approx(expected)
+    assert vdot < 45.0
+    assert note is not None and "detrained" in note
+
+
+def test_vdot_for_week_none_base_passes_through():
+    week_start = date(2026, 8, 24)
+    blackout = frozenset(date(2026, 8, 3) + timedelta(days=i) for i in range(10))
+    vdot, note = week_builder.vdot_for_week(week_start, None, blackout)
+    assert vdot is None and note is None
+
+
+# --- I7: the shortfall warning must fire on BOTH branches, correctly named ---
+
+def test_shortfall_warning_fires_when_quality_consumes_every_non_long_day():
+    # 3 training days, 2 quality sessions -> long + both quality days consume
+    # every available day, leaving none free to carry the rest as easy
+    # volume. This branch was unreachable before I7 (gated inside `if
+    # remaining_days:`, which is empty here).
+    constraints = _constraints(days_per_week=3, preferred_days=("Tue", "Thu", "Sat"),
+                               minutes_available={"Tue": 60.0, "Thu": 60.0, "Sat": 150.0})
+    week = _build(volume_m=40000.0, phase=Phase("build", 4, 2), constraints=constraints)
+    assert week.volume_m < 40000.0 * (1.0 - DEFAULTS.plan_volume_tolerance_frac)
+    assert any("leaving none free to carry the rest as easy volume" in w
+              for w in week.warnings)
+
+
+def test_shortfall_warning_names_the_time_budget_when_that_is_the_cause():
+    # Remaining (non-long, non-quality) days exist, and the per-day time
+    # budget -- not the long-run cap_ceiling -- is what stops the full
+    # target from landing; the warning must name that real cause.
+    constraints = _constraints(
+        days_per_week=4, preferred_days=("Tue", "Thu", "Sat", "Sun"),
+        minutes_available={"Tue": 22.0, "Thu": 22.0, "Sat": 150.0, "Sun": 22.0})
+    no_quality_emphasis = {"easy": 0.40, "long": 0.20, "threshold": 0.0,
+                           "intervals": 0.0, "reps": 0.0, "marathon_pace": 0.0}
+    week = week_builder.build_week(
+        1, Phase("base", 4, 0), 40000.0, no_quality_emphasis, constraints,
+        _VDOT, _profile(), _MONDAY, frozenset())
+    assert week.volume_m < 40000.0 * (1.0 - DEFAULTS.plan_volume_tolerance_frac)
+    assert any("the day/time budget did not allow the full target" in w
+              for w in week.warnings)
+
+
+def test_shortfall_warning_names_the_cap_ceiling_when_that_is_the_cause():
+    # Regression guard for the pre-existing (but previously mislabelled)
+    # branch: a tiny long-run day budget forces a small cap_ceiling, so
+    # filling the remaining days to their full share would make an easy day
+    # longer than the long run -- that specific cause must still be named.
+    constraints = _constraints(
+        days_per_week=4, preferred_days=("Tue", "Thu", "Sat", "Sun"),
+        minutes_available={"Tue": 20.0, "Thu": 20.0, "Sat": 20.0, "Sun": 20.0})
+    week = _build(volume_m=200000.0, phase=Phase("base", 4, 1), constraints=constraints)
+    assert any("would have made an easy day longer than the long run" in w
+              for w in week.warnings)
+
+
+def test_build_week_sessions_use_the_re_anchored_vdot():
+    # The point of the re-anchor: sessions actually get built at the lower
+    # VDOT, not the pre-blackout one -- prescribing easier paces.
+    lowered, _ = week_builder.vdot_for_week(
+        _MONDAY, _VDOT, frozenset(
+            date(2026, 6, 1) + timedelta(days=i)
+            for i in range(DEFAULTS.plan_blackout_detrain_days)))
+    week_full = _build(vdot=_VDOT)
+    week_lowered = _build(vdot=lowered)
+    full_long = next(d.session for d in _sessions_of(week_full) if d.session.kind == "long")
+    lowered_long = next(d.session for d in _sessions_of(week_lowered) if d.session.kind == "long")
+    assert lowered_long.pace_lo_s_per_km > full_long.pace_lo_s_per_km  # slower

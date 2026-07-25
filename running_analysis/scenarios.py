@@ -72,10 +72,20 @@ def project_to_date(fitness: CurrentFitness, today, target_date, dist_m,
     return ProjectedRace(str(target_date), dist_m, weeks, mid, low_time, high_time, assumptions)
 
 
+def detrained_vdot(current_vdot, break_days,
+                   cfg: AnalysisConfig = DEFAULTS) -> float:
+    """VDOT after `break_days` off, decaying toward `detrain_floor_frac` of
+    current (Mujika & Padilla 2000; Coyle 1984). Extracted so other callers
+    (week_builder's post-blackout re-anchor) can get just the VDOT number
+    without needing a distance/profile to compute race-time deltas too.
+    """
+    floor = current_vdot * cfg.detrain_floor_frac
+    return floor + (current_vdot - floor) * np.exp(-break_days / cfg.detrain_tau_days)
+
+
 def detrain(current_vdot, break_days, dist_m, profile: AthleteProfile,
             cfg: AnalysisConfig = DEFAULTS, cs_fit=None, ref_effort=None) -> DetrainEffect:
-    floor = current_vdot * cfg.detrain_floor_frac
-    vdot_after = floor + (current_vdot - floor) * np.exp(-break_days / cfg.detrain_tau_days)
+    vdot_after = detrained_vdot(current_vdot, break_days, cfg)
 
     before = race_models.ensemble_race_time(current_vdot, dist_m, cs_fit, ref_effort, cfg)
     after = race_models.ensemble_race_time(vdot_after, dist_m, cs_fit, ref_effort, cfg)

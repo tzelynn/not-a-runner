@@ -267,6 +267,86 @@ def test_plan_reports_efficiency_trend_for_a_lower_hr_goal(tmp_path):
     assert "## Progress on tracked metrics" in text
 
 
+def test_plan_past_target_date_warns_and_skips_the_goal_race(tmp_path):
+    # I3: a past target_date is treated as absent, with a warning, and must
+    # not schedule the goal race months in the past.
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    spec = _write_spec(data_dir, {
+        "target_date": "2026-01-01",
+        "goals": [{"kind": "speed_target", "distance_m": 10000.0, "target_time_s": 2700.0}],
+    })
+    out_dir = tmp_path / "out"
+    summary = cli.run_plan(data_dir, out_dir, spec, today="2026-07-27",
+                           logger=lambda _m: None)
+    assert summary["errors"] == 0
+    text = (out_dir / "plan.md").read_text()
+    assert "2026-01-01" in text and "past" in text.lower()
+    checkpoints_df = pd.read_csv(out_dir / "plan_checkpoints.csv")
+    assert not checkpoints_df["is_goal_race"].any()
+    assert "2026-01-01" not in set(checkpoints_df["date"])
+
+
+def test_plan_reconciles_a_checkpoint_day_with_its_detail_entry(tmp_path):
+    # I5: a day that is both a scheduled checkpoint and inside the 14-day
+    # detail window must show ONE session (the checkpoint), not the week's
+    # ordinary quality session alongside a conflicting time-trial mention.
+    import dataclasses
+    from running_analysis.config import DEFAULTS
+
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    spec = _write_spec(data_dir, {
+        "target_date": "2026-12-05",
+        "goals": [{"kind": "speed_target", "distance_m": 10000.0, "target_time_s": 2700.0}],
+        "constraints": {"days_per_week": 4,
+                        "preferred_days": ["Tue", "Thu", "Sat", "Sun"],
+                        "minutes_available": {"Tue": 60, "Thu": 60, "Sat": 150, "Sun": 90}},
+    })
+    out_dir = tmp_path / "out"
+    # Widened by one day so the confirmed week-3 checkpoint (2026-08-11) for
+    # this fixture/today combination falls just inside the detail window.
+    cfg = dataclasses.replace(DEFAULTS, plan_detail_horizon_days=15)
+    cli.run_plan(data_dir, out_dir, spec, today="2026-07-27",
+                 logger=lambda _m: None, cfg=cfg)
+    checkpoints_df = pd.read_csv(out_dir / "plan_checkpoints.csv")
+    detail_df = pd.read_csv(out_dir / "plan_detail.csv")
+    common = set(checkpoints_df["date"]) & set(detail_df["date"])
+    assert common, "expected fixture to produce a checkpoint inside the detail window"
+    for cp_date in common:
+        rows = detail_df[detail_df["date"] == cp_date]
+        assert len(rows) == 1
+        assert rows.iloc[0]["kind"] == "checkpoint"
+        assert bool(rows.iloc[0]["recommended"])
+
+
+def test_plan_re_anchors_vdot_after_a_qualifying_blackout(tmp_path):
+    # I6: a blackout long enough to detrain must lower the VDOT used to
+    # prescribe sessions in subsequent weeks, and the plan must say so.
+    from datetime import date, timedelta
+
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    from running_analysis.config import DEFAULTS
+    blackout_from = date(2026, 8, 3)
+    blackout_to = blackout_from + timedelta(days=DEFAULTS.plan_blackout_detrain_days - 1)
+    spec = _write_spec(data_dir, {
+        "goals": [{"kind": "higher_vo2max"}],
+        "constraints": {"days_per_week": 3,
+                        "preferred_days": ["Tue", "Thu", "Sat"],
+                        "minutes_available": {"Tue": 50, "Thu": 50, "Sat": 100},
+                        "blackouts": [{"from": blackout_from.isoformat(),
+                                      "to": blackout_to.isoformat()}]},
+    })
+    out_dir = tmp_path / "out"
+    summary = cli.run_plan(data_dir, out_dir, spec, today="2026-07-27",
+                           logger=lambda _m: None)
+    assert summary["errors"] == 0
+    text = (out_dir / "plan.md").read_text()
+    assert "re-anchored" in text
+    assert "detrained" in text
+
+
 def test_plan_init_writes_a_template_and_refuses_to_overwrite(tmp_path, capsys):
     target = tmp_path / "plan_spec.json"
     assert cli.main(["plan", "--init", "--spec", str(target)]) == 0

@@ -311,6 +311,18 @@ def _progress_trend(activities, streams_by_id, profile, cfg):
     return frame.sort_values("date").reset_index(drop=True)
 
 
+def _checkpoint_options(checkpoint, vdot, profile, cfg):
+    """Present a scheduled checkpoint as that day's session (I5): a runner
+    must never see the week's ordinary quality session AND an unrelated
+    time-trial prescription for the very same date."""
+    session = sessions.build_session("checkpoint", checkpoint.distance_m, vdot,
+                                     profile, cfg)
+    label = "Goal race" if checkpoint.is_goal_race else "Scheduled checkpoint"
+    rationale = (f"{label}: time trial at {checkpoint.distance_m / 1000:.1f} km, "
+                "the plan's forecast for this date.")
+    return [day_options.SessionOption("A", session, rationale, True)]
+
+
 def run_plan(data_dir, out_dir, spec_path, today, logger=print,
              cfg: AnalysisConfig = DEFAULTS) -> dict:
     """Generate a training plan. Raises PlanSpecError for a bad/missing spec."""
@@ -345,6 +357,20 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
     }
     warnings: list[str] = []
 
+    # I3: a target_date in the past (or today) is treated as absent, with an
+    # explicit warning -- computed once here so every downstream consumer
+    # (feasibility, phase horizon, checkpoints) sees the same effective date
+    # rather than each silently re-deriving its own fallback.
+    target_date = spec.target_date
+    if target_date is not None:
+        days_out = (date.fromisoformat(str(target_date))
+                   - date.fromisoformat(str(today))).days
+        if days_out <= 0:
+            warnings.append(
+                f"target_date {target_date} is in the past (or today); treated "
+                f"as absent, using a default {cfg.plan_default_weeks}-week horizon.")
+            target_date = None
+
     current_weekly_m = periodization.recent_weekly_m(activities, today, cfg)
 
     # Goals -> emphasis + feasibility
@@ -357,11 +383,11 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
     for goal in spec.goals:
         try:
             target = goals_mod.required_fitness(goal, fitness.vdot, profile, cfg)
-            verdict = feasibility.assess(target, fitness, today, spec.target_date,
+            verdict = feasibility.assess(target, fitness, today, target_date,
                                          current_weekly_m, cfg)
             goal_entries.append({"goal": goal, "target": target,
                                  "feasibility": verdict})
-            if target.required_peak_weekly_m:
+            if target.required_peak_weekly_m is not None:
                 peak_target_m = max(peak_target_m or 0.0, target.required_peak_weekly_m)
         except Exception as exc:  # noqa: BLE001
             logger(f"ERROR goal {goal.kind}: {exc}")
@@ -369,27 +395,38 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
     results["goals"] = goal_entries
 
     # Phases and volume
-    horizon = feasibility.horizon_weeks(today, spec.target_date, cfg)
+    horizon = feasibility.horizon_weeks(today, target_date, cfg)
     phases, phase_warnings = periodization.build_phases(horizon, cfg)
     warnings.extend(phase_warnings)
     volumes, volume_warnings = periodization.weekly_volumes(
         current_weekly_m, peak_target_m, phases, cfg)
     warnings.extend(volume_warnings)
 
-    # Weeks
+    # Weeks. Each week's session-generating VDOT is independently re-anchored
+    # (I6) when a sufficiently long blackout in THIS plan's own horizon ended
+    # before it started -- the runner detrained during it, so sessions after
+    # it should not assume unbroken training.
     primary_long_race = any(
         e["target"].kind == "speed_target" and (e["target"].distance_m or 0) > 21097.5
         for e in goal_entries)
     weeks = []
+    week_vdots: dict[int, float | None] = {}
     start = week_builder.week_start_for(today)
     index = 1
     week_volumes = iter(volumes)
+    last_reanchor_note = None
     for phase in phases:
         for _ in range(phase.weeks):
             volume_m = next(week_volumes, volumes[-1] if volumes else 0.0)
+            week_vdot, reanchor_note = week_builder.vdot_for_week(
+                start, vdot, blackouts, cfg)
+            week_vdots[index] = week_vdot
+            if reanchor_note is not None and reanchor_note != last_reanchor_note:
+                warnings.append(f"Week {index}: {reanchor_note}.")
+                last_reanchor_note = reanchor_note
             try:
                 week = week_builder.build_week(
-                    index, phase, volume_m, emphasis, spec.constraints, vdot,
+                    index, phase, volume_m, emphasis, spec.constraints, week_vdot,
                     profile, start, blackouts, cfg, mp_tail=primary_long_race)
                 weeks.append(week)
                 warnings.extend(week.warnings)
@@ -400,6 +437,20 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
             index += 1
     results["weeks"] = weeks
     results["plan_weeks"] = len(weeks)
+
+    # Checkpoints, against the primary goal. Computed before the day-by-day
+    # detail below so a checkpoint's date can be reconciled with that day's
+    # options (I5) instead of the two sections silently disagreeing.
+    checkpoints_list = []
+    if goal_entries:
+        try:
+            checkpoints_list = checkpoints.schedule_checkpoints(
+                weeks, goal_entries[0]["target"], fitness, today, profile,
+                target_date, cs_fit, ref, cfg)
+        except Exception as exc:  # noqa: BLE001
+            logger(f"ERROR checkpoints: {exc}")
+            errors += 1
+    results["checkpoints"] = checkpoints_list
 
     # Readiness
     try:
@@ -414,9 +465,14 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
         errors += 1
         results["readiness"] = None
 
-    # Detail for the next N days
+    # Detail for the next N days. A day that coincides with a scheduled
+    # checkpoint presents the time trial as that day's session (I5) instead
+    # of day_options describing an unrelated planned workout for the same
+    # date -- a runner must never be handed two different prescriptions for
+    # one calendar day.
     horizon_end = date.fromisoformat(str(today)) + timedelta(
         days=cfg.plan_detail_horizon_days)
+    checkpoint_by_date = {c.date: c for c in checkpoints_list}
     detail = []
     ready = results.get("readiness") or readiness.Readiness(None, "unknown", (),
                                                            "default", ())
@@ -425,8 +481,13 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
             day_date = date.fromisoformat(day.date)
             if not (date.fromisoformat(str(today)) <= day_date <= horizon_end):
                 continue
+            day_vdot = week_vdots.get(week.index, vdot)
+            checkpoint = checkpoint_by_date.get(day.date)
             try:
-                options = day_options.options_for(day, ready, vdot, profile, cfg)
+                if checkpoint is not None:
+                    options = _checkpoint_options(checkpoint, day_vdot, profile, cfg)
+                else:
+                    options = day_options.options_for(day, ready, day_vdot, profile, cfg)
             except Exception as exc:  # noqa: BLE001
                 logger(f"ERROR options for {day.date}: {exc}")
                 errors += 1
@@ -434,16 +495,6 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
             detail.append({"date": day.date, "weekday": day.weekday,
                            "options": options})
     results["detail"] = detail
-
-    # Checkpoints, against the primary goal
-    if goal_entries:
-        try:
-            results["checkpoints"] = checkpoints.schedule_checkpoints(
-                weeks, goal_entries[0]["target"], fitness, today, profile,
-                spec.target_date, cs_fit, ref, cfg)
-        except Exception as exc:  # noqa: BLE001
-            logger(f"ERROR checkpoints: {exc}")
-            errors += 1
 
     # Volume chart
     chart_paths = []
