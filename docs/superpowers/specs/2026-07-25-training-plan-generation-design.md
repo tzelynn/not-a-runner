@@ -243,8 +243,22 @@ easy-dominant distribution rather than being tuned numbers.
 `blend_emphasis(goals, cfg) -> tuple[dict[str, float], list[str]]` — primary
 gets `plan_primary_goal_weight` (0.6), secondaries split the remaining 0.4
 equally; the weighted sum is renormalized to 1. Conflicts: for each secondary,
-if cosine distance from the primary's vector exceeds
-`plan_goal_conflict_threshold`, append a warning naming both goals. Also warn
+if the **total-variation distance** from the primary's vector
+(`0.5 * Σ|a_i − b_i|`, i.e. 0 identical → 1 disjoint) exceeds
+`plan_goal_conflict_threshold` (0.25), append a warning naming both goals.
+
+Total variation rather than cosine distance, deliberately: because every
+profile is easy-dominant, cosine distance across all six pairs spans only
+0.03–0.24, so any threshold high enough to mean "conflict" would never fire and
+any threshold low enough to fire would flag everything. Total variation spreads
+the same pairs over 0.13–0.38, and 0.25 cleanly separates the genuinely
+competing pairs (`higher_vo2max` vs `endurance_target` 0.38,
+`endurance_target` vs short `speed_target` 0.37, `lower_hr` vs `higher_vo2max`
+0.32) from the compatible ones (`endurance_target` vs long `speed_target` 0.21,
+`lower_hr` vs `endurance_target` 0.15). Verified numerically against the profile
+table above.
+
+Also warn
 when a plan combines a `speed_target` under 10 K with an `endurance_target`
 above HM — every goal shares the plan's single `target_date`, so competing
 adaptations on one horizon is the conflict worth naming.
@@ -516,7 +530,7 @@ goal_vo2_rest: float = 3.5                 # ml/kg/min, VO2R reference
 goal_vdot_search_lo: float = 20.0
 goal_vdot_search_hi: float = 85.0
 plan_primary_goal_weight: float = 0.6
-plan_goal_conflict_threshold: float = 0.5  # cosine distance between emphases
+plan_goal_conflict_threshold: float = 0.25  # total-variation distance between emphases
 
 # --- Periodization (Daniels 2014; Pfitzinger & Douglas 2009; Seiler 2010) ---
 plan_volume_lookback_weeks: int = 4
