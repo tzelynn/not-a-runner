@@ -104,3 +104,57 @@ def test_volume_goal_already_within_current_volume_is_comfortable():
     result = feasibility.assess(target, _fitness(), _TODAY, "2026-10-17", 40000.0)
     assert result.verdict == "comfortable"
     assert result.earliest_date == _TODAY
+
+
+# --- C1: a speed_target must be scored on BOTH fitness and volume ---
+
+def _weeks_from_today(weeks):
+    from datetime import date, timedelta
+    return str(date.fromisoformat(_TODAY) + timedelta(days=int(weeks * 7)))
+
+
+def test_speed_target_reports_out_of_reach_when_volume_cannot_build_in_time():
+    # A 45:00 10K over 16 weeks from a 4.5 km/week base: VDOT alone is very
+    # comfortable (45:00 for 10K is a modest ~35 VDOT), but the plan cannot
+    # build to the ~33 km peak week the distance requires -> the combined
+    # verdict must be the volume dimension's out_of_reach, never comfortable.
+    goal = Goal("speed_target", {"distance_m": 10000.0, "target_time_s": 2700.0})
+    target = goals.required_fitness(goal, 45.0, _profile())
+    assert target.required_peak_weekly_m == pytest.approx(33333.33, abs=1.0)
+    result = feasibility.assess(target, _fitness(vdot=45.0, slope=0.2), _TODAY,
+                               _weeks_from_today(16), 4500.0)
+    assert result.verdict == "out_of_reach"
+    assert result.volume_verdict == "out_of_reach"
+    assert any("ramps as far as is safe" in n for n in result.notes)
+
+
+def test_speed_target_dual_assessment_reports_both_dimensions():
+    goal = Goal("speed_target", {"distance_m": 10000.0, "target_time_s": 2700.0})
+    target = goals.required_fitness(goal, 45.0, _profile())
+    result = feasibility.assess(target, _fitness(vdot=45.0, slope=0.2), _TODAY,
+                               _weeks_from_today(52), 40000.0)
+    # Plenty of horizon and volume headroom -> both dimensions comfortable.
+    assert result.required == pytest.approx(target.required_vdot)
+    assert result.required_volume_m == pytest.approx(target.required_peak_weekly_m)
+    assert result.volume_verdict is not None
+
+
+def test_speed_target_verdict_is_the_worse_of_the_two_dimensions():
+    goal = Goal("speed_target", {"distance_m": 10000.0, "target_time_s": 2700.0})
+    target = goals.required_fitness(goal, 45.0, _profile())
+    # Fitness is already miles ahead (VDOT 80 far exceeds what's required),
+    # but volume still cannot build from a near-zero base in 16 weeks.
+    fit = CurrentFitness(vdot=80.0, slope_per_week=0.0, n_efforts=6, confidence="moderate")
+    result = feasibility.assess(target, fit, _TODAY, _weeks_from_today(16), 1000.0)
+    assert result.verdict == "out_of_reach"
+
+
+def test_speed_target_without_current_fitness_still_scores_volume():
+    goal = Goal("speed_target", {"distance_m": 10000.0, "target_time_s": 2700.0})
+    target = goals.required_fitness(goal, 45.0, _profile())
+    unknown = CurrentFitness(vdot=None, slope_per_week=0.0, n_efforts=0,
+                             confidence="insufficient")
+    result = feasibility.assess(target, unknown, _TODAY, _weeks_from_today(16), 4500.0)
+    assert result.verdict == "out_of_reach"  # volume dimension still binds
+    assert result.required is None
+    assert result.required_volume_m == pytest.approx(target.required_peak_weekly_m)

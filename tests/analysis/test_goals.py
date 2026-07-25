@@ -57,7 +57,20 @@ def test_required_fitness_speed_target():
     assert target.distance_m == 10000.0
     assert target.required_vdot == pytest.approx(
         goals.vdot_for_time(10000.0, 2700.0))
-    assert target.required_peak_weekly_m is None
+    # C1: a speed_target's distance must also constrain volume -- required
+    # long run is min(distance, marathon-plan long run), peak weekly derived
+    # from the 30% long-run fraction. 10 km < the 32 km cap, so long run = 10 km.
+    assert target.required_peak_weekly_m == pytest.approx(
+        10000.0 / DEFAULTS.plan_long_run_max_frac)
+
+
+def test_required_fitness_speed_target_caps_the_long_run_at_the_marathon_standard():
+    # A marathon speed_target's required long run is capped at the standard
+    # marathon-plan longest run (32 km), not the full 42.195 km distance.
+    goal = Goal("speed_target", {"distance_m": 42195.0, "target_time_s": 14400.0})
+    target = goals.required_fitness(goal, 45.0, _profile())
+    assert target.required_peak_weekly_m == pytest.approx(
+        DEFAULTS.plan_marathon_long_run_m / DEFAULTS.plan_long_run_max_frac)
 
 
 def test_required_fitness_higher_vo2max_uses_gain_then_default():

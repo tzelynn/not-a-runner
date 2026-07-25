@@ -87,16 +87,33 @@ def build_phases(weeks_available,
 
 def weekly_volumes(current_weekly_m, peak_target_m, phases: list[Phase],
                    cfg: AnalysisConfig = DEFAULTS) -> tuple[list[float], list[str]]:
-    """Target weekly volume (metres) for each week of the plan."""
+    """Target weekly volume (metres) for each week of the plan.
+
+    Week 1 ramps from the runner's ACTUAL recent volume, never from a floor
+    that would silently override the ramp rule (a 1000 m/wk runner and a
+    4500 m/wk runner must not land on the same week-1 target). The
+    `plan_min_weekly_m` floor applies only when there is essentially no
+    running history to ramp from (current volume is ~0), and that
+    substitution is always warned about explicitly, since it is a real jump
+    rather than a gentle ramp.
+    """
     warnings: list[str] = []
     total_weeks = sum(p.weeks for p in phases)
     taper_weeks = sum(p.weeks for p in phases if p.name == "taper")
     ramp_weeks = total_weeks - taper_weeks
 
-    base = max(float(current_weekly_m or 0.0), cfg.plan_min_weekly_m)
+    current = float(current_weekly_m or 0.0)
+    if current <= 0.0:
+        base = cfg.plan_min_weekly_m
+        warnings.append(
+            f"No recent running volume on record; week 1 starts from a "
+            f"{cfg.plan_min_weekly_m / 1000:.1f} km base rather than ramping "
+            "from zero -- build this gently and back off if it feels hard.")
+    else:
+        base = current
     cap = base * cfg.plan_peak_volume_cap_mult
-    peak = min(float(peak_target_m), cap) if peak_target_m else cap
-    if peak_target_m and float(peak_target_m) > cap:
+    peak = min(float(peak_target_m), cap) if peak_target_m is not None else cap
+    if peak_target_m is not None and float(peak_target_m) > cap:
         warnings.append(
             f"The goal implies a {float(peak_target_m) / 1000:.0f} km peak week; "
             f"capped at {cap / 1000:.0f} km "

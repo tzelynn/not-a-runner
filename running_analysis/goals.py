@@ -99,10 +99,16 @@ def required_fitness(goal: Goal, current_vdot, profile: AthleteProfile,
 
     if goal.kind == "speed_target":
         dist_m, time_s = speed_target_pair(p)
+        # A race distance constrains volume as much as it constrains fitness:
+        # the plan must actually build the distance, not just the pace. The
+        # required long run follows the standard marathon-plan longest run
+        # (Pfitzinger & Douglas 2009) rather than the full race distance --
+        # a marathon plan does not run the marathon in training.
+        required_long_run = min(dist_m, cfg.plan_marathon_long_run_m)
         return GoalTarget(
             kind="speed_target",
             required_vdot=vdot_for_time(dist_m, time_s, cfg),
-            required_peak_weekly_m=None,
+            required_peak_weekly_m=required_long_run / cfg.plan_long_run_max_frac,
             distance_m=dist_m,
             metric_name="race time",
             description=f"{dist_m / 1000:.1f} km in {time_s / 60:.1f} min",

@@ -18,6 +18,15 @@ VERDICTS: tuple[str, ...] = (
     "comfortable", "realistic", "ambitious", "out_of_reach", "not_applicable",
 )
 
+# Severity order for combining two verdicts on one goal (worse wins).
+_VERDICT_RANK: dict[str, int] = {
+    "comfortable": 0, "realistic": 1, "ambitious": 2, "out_of_reach": 3,
+}
+
+
+def _worse_verdict(a: str, b: str) -> str:
+    return a if _VERDICT_RANK[a] >= _VERDICT_RANK[b] else b
+
 
 @dataclass(frozen=True)
 class Feasibility:
@@ -30,6 +39,13 @@ class Feasibility:
     earliest_date: str | None
     weeks_available: float
     notes: tuple[str, ...] = ()
+    # Populated only when a goal has BOTH a fitness (VDOT) dimension and a
+    # volume dimension (currently: speed_target) -- `required`/`projected`
+    # above stay VDOT-only so single-dimension callers are unaffected; the
+    # volume dimension lives here so the report can label the units apart.
+    required_volume_m: float | None = None
+    projected_volume_m: float | None = None
+    volume_verdict: str | None = None
 
 
 def horizon_weeks(today, target_date, cfg: AnalysisConfig = DEFAULTS) -> float:
@@ -133,7 +149,7 @@ def _assess_volume(goal_target: GoalTarget, today, weeks: float,
     notes: tuple[str, ...] = (
         f"Needs about {needed:.0f} ramp weeks at "
         f"{cfg.plan_max_volume_ramp_pct * 100:.0f}%/week from "
-        f"{current_weekly_m / 1000:.0f} km to a {peak / 1000:.0f} km peak week.",
+        f"{current_weekly_m / 1000:.1f} km to a {peak / 1000:.1f} km peak week.",
     )
     if verdict == "out_of_reach":
         notes += ("The plan ramps as far as is safe within the horizon rather "
@@ -146,17 +162,69 @@ def _assess_volume(goal_target: GoalTarget, today, weeks: float,
     )
 
 
+def _assess_dual(goal_target: GoalTarget, fitness: CurrentFitness, today,
+                 target_date, weeks: float, current_weekly_m,
+                 cfg: AnalysisConfig) -> Feasibility:
+    """A goal with BOTH a required VDOT and a required peak weekly volume
+    (currently: speed_target). A goal must never read comfortable on fitness
+    alone when the plan will not build the distance, so both dimensions are
+    scored and the worse verdict wins; the earliest date the goal is truly
+    reached is the later of the two (both conditions must hold at once).
+    """
+    volume_feas = _assess_volume(goal_target, today, weeks, current_weekly_m, cfg)
+
+    if fitness.vdot is None:
+        notes = (("Current fitness could not be estimated, so only the volume "
+                  "dimension of this goal could be assessed.",)
+                  + volume_feas.notes)
+        return Feasibility(
+            kind=goal_target.kind, verdict=volume_feas.verdict,
+            required=None, projected=None, projected_low=None, projected_high=None,
+            earliest_date=volume_feas.earliest_date, weeks_available=weeks,
+            notes=tuple(dict.fromkeys(notes)),
+            required_volume_m=volume_feas.required,
+            projected_volume_m=volume_feas.projected,
+            volume_verdict=volume_feas.verdict,
+        )
+
+    vdot_feas = _assess_vdot(goal_target, fitness, today, target_date, weeks, cfg)
+    verdict = _worse_verdict(vdot_feas.verdict, volume_feas.verdict)
+    dates = [d for d in (vdot_feas.earliest_date, volume_feas.earliest_date)
+             if d is not None]
+    earliest = max(dates) if dates else None
+    notes = tuple(dict.fromkeys(vdot_feas.notes + volume_feas.notes))
+    return Feasibility(
+        kind=goal_target.kind, verdict=verdict,
+        required=vdot_feas.required, projected=vdot_feas.projected,
+        projected_low=vdot_feas.projected_low, projected_high=vdot_feas.projected_high,
+        earliest_date=earliest, weeks_available=weeks, notes=notes,
+        required_volume_m=volume_feas.required,
+        projected_volume_m=volume_feas.projected,
+        volume_verdict=volume_feas.verdict,
+    )
+
+
 def assess(goal_target: GoalTarget, fitness: CurrentFitness, today, target_date,
            current_weekly_m, cfg: AnalysisConfig = DEFAULTS) -> Feasibility:
     weeks = horizon_weeks(today, target_date, cfg)
 
+    has_vdot = goal_target.required_vdot is not None
+    has_volume = goal_target.required_peak_weekly_m is not None
+
     if goal_target.kind == "endurance_target":
         return _assess_volume(goal_target, today, weeks, current_weekly_m, cfg)
 
-    if goal_target.required_vdot is None or fitness.vdot is None:
+    if has_vdot and has_volume:
+        return _assess_dual(goal_target, fitness, today, target_date, weeks,
+                            current_weekly_m, cfg)
+
+    if has_volume:
+        return _assess_volume(goal_target, today, weeks, current_weekly_m, cfg)
+
+    if not has_vdot or fitness.vdot is None:
         note = ("This goal has no single numeric fitness target, so progress is "
                 "tracked as a trend instead of scored against a threshold."
-                if goal_target.required_vdot is None else
+                if not has_vdot else
                 "Current fitness could not be estimated, so reachability is unknown.")
         return Feasibility(
             kind=goal_target.kind, verdict="not_applicable",

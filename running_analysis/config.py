@@ -126,6 +126,11 @@ class AnalysisConfig:
     goal_vo2_rest: float = 3.5               # ml/kg/min, VO2R reference (Swain 1997)
     goal_vdot_search_lo: float = 20.0
     goal_vdot_search_hi: float = 85.0
+    # Standard marathon-plan longest training run (Pfitzinger & Douglas 2009):
+    # a marathon plan peaks the long run around 32 km, not the full 42.195 km.
+    # Used to derive a speed_target's required peak weekly volume regardless
+    # of race distance, so a goal's distance always constrains volume.
+    plan_marathon_long_run_m: float = 32000.0
     plan_session_categories: tuple[str, ...] = SESSION_CATEGORIES
     plan_emphasis_profiles: Mapping[str, Mapping[str, float]] = _EMPHASIS_PROFILES
     plan_primary_goal_weight: float = 0.6

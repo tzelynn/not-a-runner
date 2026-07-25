@@ -114,6 +114,60 @@ def test_taper_weeks_descend_from_the_peak():
 
 def test_zero_current_volume_ramps_from_the_configured_floor():
     phases, _ = periodization.build_phases(12)
-    vols, _ = periodization.weekly_volumes(0.0, 60000.0, phases)
+    vols, warnings = periodization.weekly_volumes(0.0, 60000.0, phases)
     assert vols[0] == pytest.approx(DEFAULTS.plan_min_weekly_m)
     assert all(v > 0 for v in vols)
+    # C2: substituting the floor for zero history is a real jump and must be
+    # warned about explicitly, not applied silently.
+    assert any("No recent running volume" in w for w in warnings)
+
+
+def test_nonzero_runners_ramp_from_their_actual_volume_not_the_floor():
+    # C2 repro: runners at 0 / 1000 / 4500 m/wk must NOT all land on the same
+    # week-1 target just because 1000 and 4500 are below plan_min_weekly_m.
+    phases, _ = periodization.build_phases(12)
+    zero, _ = periodization.weekly_volumes(0.0, 60000.0, phases)
+    low, low_warnings = periodization.weekly_volumes(1000.0, 60000.0, phases)
+    mid, mid_warnings = periodization.weekly_volumes(4500.0, 60000.0, phases)
+    assert len({zero[0], low[0], mid[0]}) == 3
+    assert low[0] == pytest.approx(1000.0)
+    assert mid[0] == pytest.approx(4500.0)
+    # Only the zero-history case silently substituted a floor; 1000 and 4500
+    # are real (if small) history and must ramp from themselves, unwarned.
+    assert not any("No recent running volume" in w for w in low_warnings)
+    assert not any("No recent running volume" in w for w in mid_warnings)
+
+
+def test_peak_target_of_exactly_zero_is_not_treated_as_absent():
+    # T6: `if peak_target_m` (falsy check) treated 0.0 the same as None,
+    # silently discarding an explicit zero target in favor of the
+    # current-volume cap. `is None` must be the only "no target" signal.
+    phases, _ = periodization.build_phases(12)
+    vols, _ = periodization.weekly_volumes(40000.0, 0.0, phases)
+    # An explicit 0.0 target must be honoured (peak stays ~0), not silently
+    # replaced by the current-volume cap (which a falsy check would do).
+    assert max(vols) == pytest.approx(0.0, abs=1.0)
+
+
+def test_feasibility_and_periodization_agree_on_the_starting_volume():
+    # C2: one report, one number. feasibility's ramp-weeks note and
+    # periodization's actual week-1 prescription must quote the same
+    # starting volume for a runner above the zero-history floor.
+    from running_analysis import feasibility, goals
+    from running_analysis.athlete import AthleteProfile
+    from running_analysis.plan_spec import Goal
+    from running_analysis.race_fitness import CurrentFitness
+
+    phases, _ = periodization.build_phases(12)
+    current = 4500.0
+    target = goals.required_fitness(
+        Goal("endurance_target", {"distance_m": 21097.5}), 45.0,
+        AthleteProfile(hr_max=190.0, hr_rest=50.0, vdot=None, hr_zones={}, pace_zones={}))
+    feas = feasibility.assess(
+        target, CurrentFitness(vdot=45.0, slope_per_week=0.2, n_efforts=6,
+                               confidence="moderate"),
+        "2026-07-25", "2027-07-25", current)
+    assert any(f"{current / 1000:.1f} km" in n for n in feas.notes)
+
+    vols, _ = periodization.weekly_volumes(current, target.required_peak_weekly_m, phases)
+    assert vols[0] == pytest.approx(current)
