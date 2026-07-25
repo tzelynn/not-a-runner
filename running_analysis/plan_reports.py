@@ -5,7 +5,13 @@ from pathlib import Path
 
 import pandas as pd
 
+from .config import DEFAULTS, AnalysisConfig
 from .formatting import fmt_pace, fmt_time
+
+
+def _prettify(kind: str) -> str:
+    return kind.replace("_", " ").title()
+
 
 _ALWAYS_CAVEATS: tuple[str, ...] = (
     "This plan is a decision aid, not a coach; pain, illness or injury overrides "
@@ -46,7 +52,7 @@ def _goals_section(entries, lines):
         required = "-" if feas.required is None else f"{feas.required:.1f}"
         projected = "-" if feas.projected is None else f"{feas.projected:.1f}"
         lines.append(
-            f"| {target.kind} | {target.description} | **{feas.verdict}** | "
+            f"| {_prettify(target.kind)} | {target.description} | **{feas.verdict}** | "
             f"{required} | {projected} | {feas.earliest_date or '-'} |")
     lines.append("")
     for entry in entries:
@@ -180,7 +186,7 @@ def _progress_section(progress: pd.DataFrame, out_dir, lines):
     progress.to_csv(out_dir / "plan_progress.csv", index=False)
 
 
-def write_plan_report(results: dict, out_dir) -> Path:
+def write_plan_report(results: dict, out_dir, cfg: AnalysisConfig = DEFAULTS) -> Path:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     lines: list[str] = ["# Training Plan", ""]
@@ -206,7 +212,7 @@ def write_plan_report(results: dict, out_dir) -> Path:
 
     emphasis = results.get("emphasis")
     if emphasis:
-        share = ", ".join(f"{k} {v * 100:.0f}%" for k, v in sorted(
+        share = ", ".join(f"{_prettify(k)} {v * 100:.0f}%" for k, v in sorted(
             emphasis.items(), key=lambda kv: -kv[1]) if v > 0)
         lines.append(f"**Training emphasis:** {share}")
         lines.append("")
@@ -214,7 +220,8 @@ def write_plan_report(results: dict, out_dir) -> Path:
     if results.get("weeks"):
         _overview_section(results["weeks"], results.get("checkpoints"), out_dir, lines)
     if results.get("detail"):
-        _detail_section(results["detail"], results.get("horizon_days", 14),
+        _detail_section(results["detail"],
+                        results.get("horizon_days", cfg.plan_detail_horizon_days),
                         out_dir, lines)
     if results.get("readiness") is not None:
         _readiness_section(results["readiness"], lines)

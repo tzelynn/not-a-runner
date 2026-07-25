@@ -1,9 +1,12 @@
+import dataclasses
+
 import pandas as pd
 import pytest
 
 from running_analysis import goals, plan_reports, sessions
 from running_analysis.athlete import AthleteProfile
 from running_analysis.checkpoints import Checkpoint
+from running_analysis.config import DEFAULTS
 from running_analysis.day_options import SessionOption
 from running_analysis.feasibility import Feasibility
 from running_analysis.periodization import Phase, build_phases
@@ -158,6 +161,14 @@ def test_degrades_to_a_note_when_there_is_no_plan(tmp_path):
     text = path.read_text()
     assert "insufficient data" in text
     assert "## Caveats" in text
+
+
+def test_detail_horizon_honours_config_override(tmp_path):
+    cfg = dataclasses.replace(DEFAULTS, plan_detail_horizon_days=21)
+    results = _results()
+    assert "horizon_days" not in results
+    text = plan_reports.write_plan_report(results, tmp_path, cfg=cfg).read_text()
+    assert "## Next 21 days" in text
 
 
 def test_time_and_pace_formatting():
