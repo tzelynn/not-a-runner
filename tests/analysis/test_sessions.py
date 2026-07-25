@@ -127,3 +127,38 @@ def test_falls_back_to_a_nominal_pace_without_a_vdot():
 def test_labels_describe_the_structure():
     assert "min" in sessions.build_session("intervals", 12000.0, _VDOT, _profile()).label
     assert "km" in sessions.build_session("easy", 8000.0, _VDOT, _profile()).label
+
+
+def test_checkpoint_kind_is_a_single_continuous_work_segment_at_t_pace():
+    s = sessions.build_session("checkpoint", 10000.0, _VDOT, _profile())
+    assert len(s.segments) == 1
+    assert s.segments[0].role == "work"
+    assert s.distance_m == pytest.approx(10000.0)
+    t_lo, t_hi = zones.pace_zones(_VDOT)["T"]
+    assert s.pace_lo_s_per_km == pytest.approx(t_lo)
+    assert s.pace_hi_s_per_km == pytest.approx(t_hi)
+    assert s.segments[0].pace_lo_s_per_km == pytest.approx(t_lo)
+    assert s.segments[0].pace_hi_s_per_km == pytest.approx(t_hi)
+
+
+def test_est_trimp_is_segment_weighted_not_charged_at_work_hr_throughout():
+    # Regression test for the bug where a structured session's planned TRIMP
+    # charged the hard work-zone HR to the warmup/recovery/cooldown too.
+    prof = _profile()
+    s = sessions.build_session("threshold", 12000.0, _VDOT, prof)
+
+    # The correct value: per-segment TRIMP (own pace -> own HR bounds),
+    # weighted by that segment's real time contribution, summed.
+    expected = 0.0
+    for seg in s.segments:
+        seg_hr_hi = sessions.hr_for_pace(seg.pace_lo_s_per_km, _VDOT, prof)
+        seg_hr_lo = sessions.hr_for_pace(seg.pace_hi_s_per_km, _VDOT, prof)
+        expected += sessions.est_trimp(seg.reps * seg.duration_s, seg_hr_lo,
+                                       seg_hr_hi, prof)
+    assert s.est_trimp == pytest.approx(expected)
+
+    # The bug's naive computation: whole-session duration at the work-zone
+    # (session-level) HR band -- pins the bug shut by requiring the fixed
+    # value be strictly less than this inflated one.
+    naive = sessions.est_trimp(s.duration_s, s.hr_lo, s.hr_hi, prof)
+    assert s.est_trimp < naive

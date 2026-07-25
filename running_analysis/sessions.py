@@ -105,7 +105,7 @@ def hr_for_pace(pace_s_per_km, vdot, profile: AthleteProfile,
 
 def est_trimp(duration_s, hr_lo, hr_hi, profile: AthleteProfile,
               cfg: AnalysisConfig = DEFAULTS) -> float | None:
-    """Banister TRIMP for a planned session, comparable with load.trimp_from_stream."""
+    """Banister TRIMP for a planned segment, comparable with load.trimp_from_stream."""
     if hr_lo is None or hr_hi is None:
         return None
     if profile.hr_max is None or profile.hr_rest is None:
@@ -116,6 +116,28 @@ def est_trimp(duration_s, hr_lo, hr_hi, profile: AthleteProfile,
     fraction = min(max((((hr_lo + hr_hi) / 2.0) - profile.hr_rest) / reserve, 0.0), 1.0)
     a, b = (0.86, 1.67) if cfg.sex.upper() == "F" else (cfg.trimp_a, cfg.trimp_b)
     return float(duration_s / 60.0 * fraction * a * math.exp(b * fraction))
+
+
+def _session_trimp(segments, vdot, profile: AthleteProfile,
+                    cfg: AnalysisConfig) -> float | None:
+    """Sum per-segment TRIMP so warmup/recovery/cooldown are charged at EASY
+    HR and only `work` segments are charged at the hard target HR -- a single
+    session-wide TRIMP call would overcharge every non-work segment at the
+    work-zone HR.
+    """
+    total = 0.0
+    for seg in segments:
+        # A faster pace (smaller sec/km) costs a higher HR, so the bounds
+        # cross over: hr_hi from the fast bound (pace_lo), hr_lo from the
+        # slow bound (pace_hi) -- same convention as the session-level calc.
+        seg_hr_hi = hr_for_pace(seg.pace_lo_s_per_km, vdot, profile, cfg)
+        seg_hr_lo = hr_for_pace(seg.pace_hi_s_per_km, vdot, profile, cfg)
+        seg_trimp = est_trimp(seg.reps * seg.duration_s, seg_hr_lo, seg_hr_hi,
+                              profile, cfg)
+        if seg_trimp is None:
+            return None
+        total += seg_trimp
+    return total
 
 
 def _rep_and_recovery_seconds(kind: str, cfg: AnalysisConfig) -> tuple[float, float]:
@@ -160,12 +182,11 @@ def _interval_segments(kind, target_m, vdot, cfg):
     nominal_rep_m = rep_s / work_mid * 1000.0
     recovery_m = recovery_s / easy_mid * 1000.0
     reps = max(1, int(round(work_budget_m / (nominal_rep_m + recovery_m))))
-    rep_m = nominal_rep_m
-    rep_duration = rep_m / 1000.0 * work_mid
+    rep_duration = nominal_rep_m / 1000.0 * work_mid
 
     return (
         Segment("warmup", 1, warm_m, warm_m / 1000.0 * easy_mid, easy_lo, easy_hi),
-        Segment("work", reps, rep_m, rep_duration, pace_lo, pace_hi),
+        Segment("work", reps, nominal_rep_m, rep_duration, pace_lo, pace_hi),
         Segment("recovery", max(reps - 1, 0), recovery_m, recovery_s, easy_lo, easy_hi),
         Segment("cooldown", 1, cool_m, cool_m / 1000.0 * easy_mid, easy_lo, easy_hi),
     )
@@ -215,6 +236,6 @@ def build_session(kind: str, target_m: float, vdot, profile: AthleteProfile,
         pace_hi_s_per_km=pace_hi,
         hr_lo=hr_lo,
         hr_hi=hr_hi,
-        est_trimp=est_trimp(duration_s, hr_lo, hr_hi, profile, cfg),
+        est_trimp=_session_trimp(segments, vdot, profile, cfg),
         notes=notes,
     )
