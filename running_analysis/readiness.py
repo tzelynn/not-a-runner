@@ -174,6 +174,16 @@ def _resolve_weights(available: set[str], attribution,
     weights: dict[str, float] = {}
     weights.update(_renormalize_group(_WELLNESS_NAMES))
     weights.update(_renormalize_group(_STATE_NAMES))
+
+    # A whole group can be absent (no wearable data at all, or no load/activity
+    # history at all) -- in that case the per-group step above leaves the
+    # present weights summing to less than 1.0 (e.g. 0.2 when only
+    # training-state is present). Flatten across whatever is actually present
+    # so the score stays a true weighted average on [0, 1]. When both groups
+    # are present this is a no-op (the per-group step already totals 1.0).
+    total = sum(weights.values())
+    if total > 0:
+        weights = {name: value / total for name, value in weights.items()}
     return weights, mode
 
 

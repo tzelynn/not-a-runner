@@ -175,3 +175,78 @@ def test_attribution_with_no_useful_importance_falls_back_to_defaults():
                                   "perm_importance": [0.0]}),
         cv_r2_mean=0.0, cv_r2_std=0.0, dropped_collinear=[], caveat="test")
     assert _score(attribution=attribution).weights_mode == "default"
+
+
+def test_all_wellness_missing_still_renormalizes_to_one():
+    # No wearable data at all: only the training-state group is present, and
+    # both of its components are maxed out, so the present weights must sum
+    # to 1.0 and the score must reflect that perfect training state -- not the
+    # deflated 0.2 you get from the training-state group's raw 0.2 mass.
+    empty_wellness = pd.DataFrame(columns=["date"])
+    long_ago = pd.DataFrame({
+        "start_time_local": [pd.Timestamp(_TODAY) - pd.Timedelta(days=30)],
+        "distance_m": [10000.0], "avg_hr": [180.0],
+    })
+    result = readiness.readiness_score(
+        empty_wellness, _daily_load(50.0), _TODAY, activities=long_ago,
+        profile=_profile())
+
+    present = [c for c in result.components if c.value is not None]
+    assert {c.name for c in present} == set(readiness._STATE_NAMES)
+    assert sum(c.weight for c in present) == pytest.approx(1.0)
+
+    acwr = next(c for c in present if c.name == "acwr")
+    dsh = next(c for c in present if c.name == "days_since_hard")
+    assert acwr.score == pytest.approx(1.0)
+    assert dsh.score == pytest.approx(1.0)
+    assert result.score == pytest.approx(1.0)
+
+
+def test_all_training_state_missing_still_renormalizes_to_one():
+    # No load history and no activities: only the wellness group is present.
+    # The present weights must sum to 1.0 and the score must equal the plain
+    # wellness-only weighted average (weight proportional to default mass).
+    result = readiness.readiness_score(
+        _wellness(), pd.Series(dtype=float), _TODAY, profile=_profile())
+
+    present = [c for c in result.components if c.value is not None]
+    assert {c.name for c in present} == set(readiness._WELLNESS_NAMES)
+    assert sum(c.weight for c in present) == pytest.approx(1.0)
+
+    wellness_mass = sum(DEFAULTS.ready_weights[name] for name in readiness._WELLNESS_NAMES)
+    expected = sum(
+        c.score * (DEFAULTS.ready_weights[c.name] / wellness_mass) for c in present
+    )
+    assert result.score == pytest.approx(expected)
+
+
+@pytest.mark.parametrize("drop_wellness_cols,drop_load,have_activities", [
+    ([], False, True),                                      # all present
+    (["hrv_avg_ms", "hrv_status"], False, True),            # one wellness component gone
+    (["hrv_avg_ms", "hrv_status", "sleep_score", "resting_hr",
+      "body_battery_high", "avg_stress"], False, True),     # whole wellness group gone
+    ([], True, True),                                       # acwr gone, days_since_hard present
+    ([], False, False),                                     # days_since_hard gone (no activities arg)
+    ([], True, False),                                      # whole state group gone
+])
+def test_present_weights_always_sum_to_one(drop_wellness_cols, drop_load, have_activities):
+    frame = _wellness()
+    if drop_wellness_cols:
+        frame = frame.drop(columns=drop_wellness_cols)
+    load = pd.Series(dtype=float) if drop_load else _daily_load()
+    activities = None
+    if have_activities:
+        activities = pd.DataFrame({
+            "start_time_local": [pd.Timestamp(_TODAY) - pd.Timedelta(days=10)],
+            "distance_m": [10000.0], "avg_hr": [180.0],
+        })
+
+    result = readiness.readiness_score(
+        frame, load, _TODAY, activities=activities, profile=_profile())
+
+    present = [c for c in result.components if c.value is not None]
+    if not present:
+        assert result.score is None
+        return
+    assert sum(c.weight for c in present) == pytest.approx(1.0)
+    assert 0.0 <= result.score <= 1.0
