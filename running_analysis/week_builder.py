@@ -83,6 +83,14 @@ def _spaced_days(candidates, anchors: list[date], count: int,
     return chosen
 
 
+def _hard_work_m(session: sessions_mod.Session) -> float:
+    """Metres actually run at hard intensity: `work` segments only. A quality
+    session's warmup, recovery jogs and cooldown are easy pace (sessions.py)
+    and must not be counted as hard volume."""
+    return sum(seg.reps * seg.distance_m for seg in session.segments
+              if seg.role == "work")
+
+
 _SHRINK_MAX_ITERS = 8
 
 
@@ -168,22 +176,61 @@ def build_week(index: int, phase: Phase, volume_m: float, emphasis: dict,
             f"{', '.join(dropped)} this week.")
         wanted = wanted[: len(quality_slots)]
 
-    # Quality volume is bounded so the easy share stays >= the configured floor.
-    quality_budget = volume_m * (1.0 - cfg.plan_easy_volume_frac)
-    per_quality = quality_budget / len(wanted) if wanted else 0.0
+    # Size EVERY non-long day -- quality and easy alike -- from an equal share
+    # of the volume left after the long run. A quality session's warmup,
+    # recovery jogs and cooldown are run at easy pace (sessions.py), so
+    # sizing the whole session off a realistic day-share (rather than off a
+    # 20%-of-week "hard" budget, the original defect) is what lets those legs
+    # land as the easy volume they actually are. The 80/20 rule itself is
+    # enforced afterwards, on work-segment volume only (step 4 below).
+    other_days = [e for e in available if e[0] != long_entry[0]]
+    per_day_target = ((volume_m - long_session.distance_m) / len(other_days)
+                      if other_days else 0.0)
     for kind, entry in zip(wanted, quality_slots):
-        target = min(per_quality, cap_ceiling)
+        target = min(per_day_target, cap_ceiling)
         session, warning = _fit_to_budget(
             kind, target, minutes_by_day[entry[0]], vdot, profile, cfg)
         if warning:
             warnings.append(warning)
         built[entry[0]] = (kind, session)
 
-    # 3. Remaining volume as easy running, or recovery the day after a hard
+    # 3. Enforce Seiler's 80/20 on the volume actually run hard: only `work`
+    #    segments count -- a quality session's warmup, recovery jogs and
+    #    cooldown are easy pace and were already sized as easy volume above.
+    #    Checked against this week's target volume (what step 4 below is
+    #    about to fill the remaining days up to) rather than a partial
+    #    running total, since the easy/recovery fill hasn't happened yet.
+    #    Under the per-day-share sizing above this should rarely bind; when
+    #    it does, shrinking the quality sessions here -- before the fill --
+    #    lets the freed-up volume flow back into the easy days below instead
+    #    of just being lost, so the weekly total still lands on target.
+    quality_entries = [(day, kind, session) for day, (kind, session) in built.items()
+                       if kind in _QUALITY_KINDS]
+    hard_m = sum(_hard_work_m(session) for _, _, session in quality_entries)
+    allowed_hard_m = volume_m * (1.0 - cfg.plan_easy_volume_frac)
+    if quality_entries and hard_m > allowed_hard_m + 1e-6:
+        scale = allowed_hard_m / hard_m if hard_m > 0 else 0.0
+        for day, kind, session in quality_entries:
+            new_target = min(session.distance_m * scale, cap_ceiling)
+            new_session, warning = _fit_to_budget(
+                kind, new_target, minutes_by_day[day], vdot, profile, cfg)
+            if warning:
+                warnings.append(warning)
+            built[day] = (kind, new_session)
+        warnings.append(
+            f"Quality sessions carried {hard_m / 1000:.1f} km of hard "
+            f"(work-segment) running, above the "
+            f"{(1.0 - cfg.plan_easy_volume_frac) * 100:.0f}% hard budget for "
+            "this week; quality sessions were scaled back to restore the "
+            "80/20 split.")
+
+    # 4. Remaining volume as easy running, or recovery the day after a hard
     #    day -- computed from what long/quality ACTUALLY realized (interval
     #    sessions land near, not exactly on, their requested target_m, since
-    #    rep lengths are quantized by duration), so easy days absorb that
-    #    drift rather than compound it by planning off the requested targets.
+    #    rep lengths are quantized by duration, and the 80/20 check above may
+    #    have shrunk them further), so easy days absorb that drift -- and
+    #    backfill any volume the 80/20 correction removed -- rather than
+    #    compound it by planning off the requested targets.
     remaining_days = [e for e in available if e[0] not in built]
     realized = sum(session.distance_m for _, session in built.values())
     leftover = max(volume_m - realized, 0.0)
@@ -210,7 +257,7 @@ def build_week(index: int, phase: Phase, volume_m: float, emphasis: dict,
             "up to the time budget would have made an easy day longer than "
             "the long run, so easy volume was capped there instead.")
 
-    # 4. Assemble the week from the built sessions.
+    # 5. Assemble the week from the built sessions.
     quality_count = 0
     volume_total = 0.0
     for day, (kind, session) in built.items():

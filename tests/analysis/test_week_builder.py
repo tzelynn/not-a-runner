@@ -110,9 +110,36 @@ def test_easy_volume_share_is_preserved():
     week = _build(volume_m=40000.0, phase=Phase("peak", 4, 3))
     runs = _sessions_of(week)
     total = sum(d.session.distance_m for d in runs)
-    quality = sum(d.session.distance_m for d in runs
-                  if d.session.kind in ("threshold", "intervals", "reps"))
-    assert (total - quality) / total >= DEFAULTS.plan_easy_volume_frac - 0.01
+    # Seiler's 80/20 is about intensity, not whole sessions: a quality
+    # session's warmup, recovery jogs, and cooldown are run at easy pace
+    # (sessions.py builds warmup + N*work + (N-1)*recovery + cooldown), so
+    # only its `work` segments count as hard volume -- everything else in
+    # that session is easy volume, same as a dedicated easy day.
+    hard = sum(seg.reps * seg.distance_m
+               for d in runs if d.session.kind in ("threshold", "intervals", "reps")
+               for seg in d.session.segments if seg.role == "work")
+    assert (total - hard) / total >= DEFAULTS.plan_easy_volume_frac - 0.01
+
+
+def test_quality_session_easy_segments_count_as_easy_volume():
+    """Regression guard: build_week used to size a quality session from its
+    ENTIRE distance against the 20%-of-week hard budget, miscounting the
+    warmup/recovery/cooldown legs (which run at easy pace) as hard. Confirm
+    those easy legs are actually present and make up real volume, distinct
+    from the work segments."""
+    week = _build(volume_m=40000.0)
+    quality = [d for d in _sessions_of(week)
+               if d.session.kind in ("threshold", "intervals", "reps")]
+    assert quality
+    for day in quality:
+        session = day.session
+        easy_m = sum(seg.reps * seg.distance_m for seg in session.segments
+                     if seg.role != "work")
+        work_m = sum(seg.reps * seg.distance_m for seg in session.segments
+                     if seg.role == "work")
+        assert easy_m > 0
+        assert work_m > 0
+        assert easy_m + work_m == pytest.approx(session.distance_m)
 
 
 def test_sessions_are_shrunk_to_fit_the_daily_time_budget():
