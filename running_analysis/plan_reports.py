@@ -59,6 +59,12 @@ def _fmt_fitness_cell(value) -> str:
 
 
 def _fmt_volume_cell(required, projected) -> str:
+    # F: this is feasibility's fitness-only safe ceiling (min(requirement,
+    # plan_peak_volume_cap_mult x current) -- NOT necessarily the peak the
+    # plan actually reaches, which can be lower still once the declared time
+    # budget is applied (see the time-budget check in cli.run_plan, D).
+    # Labelled "ceiling" rather than "proj" so this column never reads as a
+    # promise the Progression overview table might not keep.
     if required is None and projected is None:
         return "-"
     req = "-" if required is None else f"{required / 1000:.1f}"
@@ -107,7 +113,7 @@ def _goals_section(entries, lines):
     # requirement) gets its own column rather than overloading Required/
     # Projected with whichever unit that goal happens to use.
     lines.append("| Goal | Target | Verdict | Required | Projected | "
-                 "Volume (req → proj) | Earliest |")
+                 "Volume (req → safe ceiling) | Earliest |")
     lines.append("|---|---|---|---|---|---|---|")
     for entry in entries:
         target, feas = entry["target"], entry["feasibility"]

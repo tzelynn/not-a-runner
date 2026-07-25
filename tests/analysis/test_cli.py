@@ -690,6 +690,41 @@ def test_plan_re_anchors_vdot_after_a_qualifying_blackout(tmp_path):
     assert "detrained" in text
 
 
+def test_time_budget_check_warns_when_declared_minutes_cannot_support_the_safe_ceiling(tmp_path):
+    # D: feasibility's volume verdict and its "safe ceiling" note are scored
+    # against a peak capped only by FITNESS (plan_peak_volume_cap_mult) --
+    # not against the declared time budget, which week_builder actually
+    # enforces. A tight 3-days-a-week/~25-30-min budget can only ever
+    # support a small fraction of that fitness-only ceiling; the report must
+    # say so explicitly rather than let the Goals table and the Progression
+    # overview silently contradict each other.
+    import dataclasses
+
+    data_dir = tmp_path / "data"
+    _make_higher_volume_pred_data(data_dir)
+    spec = _write_spec(data_dir, {
+        "target_date": "2027-07-27",
+        "goals": [{"kind": "speed_target", "distance_m": 42195.0, "target_time_s": 10800.0}],
+        "constraints": {"days_per_week": 3,
+                        "preferred_days": ["Tue", "Thu", "Sat"],
+                        "minutes_available": {"Tue": 25, "Thu": 25, "Sat": 30}},
+    })
+    out_dir = tmp_path / "out"
+    summary = cli.run_plan(data_dir, out_dir, spec, today="2026-07-27",
+                           logger=lambda _m: None)
+    assert summary["errors"] == 0
+    text = (out_dir / "plan.md").read_text()
+    assert "Time-budget check" in text
+    assert "the time budget, not fitness, is the binding constraint" in text
+
+    overview = pd.read_csv(out_dir / "plan_overview.csv")
+    realized_peak_km = overview["volume_km"].max()
+
+    # the warning must name the SAME realized peak the overview table shows
+    # -- not some other, disagreeing number
+    assert f"{realized_peak_km:.1f} km/week" in text
+
+
 def test_plan_init_writes_a_template_and_refuses_to_overwrite(tmp_path, capsys):
     target = tmp_path / "plan_spec.json"
     assert cli.main(["plan", "--init", "--spec", str(target)]) == 0

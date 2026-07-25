@@ -582,6 +582,38 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
     results["weeks"] = weeks
     results["plan_weeks"] = len(weeks)
 
+    # D: feasibility's volume verdict (and its "safe ceiling" note) is scored
+    # against a peak capped only by FITNESS (plan_peak_volume_cap_mult) -- it
+    # has no idea whether the runner's declared days/minutes_available can
+    # actually support that volume. week_builder DOES enforce the time
+    # budget, so the plan's own realized peak week can land far below what
+    # feasibility just told the runner the plan "will actually build to".
+    # Cross-check the two and say so loudly rather than let one section of
+    # the report contradict another.
+    if weeks:
+        realized_peak_m = max(w.volume_m for w in weeks)
+        for entry in goal_entries:
+            feas = entry["feasibility"]
+            ceiling = (feas.projected if feas.kind == "endurance_target"
+                      else feas.projected_volume_m)
+            if not ceiling or ceiling <= 0:
+                continue
+            gap_frac = (ceiling - realized_peak_m) / ceiling
+            if gap_frac <= cfg.plan_time_budget_gap_frac:
+                continue
+            goal_desc = entry["target"].description
+            note = (
+                f"Time-budget check for '{goal_desc}': the declared days/"
+                f"minutes_available support at most {realized_peak_m / 1000:.1f} "
+                f"km/week in this plan, well below the {ceiling / 1000:.1f} "
+                "km/week safe ceiling above -- the time budget, not fitness, is "
+                "the binding constraint here. Add training days or "
+                "minutes_available to reach the higher volume.")
+            warnings.append(note)
+            new_verdict = feasibility.worse_verdict(feas.verdict, "ambitious")
+            entry["feasibility"] = replace(
+                feas, verdict=new_verdict, notes=feas.notes + (note,))
+
     # Checkpoints, against the primary goal. Computed before the day-by-day
     # detail below so a checkpoint's date can be reconciled with that day's
     # options (I5) instead of the two sections silently disagreeing.

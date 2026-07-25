@@ -161,6 +161,11 @@ class AnalysisConfig:
     # practical horizon -- treated the same as slope <= 0 -- rather than
     # feeding `timedelta` a years-long horizon that overflows it.
     plan_flat_slope_epsilon: float = 1e-6
+    # D: how far the plan's own REALIZED peak volume (week_builder, bound by
+    # the declared time budget) may diverge from feasibility's fitness-only
+    # "safe ceiling" before the report must say the time budget -- not
+    # fitness -- is what is actually limiting this goal.
+    plan_time_budget_gap_frac: float = 0.15
 
     # --- Checkpoints ---
     plan_checkpoint_every_weeks: int = 3
