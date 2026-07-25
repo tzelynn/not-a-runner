@@ -196,6 +196,47 @@ def _weeks_with_blackout(count, blackout_week_index, blackouts):
     return out
 
 
+def test_checkpoint_prediction_reflects_the_same_blackout_reanchor_as_its_week():
+    # H: a checkpoint's PREDICTED time must start from the same blackout-
+    # re-anchored VDOT baseline that `week_builder` prescribes the rest of
+    # that week's sessions from -- prior to the fix, the prediction assumed
+    # unbroken training straight through the blackout while the week's other
+    # sessions were built at the re-anchored/detrained VDOT, an inconsistency
+    # worth ~28 s/km after a real blackout.
+    from datetime import date as date_cls
+    from running_analysis import week_builder as wb_mod
+
+    blackout_start = week_start_for(_TODAY) + timedelta(days=7)  # inside week 2
+    blackouts = frozenset(blackout_start + timedelta(days=i) for i in range(10))
+    weeks = _weeks(12)
+    fitness = _fitness(slope=0.0)  # isolate the re-anchor effect from the trend
+
+    result, _ = checkpoints.schedule_checkpoints(
+        weeks, _goal(), fitness, _TODAY, _profile(), blackouts=blackouts)
+    non_race = [c for c in result if not c.is_goal_race]
+    assert non_race
+
+    reanchored_any = False
+    for checkpoint in non_race:
+        week_start = next(w.start_date for w in weeks if w.index == checkpoint.week_index)
+        reanchored_vdot, note = wb_mod.vdot_for_week(
+            date_cls.fromisoformat(week_start), fitness.vdot, blackouts)
+        if note is not None:
+            reanchored_any = True
+        expected_fitness = checkpoints.reanchor_fitness_for_date(
+            fitness, checkpoint.date, blackouts)
+        expected = scenarios.project_to_date(
+            expected_fitness, _TODAY, checkpoint.date, checkpoint.distance_m)
+        assert checkpoint.predicted_time_s == pytest.approx(expected.mid.central_time_s)
+        if note is not None:
+            # and confirm the fix actually matters here: the UN-re-anchored
+            # (pre-fix) prediction would have disagreed.
+            naive = scenarios.project_to_date(
+                fitness, _TODAY, checkpoint.date, checkpoint.distance_m)
+            assert checkpoint.predicted_time_s != pytest.approx(naive.mid.central_time_s)
+    assert reanchored_any  # sanity: the blackout really did re-anchor a week here
+
+
 def test_no_checkpoint_scheduled_in_a_fully_blacked_out_week():
     # I4: a week with no training days (e.g. fully blacked out) must not get
     # a checkpoint via the week.start_date fallback -- that date sits inside
@@ -266,6 +307,26 @@ def test_endurance_checkpoint_distance_is_never_decreasing():
     assert distances == sorted(distances)
     # the dip must be clamped up to the prior checkpoint's distance, not
     # silently reported as a real (and misleading) decrease
+    assert distances[1] == pytest.approx(distances[0])
+
+
+def test_speed_target_checkpoint_distance_is_never_decreasing():
+    # G: M16's non-decreasing clamp originally only covered endurance_target
+    # -- every OTHER goal kind's checkpoint distance could still oscillate
+    # across a scheduled down-week (e.g. 21.1K, 10K, 21.1K, 10K, ...) purely
+    # because that particular week's long run happened to be shorter, even
+    # though the runner's fitness never regressed.
+    weeks = [
+        _fake_week(3, long_run_m=25000.0, volume_m=60000.0),
+        _fake_week(6, long_run_m=12000.0, volume_m=40000.0),   # a down-week dip
+        _fake_week(9, long_run_m=25000.0, volume_m=60000.0),
+    ]
+    goal = _goal(distance_m=42195.0)
+    result, _ = checkpoints.schedule_checkpoints(weeks, goal, _fitness(), _TODAY, _profile())
+    distances = [c.distance_m for c in result]
+    assert distances == sorted(distances)
+    # the down-week's dip must be clamped up to the prior checkpoint's
+    # distance, not reported as a real (and misleading) decrease
     assert distances[1] == pytest.approx(distances[0])
 
 

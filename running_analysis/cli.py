@@ -645,15 +645,19 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
             checkpoint = checkpoint_by_date.get(day.date)
             try:
                 if checkpoint is not None:
-                    # NEW-18: the pace/HR this checkpoint was PREDICTED at
+                    # NEW-18/H: the pace/HR this checkpoint was PREDICTED at
                     # (checkpoints.schedule_checkpoints) comes from `fitness`
-                    # projected to the checkpoint's own date, never from a
-                    # week's possibly re-anchored `day_vdot` -- prescribing
+                    # projected to the checkpoint's own date -- re-anchored
+                    # the same way for a blackout (H) -- never from a week's
+                    # possibly differently re-anchored `day_vdot`. Prescribing
                     # the session from `day_vdot` instead let the two
-                    # disagree after a blackout re-anchor. Use the same
-                    # projected vdot for both.
+                    # disagree after a blackout re-anchor. Use the exact same
+                    # reanchor-then-project pipeline `checkpoints._predict`
+                    # uses internally for both.
+                    checkpoint_fitness = checkpoints.reanchor_fitness_for_date(
+                        fitness, checkpoint.date, blackouts, cfg)
                     checkpoint_vdot, _, _ = scenarios.project_vdot(
-                        fitness, today, checkpoint.date, cfg)
+                        checkpoint_fitness, today, checkpoint.date, cfg)
                     minutes = spec.constraints.minutes_available.get(
                         day.weekday, cfg.plan_default_session_min)
                     options, checkpoint_warning = _checkpoint_options(

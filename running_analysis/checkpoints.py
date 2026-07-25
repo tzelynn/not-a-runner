@@ -5,14 +5,14 @@ today, so the runner can verify the plan is working (or find out that it isn't).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 
 from .config import DEFAULTS, AnalysisConfig
 from .athlete import AthleteProfile
 from .goals import GoalTarget
 from .race_fitness import CurrentFitness
-from . import scenarios, sessions as sessions_mod
+from . import scenarios, sessions as sessions_mod, week_builder
 
 _QUALITY_KINDS = ("threshold", "intervals", "reps")
 
@@ -73,8 +73,32 @@ def _long_run_m(week) -> float | None:
     return max(longs) if longs else None
 
 
+def reanchor_fitness_for_date(fitness: CurrentFitness, when, blackouts: frozenset,
+                              cfg: AnalysisConfig = DEFAULTS) -> CurrentFitness:
+    """H: a checkpoint's own predicted time/pace/HR must start from the same
+    blackout-re-anchored VDOT baseline that `week_builder` prescribes THAT
+    checkpoint's week's other sessions from -- not the raw, un-re-anchored
+    `fitness`. Pre-fix, a checkpoint falling in a week re-anchored after a
+    qualifying blackout (`week_builder.vdot_for_week`) had its prediction
+    computed from the un-re-anchored fitness while the rest of that week's
+    sessions were prescribed from the re-anchored/decaying VDOT -- a ~28
+    s/km gap between "what this checkpoint predicts" and "the pace prescribed
+    around it". Returns `fitness` unchanged when no re-anchor applies (the
+    overwhelmingly common case, and the only case exercised by callers that
+    never pass blackouts).
+    """
+    if fitness.vdot is None:
+        return fitness
+    week_start = week_builder.week_start_for(when)
+    reanchored, _ = week_builder.vdot_for_week(week_start, fitness.vdot, blackouts, cfg)
+    if reanchored == fitness.vdot:
+        return fitness
+    return replace(fitness, vdot=reanchored)
+
+
 def _predict(distance_m, fitness, today, when, profile, cs_fit, ref_effort,
-             cfg, week_index, is_goal_race, notes=()) -> Checkpoint:
+             cfg, week_index, is_goal_race, blackouts=frozenset(), notes=()) -> Checkpoint:
+    fitness = reanchor_fitness_for_date(fitness, when, blackouts, cfg)
     projection = scenarios.project_to_date(
         fitness, today, when, distance_m, cfg, cs_fit, ref_effort)
     time_s = projection.mid.central_time_s
@@ -111,6 +135,13 @@ def schedule_checkpoints(weeks, goal_target: GoalTarget, fitness: CurrentFitness
     # is non-decreasing even though the underlying long run isn't, letting
     # the runner compare consecutive checkpoints as genuine progress.
     best_endurance_m = 0.0
+    # G: M16's non-decreasing clamp above was endurance_target-only, so every
+    # OTHER goal kind's checkpoint distance could still oscillate across a
+    # scheduled down-week (10K, 10K, 21.1K, 10K, 21.1K, ...) purely because
+    # that week's long run happened to be shorter, even though the runner's
+    # fitness never regressed. Track the same running best for every other
+    # kind so consecutive checkpoints stay comparable.
+    best_non_endurance_m = 0.0
     for week in weeks:
         if week.index % cfg.plan_checkpoint_every_weeks != 0:
             continue
@@ -148,9 +179,15 @@ def schedule_checkpoints(weeks, goal_target: GoalTarget, fitness: CurrentFitness
                         f"fits this week's {long_run_m / 1000:.1f} km long run; "
                         "no checkpoint scheduled this week.")
                     continue
+            # G: mirror the endurance_target clamp above -- a distance already
+            # proven at an earlier checkpoint stays available through a later
+            # down-week's shrunk long run, the same precedent M16 already
+            # accepted for endurance_target.
+            distance_m = max(distance_m, best_non_endurance_m)
+            best_non_endurance_m = distance_m
         out.append(_predict(
             distance_m, fitness, today, day, profile,
-            cs_fit, ref_effort, cfg, week.index, False,
+            cs_fit, ref_effort, cfg, week.index, False, blackouts=blackouts,
             notes=("Run this as a genuine time trial on a flat route; a result "
                    "outside the tolerance means the plan needs retuning.",)))
 
@@ -170,7 +207,7 @@ def schedule_checkpoints(weeks, goal_target: GoalTarget, fitness: CurrentFitness
                 "conflict (move the race date or the blackout).")
         out.append(_predict(
             float(goal_target.distance_m), fitness, today, target_date, profile,
-            cs_fit, ref_effort, cfg, weeks[-1].index, True,
+            cs_fit, ref_effort, cfg, weeks[-1].index, True, blackouts=blackouts,
             notes=("Goal race.",)))
 
     return out, warnings
