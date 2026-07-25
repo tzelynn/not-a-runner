@@ -98,11 +98,14 @@ def _predict(distance_m, fitness, today, when, profile, cs_fit, ref_effort,
 def schedule_checkpoints(weeks, goal_target: GoalTarget, fitness: CurrentFitness,
                          today, profile: AthleteProfile, target_date=None,
                          cs_fit=None, ref_effort=None,
-                         cfg: AnalysisConfig = DEFAULTS) -> list[Checkpoint]:
+                         cfg: AnalysisConfig = DEFAULTS,
+                         blackouts: frozenset = frozenset()
+                         ) -> tuple[list[Checkpoint], list[str]]:
     if fitness.vdot is None or not weeks:
-        return []
+        return [], []
 
     out: list[Checkpoint] = []
+    warnings: list[str] = []
     # M16: an endurance_target checkpoint follows that week's long run, which
     # dips on scheduled down-weeks -- tracked here so the checkpoint SERIES
     # is non-decreasing even though the underlying long run isn't, letting
@@ -121,11 +124,30 @@ def schedule_checkpoints(weeks, goal_target: GoalTarget, fitness: CurrentFitness
         if goal_target.kind == "endurance_target":
             distance_m = max(distance_m, best_endurance_m)
             best_endurance_m = distance_m
-        if week.volume_m and distance_m > week.volume_m:
-            # A time trial longer than the week's entire planned volume is not
-            # a meaningful checkpoint -- skip rather than schedule a distance
-            # the week was never built to support.
-            continue
+        else:
+            # NEW-7/NEW-8: a time trial is only a meaningful (and safe)
+            # checkpoint relative to what the runner has actually built up
+            # to -- the week's LONG RUN, not its entire planned volume (a
+            # week's volume is spread across several easy days; a single
+            # max-effort time trial at 2-3x the longest run the runner has
+            # actually run is an injury mechanism, not a checkpoint). When
+            # the ideal sub-distance isn't supportable, fall back to the
+            # largest configured checkpoint distance the long run CAN
+            # support instead of silently dropping the checkpoint outright
+            # -- across a whole plan that silent drop can delete every
+            # non-goal checkpoint with no warning at all.
+            long_run_m = _long_run_m(week) or 0.0
+            if distance_m > long_run_m:
+                fallback = [d for d in cfg.plan_checkpoint_distances_m
+                           if d <= long_run_m]
+                if fallback:
+                    distance_m = max(fallback)
+                else:
+                    warnings.append(
+                        f"Week {week.index}: no configured checkpoint distance "
+                        f"fits this week's {long_run_m / 1000:.1f} km long run; "
+                        "no checkpoint scheduled this week.")
+                    continue
         out.append(_predict(
             distance_m, fitness, today, day, profile,
             cs_fit, ref_effort, cfg, week.index, False,
@@ -137,9 +159,18 @@ def schedule_checkpoints(weeks, goal_target: GoalTarget, fitness: CurrentFitness
     # place that still schedules against it literally.
     if (target_date is not None and goal_target.distance_m
             and date.fromisoformat(str(target_date)) > date.fromisoformat(str(today))):
+        # NEW-17: the earlier blackout guard (I4/`_checkpoint_day`) only
+        # covers non-goal checkpoints picked FROM a week's own days; the
+        # goal race is scheduled against `target_date` directly and must be
+        # checked against the blackout set the same way.
+        if date.fromisoformat(str(target_date)) in blackouts:
+            warnings.append(
+                f"The goal race date {target_date} falls inside a declared "
+                "blackout; it is still scheduled here, but resolve that "
+                "conflict (move the race date or the blackout).")
         out.append(_predict(
             float(goal_target.distance_m), fitness, today, target_date, profile,
             cs_fit, ref_effort, cfg, weeks[-1].index, True,
             notes=("Goal race.",)))
 
-    return out
+    return out, warnings

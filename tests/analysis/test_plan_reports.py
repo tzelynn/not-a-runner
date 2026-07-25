@@ -164,11 +164,36 @@ def test_degrades_to_a_note_when_there_is_no_plan(tmp_path):
 
 
 def test_detail_horizon_honours_config_override(tmp_path):
+    # NEW-12: the heading must reflect what `detail` actually spans, not
+    # blindly echo the configured number regardless of content (that was
+    # the bug: a short plan showing "## Next 14 days" over just 7 days of
+    # real content) -- so a full 21-day `detail` is what proves the
+    # override actually reaches the report end to end.
+    from datetime import date, timedelta
+
     cfg = dataclasses.replace(DEFAULTS, plan_detail_horizon_days=21)
-    results = _results()
+    detail = [{"date": str(date(2026, 7, 27) + timedelta(days=i)),
+              "weekday": "Mon", "options": []} for i in range(21)]
+    results = _results(detail=detail)
     assert "horizon_days" not in results
     text = plan_reports.write_plan_report(results, tmp_path, cfg=cfg).read_text()
     assert "## Next 21 days" in text
+
+
+def test_detail_heading_matches_a_short_plans_actual_day_span(tmp_path):
+    # NEW-12: a short-horizon plan that runs out of weeks before the
+    # configured detail window completes must show the ACTUAL day count,
+    # not the configured one.
+    from datetime import date, timedelta
+
+    detail = [{"date": str(date(2026, 7, 27) + timedelta(days=i)),
+              "weekday": "Mon", "options": []} for i in range(7)]
+    results = _results(detail=detail)
+    text = plan_reports.write_plan_report(
+        results, tmp_path, cfg=dataclasses.replace(
+            DEFAULTS, plan_detail_horizon_days=14)).read_text()
+    assert "## Next 7 days" in text
+    assert "## Next 14 days" not in text
 
 
 def test_time_and_pace_formatting():

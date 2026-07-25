@@ -226,6 +226,56 @@ def test_plan_next_n_days_heading_matches_the_actual_day_count(tmp_path):
     assert detail["date"].nunique() == horizon
 
 
+def test_plan_short_horizon_heading_reflects_the_plans_actual_length(tmp_path):
+    # NEW-12: a short-horizon plan (fewer total weeks than the configured
+    # detail window) runs out of days before the configured horizon is
+    # reached -- the heading must show what the plan actually rendered
+    # (e.g. "## Next 7 days" for a 1-week plan), not the configured 14.
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    spec = _write_spec(data_dir, {
+        "target_date": "2026-08-01",  # 5 days out -> rounds to a single week
+        "goals": [{"kind": "higher_vo2max", "gain": 2.0}],
+    })
+    out_dir = tmp_path / "out"
+    summary = cli.run_plan(data_dir, out_dir, spec, today="2026-07-27",
+                           logger=lambda _m: None)
+    assert summary["weeks"] == 1
+    text = (out_dir / "plan.md").read_text()
+    detail = pd.read_csv(out_dir / "plan_detail.csv")
+    actual_days = detail["date"].nunique()
+    assert actual_days < 14
+    assert f"## Next {actual_days} days" in text
+    assert "## Next 14 days" not in text
+
+
+def test_plan_warns_when_the_goal_race_falls_beyond_the_plans_own_weeks(tmp_path):
+    # NEW-14: a short-horizon plan can round DOWN to fewer weeks than the
+    # goal race's own target_date needs (a 9-day-out target_date rounds to
+    # one 7-day week) -- the race still appears in the Checkpoints table and
+    # overview (as the plan's forecast), but no week actually covers that
+    # calendar day. The plan must say so plainly rather than leave a
+    # dangling reference.
+    data_dir = tmp_path / "data"
+    _make_pred_data(data_dir)
+    spec = _write_spec(data_dir, {
+        "target_date": "2026-08-05",  # 9 days out; plan's 1 week ends 08-02
+        "goals": [{"kind": "speed_target", "distance_m": 5000.0,
+                  "target_time_s": 1200.0}],
+    })
+    out_dir = tmp_path / "out"
+    summary = cli.run_plan(data_dir, out_dir, spec, today="2026-07-27",
+                           logger=lambda _m: None)
+    assert summary["errors"] == 0
+    checkpoints_df = pd.read_csv(out_dir / "plan_checkpoints.csv")
+    race_row = checkpoints_df[checkpoints_df["is_goal_race"]]
+    assert not race_row.empty
+    detail = pd.read_csv(out_dir / "plan_detail.csv")
+    assert race_row.iloc[0]["date"] not in set(detail["date"])
+    text = (out_dir / "plan.md").read_text()
+    assert "falls" in text and "beyond this plan's last day" in text
+
+
 def test_plan_missing_spec_raises_with_guidance(tmp_path):
     data_dir = tmp_path / "data"
     _make_pred_data(data_dir)
@@ -301,6 +351,38 @@ def test_plan_degrades_when_loading_data_raises(tmp_path):
     assert "duration and effort only" in text
 
 
+# --- NEW-10: de-duplication after the week-prefix was added was a dead
+# no-op (every repeat is unique by construction with the prefix on) ---
+
+def test_dedupe_warnings_collapses_a_repeated_cause_across_weeks():
+    warnings = [
+        "Week 1: threshold shrunk from 12.0 km to 9.3 km to fit the 60-minute time budget.",
+        "Week 2: threshold shrunk from 12.0 km to 9.3 km to fit the 60-minute time budget.",
+        "Week 3: threshold shrunk from 12.0 km to 9.3 km to fit the 60-minute time budget.",
+        "A goal-conflict warning with no week prefix.",
+        "A goal-conflict warning with no week prefix.",
+    ]
+    out = cli._dedupe_warnings(warnings)
+    # the repeated per-week cause collapses into ONE line naming every week
+    assert len(out) == 2
+    collapsed = next(w for w in out if "shrunk" in w)
+    assert collapsed.startswith("Weeks 1, 2, 3: ")
+    assert out.count("A goal-conflict warning with no week prefix.") == 1
+
+
+def test_dedupe_warnings_keeps_a_single_week_singular():
+    out = cli._dedupe_warnings(["Week 5: a one-off warning."])
+    assert out == ["Week 5: a one-off warning."]
+
+
+def test_dedupe_warnings_does_not_merge_different_causes_in_the_same_week():
+    warnings = ["Week 1: cause A.", "Week 1: cause B.", "Week 2: cause A."]
+    out = cli._dedupe_warnings(warnings)
+    assert len(out) == 2
+    assert any(w.startswith("Weeks 1, 2: cause A.") for w in out)
+    assert any(w == "Week 1: cause B." for w in out)
+
+
 def test_plan_per_week_warnings_are_attributed_and_deduplicated(tmp_path):
     # M14: per-week warnings used to be flattened into one list with no week
     # number, printing the identical string repeatedly. A tight-time-budget
@@ -339,9 +421,65 @@ def test_plan_past_target_date_warns_and_skips_the_goal_race(tmp_path):
     assert summary["errors"] == 0
     text = (out_dir / "plan.md").read_text()
     assert "2026-01-01" in text and "past" in text.lower()
-    checkpoints_df = pd.read_csv(out_dir / "plan_checkpoints.csv")
-    assert not checkpoints_df["is_goal_race"].any()
-    assert "2026-01-01" not in set(checkpoints_df["date"])
+    # NEW-7/NEW-8: this fixture's recent volume is low enough (~4.5 km/week)
+    # that every week's long run is too short to safely support even the
+    # smallest configured checkpoint distance -- so no checkpoints at all
+    # (goal race included) get scheduled, honestly, with a warning per week
+    # rather than a plan_checkpoints.csv that silently omits the race.
+    checkpoints_path = out_dir / "plan_checkpoints.csv"
+    if checkpoints_path.exists():
+        checkpoints_df = pd.read_csv(checkpoints_path)
+        assert not checkpoints_df["is_goal_race"].any()
+        assert "2026-01-01" not in set(checkpoints_df["date"])
+    else:
+        assert "no configured checkpoint distance fits" in text
+
+
+def _make_higher_volume_pred_data(data_dir: Path):
+    """Like `_make_pred_data`, but with real weekly volume (~28 km/week for
+    8 weeks) behind the qualifying hard efforts.
+
+    NEW-4/NEW-7: `_make_pred_data`'s bare qualifying efforts (no easy volume
+    around them) put current_weekly_m in the sub-8-km/week regime, where
+    NEW-7's long-run safety guard now honestly refuses to schedule ANY
+    checkpoint (every week's long run is too short to support even the
+    smallest configured checkpoint distance) -- correct, but it defeats a
+    test that specifically wants to exercise checkpoint/detail reconciliation
+    (I5). This fixture adds ordinary easy volume around the same qualifying
+    efforts so the plan's long runs are big enough for a checkpoint to
+    actually be scheduled.
+    """
+    from datetime import date, timedelta
+
+    (data_dir / "activity_streams").mkdir(parents=True)
+    rows = []
+    aid = 1
+    start = date(2026, 5, 25)
+    for week in range(9):
+        wk_start = start + timedelta(days=7 * week)
+        for offset in (0, 3):
+            rows.append({
+                "activity_id": str(aid),
+                "start_time_local": f"{wk_start + timedelta(days=offset)} 07:00:00",
+                "activity_type": "running", "distance_m": 12000.0,
+                "duration_s": 12000.0 / 3.0, "avg_speed_mps": 3.0,
+                "avg_hr": 150.0, "max_hr": 190.0, "temperature_c": 15.0,
+            })
+            aid += 1
+        # the qualifying hard effort (>=1500 m, >=0.85 HRR), as in _make_pred_data
+        rows.append({
+            "activity_id": str(aid),
+            "start_time_local": f"{wk_start + timedelta(days=5)} 07:00:00",
+            "activity_type": "running", "distance_m": 5000.0, "duration_s": 1350.0,
+            "avg_speed_mps": 3.70, "avg_hr": 178.0, "max_hr": 190.0,
+            "temperature_c": 12.0,
+        })
+        aid += 1
+    pd.DataFrame(rows).to_csv(data_dir / "activities.csv", index=False)
+    pd.DataFrame(
+        {"date": ["2026-05-25", "2026-07-27"], "resting_hr": [45.0, 45.0],
+         "max_hr": [190.0, 192.0]}
+    ).to_csv(data_dir / "wellness_daily.csv", index=False)
 
 
 def test_plan_reconciles_a_checkpoint_day_with_its_detail_entry(tmp_path):
@@ -352,7 +490,7 @@ def test_plan_reconciles_a_checkpoint_day_with_its_detail_entry(tmp_path):
     from running_analysis.config import DEFAULTS
 
     data_dir = tmp_path / "data"
-    _make_pred_data(data_dir)
+    _make_higher_volume_pred_data(data_dir)
     spec = _write_spec(data_dir, {
         "target_date": "2026-12-05",
         "goals": [{"kind": "speed_target", "distance_m": 10000.0, "target_time_s": 2700.0}],
@@ -376,6 +514,68 @@ def test_plan_reconciles_a_checkpoint_day_with_its_detail_entry(tmp_path):
         assert len(rows) == 1
         assert rows.iloc[0]["kind"] == "checkpoint"
         assert bool(rows.iloc[0]["recommended"])
+
+
+def test_checkpoint_pace_stays_consistent_with_its_own_predicted_time_after_a_blackout(tmp_path):
+    # NEW-18: a checkpoint's PREDICTED time/pace (checkpoints.py) comes from
+    # `fitness` projected to the checkpoint's own date -- never from a
+    # week's possibly re-anchored/decaying `day_vdot` (week_builder's I6/
+    # NEW-9 mechanism). Prescribing the checkpoint's SESSION from `day_vdot`
+    # instead let the two disagree after a blackout: the runner would be
+    # told to hit a pace inconsistent with the very time the plan predicts
+    # for that same checkpoint.
+    import dataclasses
+    from datetime import timedelta as dt_timedelta
+    from running_analysis.config import DEFAULTS
+    from running_analysis import scenarios, zones, athlete, loaders, week_builder, plan_spec as plan_spec_mod
+
+    data_dir = tmp_path / "data"
+    _make_higher_volume_pred_data(data_dir)
+    spec = _write_spec(data_dir, {
+        "target_date": "2026-12-05",
+        "goals": [{"kind": "speed_target", "distance_m": 10000.0, "target_time_s": 2700.0}],
+        "constraints": {"days_per_week": 4,
+                        "preferred_days": ["Tue", "Thu", "Sat", "Sun"],
+                        "minutes_available": {"Tue": 60, "Thu": 60, "Sat": 150, "Sun": 90},
+                        # A qualifying-length blackout in week 1, well before
+                        # the week-3 checkpoint, so that week's day_vdot is
+                        # re-anchored (and, post-NEW-9, still mid-recovery).
+                        "blackouts": [{"from": "2026-07-28", "to": "2026-08-05"}]},
+    })
+    out_dir = tmp_path / "out"
+    cfg = dataclasses.replace(DEFAULTS, plan_detail_horizon_days=16)
+    cli.run_plan(data_dir, out_dir, spec, today="2026-07-27",
+                 logger=lambda _m: None, cfg=cfg)
+    checkpoints_df = pd.read_csv(out_dir / "plan_checkpoints.csv")
+    detail_df = pd.read_csv(out_dir / "plan_detail.csv")
+    common = set(checkpoints_df["date"]) & set(detail_df["date"])
+    assert common, "expected a checkpoint inside the detail window"
+    cp_date = next(iter(common))
+    detail_row = detail_df[(detail_df["date"] == cp_date)
+                          & (detail_df["kind"] == "checkpoint")].iloc[0]
+    week_index = int(checkpoints_df[checkpoints_df["date"] == cp_date]["week"].iloc[0])
+
+    # Independently recompute the vdot the checkpoint's own prediction used.
+    activities = loaders.load_activities(data_dir)
+    wellness = loaders.load_wellness(data_dir)
+    profile = athlete.derive_profile(activities, wellness, cfg)
+    fitness, ref, cs_fit = cli._predict_context(activities, profile, "2026-07-27", cfg)
+    checkpoint_vdot, _, _ = scenarios.project_vdot(fitness, "2026-07-27", cp_date, cfg)
+    expected_lo, expected_hi = zones.pace_zones(checkpoint_vdot)["T"]
+    assert detail_row["pace_lo_s_per_km"] == pytest.approx(expected_lo, abs=0.5)
+    assert detail_row["pace_hi_s_per_km"] == pytest.approx(expected_hi, abs=0.5)
+
+    # And confirm the fix actually matters here: the week's separately
+    # re-anchored/decaying day_vdot gives a MEANINGFULLY DIFFERENT bracket,
+    # so using it instead (the pre-fix behavior) would have disagreed.
+    loaded_spec = plan_spec_mod.load_plan_spec(spec)
+    blackouts = plan_spec_mod.blackout_dates(loaded_spec.constraints)
+    week_start = week_builder.week_start_for("2026-07-27") + dt_timedelta(
+        days=7 * (week_index - 1))
+    day_vdot, note = week_builder.vdot_for_week(week_start, fitness.vdot, blackouts, cfg)
+    assert note is not None  # sanity: the blackout really did re-anchor this week
+    day_lo, day_hi = zones.pace_zones(day_vdot)["T"]
+    assert (day_lo, day_hi) != pytest.approx((expected_lo, expected_hi))
 
 
 def test_plan_re_anchors_vdot_after_a_qualifying_blackout(tmp_path):
@@ -422,3 +622,54 @@ def test_plan_subcommand_runs_from_main(tmp_path):
     assert cli.main(["plan", "--data-dir", str(data_dir), "--out-dir", str(out_dir),
                      "--spec", str(spec)]) == 0
     assert (out_dir / "plan.md").is_file()
+
+
+# --- NEW-6/NEW-15: checkpoint options must respect the day's time budget and
+# offer a readiness-appropriate alternative on a red day ---
+
+def _profile():
+    from running_analysis.athlete import AthleteProfile
+    return AthleteProfile(hr_max=190.0, hr_rest=50.0, vdot=None, hr_zones={}, pace_zones={})
+
+
+def _fake_checkpoint(distance_m=21097.5, is_goal_race=False):
+    from running_analysis import checkpoints as checkpoints_mod
+    return checkpoints_mod.Checkpoint(
+        date="2026-08-01", week_index=3, distance_m=distance_m,
+        predicted_time_s=6000.0, predicted_pace_s_per_km=6000.0 / (distance_m / 1000.0),
+        predicted_avg_hr=None, low_time_s=5800.0, high_time_s=6200.0,
+        tolerance_s=200.0, is_goal_race=is_goal_race, notes=())
+
+
+def test_checkpoint_options_shrink_to_fit_the_days_time_budget():
+    # NEW-6: cli._checkpoint_options used to call sessions.build_session
+    # directly, bypassing week_builder._fit_to_budget -- prescribing a full
+    # half marathon (21.1 km, ~94 min at an easy VDOT) on a day whose
+    # declared minutes_available is only 60.
+    checkpoint = _fake_checkpoint(distance_m=21097.5)
+    options, warning = cli._checkpoint_options(
+        checkpoint, 45.0, _profile(), cli.DEFAULTS, minutes=60.0, band="green")
+    assert options[0].session.duration_s <= 60.0 * 60.0 + 1.0
+    assert warning is not None and "shrunk" in warning
+
+
+def test_checkpoint_options_offer_an_easier_alternative_on_red_readiness():
+    # NEW-15: a red-readiness day must not leave "race a time trial" as the
+    # runner's only option -- an easier/defer alternative must be offered,
+    # and the time trial itself must not be the recommended choice.
+    checkpoint = _fake_checkpoint(distance_m=10000.0)
+    options, _ = cli._checkpoint_options(
+        checkpoint, 45.0, _profile(), cli.DEFAULTS, minutes=90.0, band="red")
+    assert len(options) >= 2
+    assert not options[0].recommended
+    assert any(o.recommended for o in options)
+    assert any(o.session.kind != "checkpoint" for o in options)
+
+
+def test_checkpoint_options_on_green_readiness_recommend_the_time_trial():
+    checkpoint = _fake_checkpoint(distance_m=10000.0)
+    options, _ = cli._checkpoint_options(
+        checkpoint, 45.0, _profile(), cli.DEFAULTS, minutes=90.0, band="green")
+    assert len(options) == 1
+    assert options[0].recommended
+    assert options[0].session.kind == "checkpoint"

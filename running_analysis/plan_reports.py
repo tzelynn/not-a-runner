@@ -1,6 +1,7 @@
 """Assemble the training-plan markdown report + companion CSVs (mirrors reports.py)."""
 from __future__ import annotations
 
+from datetime import date as date_cls
 from pathlib import Path
 
 import pandas as pd
@@ -156,7 +157,14 @@ def _overview_section(weeks, checkpoints, out_dir, lines):
 
 def _detail_section(detail, horizon_days, out_dir, lines):
     rows = []
-    lines.append(f"## Next {horizon_days} days")
+    # NEW-12: a short-horizon plan (fewer total weeks than the configured
+    # detail window) runs out of days before `horizon_days` is reached --
+    # rendering the heading from the CONFIGURED number regardless produced
+    # e.g. "## Next 14 days" above only 7 days of actual content. Derive it
+    # from the calendar span `detail` actually covers instead.
+    dates = sorted(date_cls.fromisoformat(d["date"]) for d in detail)
+    actual_days = (dates[-1] - dates[0]).days + 1 if dates else horizon_days
+    lines.append(f"## Next {actual_days} days")
     lines.append("")
     for day in detail:
         lines.append(f"**{day['date']} ({day['weekday']})**")

@@ -119,6 +119,29 @@ def test_no_hard_session_on_record_still_counts_its_full_recovery_score():
     assert dsh.value is not None
     assert dsh.score == pytest.approx(1.0)
     assert dsh.weight > 0.0
+    # NEW-16: this value is a stand-in ("no hard session on record"), not a
+    # genuine 3-days-ago (or whatever ready_days_since_hard_full is)
+    # reading, and must be distinguishable as such.
+    assert dsh.is_estimated is True
+    assert any("No hard session on record" in n for n in result.notes)
+
+
+def test_a_genuine_days_since_hard_reading_is_not_marked_estimated():
+    # NEW-16 contrast case: an ACTUAL hard session exactly
+    # ready_days_since_hard_full days ago saturates to the same score/value
+    # as the "no hard session on record" case, but must not be flagged as
+    # estimated -- it's a real reading.
+    hard_long_ago = pd.DataFrame({
+        "start_time_local": [pd.Timestamp(_TODAY) - pd.Timedelta(days=10)],
+        "distance_m": [10000.0], "avg_hr": [180.0],
+    })
+    result = readiness.readiness_score(
+        _wellness(), _daily_load(), _TODAY, activities=hard_long_ago,
+        profile=_profile())
+    dsh = next(c for c in result.components if c.name == "days_since_hard")
+    assert dsh.score == pytest.approx(1.0)
+    assert dsh.is_estimated is False
+    assert not any("No hard session on record" in n for n in result.notes)
 
 
 def test_missing_components_renormalize_the_remaining_weights():

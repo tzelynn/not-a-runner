@@ -65,7 +65,7 @@ def test_endurance_goals_use_the_weeks_long_run():
 
 
 def test_checkpoints_are_spaced_at_the_configured_cadence():
-    result = checkpoints.schedule_checkpoints(
+    result, _ = checkpoints.schedule_checkpoints(
         _weeks(12), _goal(), _fitness(), _TODAY, _profile())
     indices = [c.week_index for c in result if not c.is_goal_race]
     assert indices
@@ -76,7 +76,7 @@ def test_checkpoints_are_spaced_at_the_configured_cadence():
 def test_no_checkpoints_inside_the_taper_except_the_goal_race():
     weeks = _weeks(12)
     taper_indices = {w.index for w in weeks if w.phase_name == "taper"}
-    result = checkpoints.schedule_checkpoints(
+    result, _ = checkpoints.schedule_checkpoints(
         weeks, _goal(), _fitness(), _TODAY, _profile(), target_date="2026-10-17")
     for checkpoint in result:
         if checkpoint.week_index in taper_indices:
@@ -85,7 +85,7 @@ def test_no_checkpoints_inside_the_taper_except_the_goal_race():
 
 def test_prediction_is_evaluated_at_the_checkpoints_own_date():
     fitness = _fitness(slope=0.3)
-    result = checkpoints.schedule_checkpoints(
+    result, _ = checkpoints.schedule_checkpoints(
         _weeks(12), _goal(), fitness, _TODAY, _profile())
     first = next(c for c in result if not c.is_goal_race)
     expected = scenarios.project_to_date(
@@ -97,7 +97,7 @@ def test_prediction_is_evaluated_at_the_checkpoints_own_date():
 
 def test_later_checkpoints_are_faster_on_an_improving_trend():
     result = [c for c in checkpoints.schedule_checkpoints(
-        _weeks(18), _goal(), _fitness(slope=0.3), _TODAY, _profile())
+        _weeks(18), _goal(), _fitness(slope=0.3), _TODAY, _profile())[0]
         if not c.is_goal_race]
     same_distance = [c for c in result if c.distance_m == result[0].distance_m]
     paces = [c.predicted_pace_s_per_km for c in same_distance]
@@ -105,7 +105,7 @@ def test_later_checkpoints_are_faster_on_an_improving_trend():
 
 
 def test_predicted_hr_matches_the_pace_relation():
-    result = checkpoints.schedule_checkpoints(
+    result, _ = checkpoints.schedule_checkpoints(
         _weeks(12), _goal(), _fitness(), _TODAY, _profile())
     first = next(c for c in result if not c.is_goal_race)
     projected_vdot = scenarios.project_vdot(_fitness(), _TODAY, first.date)[0]
@@ -115,13 +115,13 @@ def test_predicted_hr_matches_the_pace_relation():
 
 
 def test_predicted_hr_is_none_without_hr_data():
-    result = checkpoints.schedule_checkpoints(
+    result, _ = checkpoints.schedule_checkpoints(
         _weeks(12), _goal(), _fitness(), _TODAY, _profile(None, None))
     assert all(c.predicted_avg_hr is None for c in result)
 
 
 def test_tolerance_is_half_the_projection_band():
-    result = checkpoints.schedule_checkpoints(
+    result, _ = checkpoints.schedule_checkpoints(
         _weeks(12), _goal(), _fitness(), _TODAY, _profile())
     first = result[0]
     assert first.tolerance_s == pytest.approx(
@@ -129,7 +129,7 @@ def test_tolerance_is_half_the_projection_band():
 
 
 def test_goal_race_is_appended_last_when_a_target_date_exists():
-    result = checkpoints.schedule_checkpoints(
+    result, _ = checkpoints.schedule_checkpoints(
         _weeks(12), _goal(), _fitness(), _TODAY, _profile(),
         target_date="2026-10-17")
     assert result[-1].is_goal_race
@@ -138,8 +138,32 @@ def test_goal_race_is_appended_last_when_a_target_date_exists():
     assert sum(c.is_goal_race for c in result) == 1
 
 
+def test_goal_race_on_a_blackout_date_still_scheduled_but_warns():
+    # NEW-17: the earlier blackout guard (I4/`_checkpoint_day`) only covers
+    # non-goal checkpoints picked FROM a week's own days -- the goal race is
+    # scheduled directly against target_date and must be checked against
+    # the blackout set the same way, so the conflict is at least surfaced.
+    from datetime import date as date_cls
+    race_date = date_cls.fromisoformat("2026-10-17")
+    blackouts = frozenset(race_date + timedelta(days=i) for i in range(-2, 3))
+    result, warnings = checkpoints.schedule_checkpoints(
+        _weeks(12), _goal(), _fitness(), _TODAY, _profile(),
+        target_date="2026-10-17", blackouts=blackouts)
+    race = next(c for c in result if c.is_goal_race)
+    assert race.date == "2026-10-17"  # still scheduled
+    assert any("blackout" in w and "2026-10-17" in w for w in warnings)
+
+
+def test_goal_race_off_a_blackout_date_does_not_warn():
+    result, warnings = checkpoints.schedule_checkpoints(
+        _weeks(12), _goal(), _fitness(), _TODAY, _profile(),
+        target_date="2026-10-17", blackouts=frozenset())
+    assert any(c.is_goal_race for c in result)
+    assert not any("blackout" in w for w in warnings)
+
+
 def test_no_goal_race_without_a_target_date():
-    result = checkpoints.schedule_checkpoints(
+    result, _ = checkpoints.schedule_checkpoints(
         _weeks(12), _goal(), _fitness(), _TODAY, _profile())
     assert not any(c.is_goal_race for c in result)
 
@@ -147,7 +171,7 @@ def test_no_goal_race_without_a_target_date():
 def test_returns_empty_when_fitness_is_unknown():
     unknown = CurrentFitness(None, 0.0, 0, "insufficient")
     assert checkpoints.schedule_checkpoints(
-        _weeks(12), _goal(), unknown, _TODAY, _profile()) == []
+        _weeks(12), _goal(), unknown, _TODAY, _profile()) == ([], [])
 
 
 def _weeks_with_blackout(count, blackout_week_index, blackouts):
@@ -180,7 +204,7 @@ def test_no_checkpoint_scheduled_in_a_fully_blacked_out_week():
         week_start_for(_TODAY) + timedelta(days=14 + i) for i in range(7)))
     blacked_week = next(w for w in weeks if w.index == 3)
     assert blacked_week.volume_m == 0.0  # sanity: the week really is empty
-    result = checkpoints.schedule_checkpoints(
+    result, _ = checkpoints.schedule_checkpoints(
         weeks, _goal(), _fitness(), _TODAY, _profile())
     assert not any(c.week_index == 3 for c in result)
 
@@ -189,7 +213,7 @@ def test_no_checkpoint_lands_on_a_blackout_date():
     blackout_dates = frozenset(
         week_start_for(_TODAY) + timedelta(days=14 + i) for i in range(7))
     weeks = _weeks_with_blackout(12, 3, blackout_dates)
-    result = checkpoints.schedule_checkpoints(
+    result, _ = checkpoints.schedule_checkpoints(
         weeks, _goal(), _fitness(), _TODAY, _profile())
     from datetime import date as date_cls
     assert not any(date_cls.fromisoformat(c.date) in blackout_dates for c in result)
@@ -198,7 +222,7 @@ def test_no_checkpoint_lands_on_a_blackout_date():
 def test_goal_race_not_scheduled_for_a_past_target_date():
     # I3: a past target_date must be treated as absent for the goal race,
     # not scheduled literally months in the past.
-    result = checkpoints.schedule_checkpoints(
+    result, _ = checkpoints.schedule_checkpoints(
         _weeks(12), _goal(), _fitness(), _TODAY, _profile(),
         target_date="2026-01-01")
     assert not any(c.is_goal_race for c in result)
@@ -207,7 +231,7 @@ def test_goal_race_not_scheduled_for_a_past_target_date():
 def test_goal_race_not_scheduled_for_todays_date():
     # weeks<=0 is the same "treat as absent" boundary feasibility.horizon_weeks
     # uses; today itself should not produce a goal-race checkpoint either.
-    result = checkpoints.schedule_checkpoints(
+    result, _ = checkpoints.schedule_checkpoints(
         _weeks(12), _goal(), _fitness(), _TODAY, _profile(),
         target_date=_TODAY)
     assert not any(c.is_goal_race for c in result)
@@ -237,7 +261,7 @@ def test_endurance_checkpoint_distance_is_never_decreasing():
     ]
     goal = goals.GoalTarget("endurance_target", None, 15000.0, 12000.0,
                            "long-run distance", "12 km")
-    result = checkpoints.schedule_checkpoints(weeks, goal, _fitness(), _TODAY, _profile())
+    result, _ = checkpoints.schedule_checkpoints(weeks, goal, _fitness(), _TODAY, _profile())
     distances = [c.distance_m for c in result]
     assert distances == sorted(distances)
     # the dip must be clamped up to the prior checkpoint's distance, not
@@ -245,20 +269,42 @@ def test_endurance_checkpoint_distance_is_never_decreasing():
     assert distances[1] == pytest.approx(distances[0])
 
 
-def test_checkpoint_skipped_when_it_would_exceed_the_weeks_volume():
-    # I5 guard: a checkpoint distance longer than the week's entire planned
-    # volume is not a meaningful time trial for that week. Every week here
-    # is built at a 40 km volume (_weeks()'s fixed volume_m), and a 200 km
-    # goal forces a 42.195 km checkpoint candidate -- every candidate week
-    # must be skipped rather than scheduling a TT the week can't support.
+def test_checkpoint_falls_back_to_a_supportable_distance_instead_of_the_weeks_volume():
+    # NEW-7: the safety guard is against the week's LONG RUN (what the
+    # runner has actually built up to), not the week's entire planned
+    # volume, which is spread across several easy days -- a max-effort time
+    # trial at 2-3x the longest run actually run is an injury mechanism.
+    # Every week here is built at a 40 km volume with a ~12 km long run
+    # (_weeks()'s fixed volume_m), and a 200 km goal forces a 42.195 km
+    # checkpoint candidate, far beyond that long run.
+    #
+    # NEW-8: rather than silently dropping every candidate week (which can
+    # delete EVERY non-goal checkpoint from a plan with no warning), the
+    # ideal distance falls back to the largest configured checkpoint
+    # distance the week's long run CAN support.
     weeks = _weeks(12)
     goal = _goal(distance_m=200000.0)
-    result = checkpoints.schedule_checkpoints(
+    result, warnings = checkpoints.schedule_checkpoints(
         weeks, goal, _fitness(), _TODAY, _profile())
     non_race = [c for c in result if not c.is_goal_race]
-    assert non_race == []
-    for checkpoint in result:
-        if checkpoint.is_goal_race:
-            continue
+    assert non_race, "checkpoints must fall back, not disappear entirely"
+    for checkpoint in non_race:
         week = next(w for w in weeks if w.index == checkpoint.week_index)
+        long_run_m = max(
+            (d.session.distance_m for d in week.days
+             if d.session is not None and d.session.kind == "long"), default=0.0)
+        assert checkpoint.distance_m <= long_run_m + 1e-6
+        # and it must still be strictly less than the week's whole volume
         assert checkpoint.distance_m <= week.volume_m
+
+
+def test_checkpoint_warns_and_is_skipped_when_no_distance_fits_the_long_run():
+    # NEW-8: when even the smallest configured checkpoint distance can't fit
+    # the week's long run, the checkpoint is skipped -- but honestly, with a
+    # warning, rather than silently vanishing.
+    weeks = [_fake_week(3, long_run_m=1000.0, volume_m=5000.0)]
+    goal = _goal(distance_m=200000.0)
+    result, warnings = checkpoints.schedule_checkpoints(
+        weeks, goal, _fitness(), _TODAY, _profile())
+    assert result == []
+    assert any("no configured checkpoint distance fits" in w for w in warnings)

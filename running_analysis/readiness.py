@@ -37,6 +37,11 @@ class Component:
     baseline: float | None
     score: float
     weight: float
+    # NEW-16: True when `value` is a stand-in (e.g. "no hard session on
+    # record" reporting the full-recovery window) rather than an actual
+    # measurement -- otherwise it renders identically to a genuine reading
+    # of the same magnitude, with no way to tell the two apart.
+    is_estimated: bool = False
 
 
 @dataclass(frozen=True)
@@ -145,7 +150,8 @@ def _days_since_hard(activities, today, profile, cfg: AnalysisConfig) -> Compone
         # "at least the full recovery window", the same value any gap this
         # large already saturates to.
         return Component("days_since_hard", cfg.ready_days_since_hard_full,
-                         cfg.ready_days_since_hard_full, 1.0, 0.0)
+                         cfg.ready_days_since_hard_full, 1.0, 0.0,
+                         is_estimated=True)
     gap_days = (pd.Timestamp(today).normalize() - hard.max().normalize()).days
     score = float(min(max(gap_days / cfg.ready_days_since_hard_full, 0.0), 1.0))
     return Component("days_since_hard", float(gap_days),
@@ -224,12 +230,23 @@ def readiness_score(wellness, daily_load, today, activities=None, profile=None,
 
     weights, mode = _resolve_weights(available, attribution, cfg)
     weighted = tuple(
-        Component(c.name, c.value, c.baseline, c.score, weights.get(c.name, 0.0))
+        Component(c.name, c.value, c.baseline, c.score, weights.get(c.name, 0.0),
+                 is_estimated=c.is_estimated)
         for c in components
     )
     score = float(sum(c.score * c.weight for c in weighted))
 
     notes: tuple[str, ...] = ()
+    # NEW-16: an estimated value (currently only "no hard session on
+    # record", reported as the full-recovery window) reads identically to a
+    # genuine measurement of the same magnitude otherwise -- e.g.
+    # indistinguishable from an actual hard session exactly
+    # `ready_days_since_hard_full` days ago. Say so explicitly.
+    estimated = [c.name for c in weighted if c.is_estimated]
+    if estimated:
+        notes += (f"No hard session on record for {', '.join(estimated)}; shown "
+                  "as fully recovered (the same value any sufficiently long "
+                  "gap saturates to), not a literal reading.",)
     # I12: the wellness window's most recent entry may be several days stale
     # (e.g. a sync gap), in which case it must not be presented as today's
     # reading without saying so -- a multi-day-old bad night silently

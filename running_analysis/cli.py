@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import re
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -11,12 +12,56 @@ import pandas as pd
 from . import (
     loaders, athlete, performance, load, trends, factors, progression,
     reports, charts, race_fitness, race_models, pacing, scenarios, predict_reports,
-    plan_spec, goals as goals_mod, feasibility, periodization, sessions,
+    plan_spec, goals as goals_mod, feasibility, periodization,
     week_builder, readiness, day_options, checkpoints, plan_reports, efficiency,
 )
 from .config import DEFAULTS, STANDARD_DISTANCES, AnalysisConfig
 
 _CONF_RANK = {"insufficient": 0, "low": 1, "moderate": 2}
+
+_WEEK_WARNING_RE = re.compile(r"^Week (\d+): (.*)$", re.DOTALL)
+
+
+def _dedupe_warnings(warnings: list[str]) -> list[str]:
+    """Collapse repeated per-week warnings into one line naming every
+    affected week, instead of restating the identical cause once per week.
+
+    NEW-10: warnings used to be de-duplicated AFTER each was prefixed with
+    its week number ("Week N: ..."), which makes every repeat unique by
+    construction and silently defeats the whole point of de-duplication --
+    measured at 876 warning lines across 30 plans, 451 collapsible, 0
+    actually removed. Group by the message BODY (the part after "Week N: ")
+    and list the affected weeks together instead, e.g. "Weeks 3, 7, 11: ...".
+    The week attribution itself was a genuine improvement and is kept --
+    just collapsed across weeks instead of repeated once per week. Warnings
+    with no week prefix (phase/volume/goal-conflict/checkpoint warnings)
+    are still de-duplicated by exact match, preserving first-seen order.
+    """
+    order: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    weeks_by_body: dict[str, list[int]] = {}
+    for warning in warnings:
+        match = _WEEK_WARNING_RE.match(warning)
+        key = ("plain", warning) if match is None else ("week", match.group(2))
+        if key not in seen:
+            seen.add(key)
+            order.append(key)
+        if match is not None:
+            bucket = weeks_by_body.setdefault(match.group(2), [])
+            week_n = int(match.group(1))
+            if week_n not in bucket:
+                bucket.append(week_n)
+
+    out: list[str] = []
+    for kind, payload in order:
+        if kind == "plain":
+            out.append(payload)
+            continue
+        weeks = sorted(weeks_by_body[payload])
+        label = (f"Week {weeks[0]}" if len(weeks) == 1
+                else "Weeks " + ", ".join(str(w) for w in weeks))
+        out.append(f"{label}: {payload}")
+    return out
 
 
 def _cap_confidence(pred_conf, fitness_conf):
@@ -311,16 +356,41 @@ def _progress_trend(activities, streams_by_id, profile, cfg):
     return frame.sort_values("date").reset_index(drop=True)
 
 
-def _checkpoint_options(checkpoint, vdot, profile, cfg):
+def _checkpoint_options(checkpoint, vdot, profile, cfg, minutes, band):
     """Present a scheduled checkpoint as that day's session (I5): a runner
     must never see the week's ordinary quality session AND an unrelated
-    time-trial prescription for the very same date."""
-    session = sessions.build_session("checkpoint", checkpoint.distance_m, vdot,
-                                     profile, cfg)
+    time-trial prescription for the very same date.
+
+    NEW-6: built through `week_builder._fit_to_budget`, the same as every
+    other session in the plan -- calling `sessions.build_session` directly
+    let a checkpoint (e.g. a half marathon) get prescribed at its full
+    distance regardless of how little time that day's `minutes_available`
+    declares, which is exactly the kind of overrun every other session in
+    the plan is already protected against.
+
+    NEW-15: a red-readiness day must not leave "race a time trial" as the
+    runner's only instruction -- offer an easier/defer alternative too,
+    consistent with how `day_options.options_for` treats a red band.
+    """
+    session, warning = week_builder._fit_to_budget(
+        "checkpoint", checkpoint.distance_m, minutes, vdot, profile, cfg)
     label = "Goal race" if checkpoint.is_goal_race else "Scheduled checkpoint"
     rationale = (f"{label}: time trial at {checkpoint.distance_m / 1000:.1f} km, "
                 "the plan's forecast for this date.")
-    return [day_options.SessionOption("A", session, rationale, True)]
+    recommended = band != "red"
+    options = [day_options.SessionOption("A", session, rationale, recommended)]
+    if band == "red":
+        easier_target = checkpoint.distance_m * cfg.plan_easier_volume_frac
+        easier_session, easier_warning = week_builder._fit_to_budget(
+            "easy", easier_target, minutes, vdot, profile, cfg)
+        options.append(day_options.SessionOption(
+            "B", easier_session,
+            "Readiness is low; a max-effort time trial is not a good idea "
+            "today. Run this easy instead and treat the checkpoint as "
+            "unverified this week, or move the time trial to a fresher day.",
+            True))
+        warning = warning or easier_warning
+    return options, warning
 
 
 def run_plan(data_dir, out_dir, spec_path, today, logger=print,
@@ -464,13 +534,35 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
     checkpoints_list = []
     if goal_entries:
         try:
-            checkpoints_list = checkpoints.schedule_checkpoints(
+            checkpoints_list, checkpoint_warnings = checkpoints.schedule_checkpoints(
                 weeks, goal_entries[0]["target"], fitness, today, profile,
-                target_date, cs_fit, ref, cfg)
+                target_date, cs_fit, ref, cfg, blackouts)
+            warnings.extend(checkpoint_warnings)
         except Exception as exc:  # noqa: BLE001
             logger(f"ERROR checkpoints: {exc}")
             errors += 1
     results["checkpoints"] = checkpoints_list
+
+    # NEW-14: a short-horizon plan can round DOWN to fewer weeks than the
+    # goal race's own target_date needs (e.g. a 9-day-out target_date rounds
+    # to a single 7-day "sharpening" week) -- the race still gets scheduled
+    # against the literal date and shows up in the Checkpoints table and the
+    # overview, but with no detail row, since no week actually covers that
+    # calendar day. State that plainly rather than leaving it unexplained.
+    if weeks:
+        plan_last_day = (date.fromisoformat(weeks[-1].start_date)
+                         + timedelta(days=6))
+        for checkpoint in checkpoints_list:
+            if not checkpoint.is_goal_race:
+                continue
+            race_day = date.fromisoformat(checkpoint.date)
+            if race_day > plan_last_day:
+                warnings.append(
+                    f"The goal race on {checkpoint.date} falls "
+                    f"{(race_day - plan_last_day).days} day(s) beyond this "
+                    f"plan's last day ({plan_last_day}); the plan's "
+                    f"{len(weeks)}-week horizon does not extend week-by-week "
+                    "coverage to the race date itself, only the forecast.")
 
     # Readiness
     try:
@@ -509,7 +601,22 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
             checkpoint = checkpoint_by_date.get(day.date)
             try:
                 if checkpoint is not None:
-                    options = _checkpoint_options(checkpoint, day_vdot, profile, cfg)
+                    # NEW-18: the pace/HR this checkpoint was PREDICTED at
+                    # (checkpoints.schedule_checkpoints) comes from `fitness`
+                    # projected to the checkpoint's own date, never from a
+                    # week's possibly re-anchored `day_vdot` -- prescribing
+                    # the session from `day_vdot` instead let the two
+                    # disagree after a blackout re-anchor. Use the same
+                    # projected vdot for both.
+                    checkpoint_vdot, _, _ = scenarios.project_vdot(
+                        fitness, today, checkpoint.date, cfg)
+                    minutes = spec.constraints.minutes_available.get(
+                        day.weekday, cfg.plan_default_session_min)
+                    options, checkpoint_warning = _checkpoint_options(
+                        checkpoint, checkpoint_vdot, profile, cfg, minutes,
+                        ready.band)
+                    if checkpoint_warning:
+                        warnings.append(f"Week {week.index}: {checkpoint_warning}")
                 else:
                     options = day_options.options_for(day, ready, day_vdot, profile, cfg)
             except Exception as exc:  # noqa: BLE001
@@ -542,10 +649,11 @@ def run_plan(data_dir, out_dir, spec_path, today, logger=print,
             logger(f"ERROR progress trend: {exc}")
             errors += 1
 
-    # M14: de-duplicate exact repeats (order-preserving) -- week attribution
-    # above already distinguishes genuinely different weeks, so anything
-    # left colliding here is a true duplicate, not two weeks' worth of signal.
-    results["warnings"] = list(dict.fromkeys(warnings))
+    # NEW-10 (was M14): collapse repeated per-week warnings into one line
+    # naming every affected week, rather than de-duplicating AFTER the week
+    # prefix is added (which makes every repeat unique by construction and
+    # removes nothing).
+    results["warnings"] = _dedupe_warnings(warnings)
     if not weeks:
         results["note"] = "insufficient data or constraints to build a plan"
 
