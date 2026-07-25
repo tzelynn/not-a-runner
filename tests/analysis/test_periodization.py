@@ -63,10 +63,27 @@ def test_horizon_below_the_minimum_becomes_one_sharpening_block():
 def test_volume_ramp_never_exceeds_the_cap_between_rising_weeks():
     phases, _ = periodization.build_phases(12)
     vols, _ = periodization.weekly_volumes(40000.0, 200000.0, phases)
+    every = DEFAULTS.plan_down_week_every
     assert len(vols) == sum(p.weeks for p in phases)
-    for prev, cur in zip(vols, vols[1:]):
+    for i, (prev, cur) in enumerate(zip(vols, vols[1:])):
+        # The week right after a down week is a deliberate rebound back onto
+        # the pre-dip trend, not progressive overload -- the 8% cap governs
+        # rising weeks, not the recovery from a scheduled deload, so skip the
+        # pair whose earlier element (1-based week i + 1) is a down week.
+        if (i + 1) % every == 0:
+            continue
         if cur > prev:
             assert cur / prev <= 1.0 + DEFAULTS.plan_max_volume_ramp_pct + 1e-9
+
+
+def test_ramp_resumes_from_the_pre_down_value_not_the_dip():
+    phases, _ = periodization.build_phases(12)
+    vols, _ = periodization.weekly_volumes(40000.0, 500000.0, phases)
+    every = DEFAULTS.plan_down_week_every
+    down_index = every - 1  # 0-based index of the 4th week (the down week)
+    pre_down = vols[down_index - 1]
+    resumed = vols[down_index + 1]
+    assert resumed == pytest.approx(pre_down * (1.0 + DEFAULTS.plan_max_volume_ramp_pct))
 
 
 def test_down_weeks_appear_and_the_ramp_resumes_from_before_them():

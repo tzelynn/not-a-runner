@@ -111,10 +111,11 @@ def weekly_volumes(current_weekly_m, peak_target_m, phases: list[Phase],
             volumes.append(ramp_ref)
             continue
         if week_number % cfg.plan_down_week_every == 0:
-            # A recovery week dips; ramp continues from the reduced volume
+            # A recovery week dips, but ramp_ref is deliberately left unchanged:
+            # the ramp resumes from the pre-down value next week, not from the
+            # dip. Down weeks are a deload, not a reset of progressive overload.
             down_vol = min(ramp_ref * cfg.plan_down_week_frac, peak)
             volumes.append(down_vol)
-            ramp_ref = down_vol  # Continue ramping from the actual reduced volume
             continue
         ramp_ref = min(ramp_ref * (1.0 + cfg.plan_max_volume_ramp_pct), peak)
         volumes.append(ramp_ref)
