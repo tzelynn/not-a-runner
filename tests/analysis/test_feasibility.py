@@ -1,0 +1,106 @@
+import pytest
+
+from running_analysis import feasibility, goals, scenarios
+from running_analysis.athlete import AthleteProfile
+from running_analysis.config import DEFAULTS
+from running_analysis.plan_spec import Goal
+from running_analysis.race_fitness import CurrentFitness
+
+_TODAY = "2026-07-25"
+
+
+def _fitness(vdot=45.0, slope=0.2):
+    return CurrentFitness(vdot=vdot, slope_per_week=slope, n_efforts=6,
+                          confidence="moderate")
+
+
+def _profile():
+    return AthleteProfile(hr_max=190.0, hr_rest=50.0, vdot=None,
+                          hr_zones={}, pace_zones={})
+
+
+def _vdot_target(required):
+    return goals.GoalTarget("higher_vo2max", required, None, None, "VDOT", "test")
+
+
+def test_horizon_weeks_uses_default_when_no_date_or_past_date():
+    assert feasibility.horizon_weeks(_TODAY, None) == float(DEFAULTS.plan_default_weeks)
+    assert feasibility.horizon_weeks(_TODAY, "2026-01-01") == float(DEFAULTS.plan_default_weeks)
+    assert feasibility.horizon_weeks(_TODAY, "2026-08-22") == pytest.approx(4.0)
+
+
+def test_verdict_ladder_walks_from_comfortable_to_out_of_reach():
+    fit = _fitness(vdot=45.0, slope=0.2)
+    mid, low, high = scenarios.project_vdot(fit, _TODAY, "2026-10-17")
+    verdicts = [
+        feasibility.assess(_vdot_target(r), fit, _TODAY, "2026-10-17", 30000.0).verdict
+        for r in (low - 1.0, (low + mid) / 2, (mid + high) / 2, high + 1.0)
+    ]
+    assert verdicts == ["comfortable", "realistic", "ambitious", "out_of_reach"]
+
+
+def test_boundaries_are_inclusive_of_the_easier_verdict():
+    fit = _fitness()
+    mid, low, high = scenarios.project_vdot(fit, _TODAY, "2026-10-17")
+    assert feasibility.assess(_vdot_target(low), fit, _TODAY, "2026-10-17", 30000.0).verdict == "comfortable"
+    assert feasibility.assess(_vdot_target(mid), fit, _TODAY, "2026-10-17", 30000.0).verdict == "realistic"
+    assert feasibility.assess(_vdot_target(high), fit, _TODAY, "2026-10-17", 30000.0).verdict == "ambitious"
+
+
+def test_not_applicable_when_the_goal_has_no_numeric_target():
+    bare = goals.required_fitness(Goal("lower_hr", {}), 45.0, _profile())
+    result = feasibility.assess(bare, _fitness(), _TODAY, "2026-10-17", 30000.0)
+    assert result.verdict == "not_applicable"
+    assert result.notes
+
+
+def test_not_applicable_when_fitness_is_unknown():
+    unknown = CurrentFitness(vdot=None, slope_per_week=0.0, n_efforts=0,
+                             confidence="insufficient")
+    result = feasibility.assess(_vdot_target(50.0), unknown, _TODAY, "2026-10-17", 30000.0)
+    assert result.verdict == "not_applicable"
+
+
+def test_earliest_date_is_monotonic_in_the_required_gap():
+    fit = _fitness(vdot=45.0, slope=0.4)
+    near = feasibility.assess(_vdot_target(46.0), fit, _TODAY, "2026-08-01", 30000.0)
+    far = feasibility.assess(_vdot_target(50.0), fit, _TODAY, "2026-08-01", 30000.0)
+    assert near.earliest_date < far.earliest_date
+
+
+def test_earliest_date_is_none_on_a_flat_or_declining_trend():
+    flat = feasibility.assess(_vdot_target(50.0), _fitness(slope=0.0), _TODAY, "2026-08-01", 30000.0)
+    assert flat.earliest_date is None
+    assert any("flat or declining" in n for n in flat.notes)
+
+
+def test_already_met_goal_reports_today():
+    met = feasibility.assess(_vdot_target(40.0), _fitness(vdot=45.0), _TODAY, "2026-10-17", 30000.0)
+    assert met.earliest_date == _TODAY
+    assert met.verdict == "comfortable"
+
+
+def test_volume_goal_verdict_scales_with_the_horizon():
+    # 21.1 km long run -> 70.3 km peak week, from 40 km now: needs ~9 ramp weeks
+    target = goals.required_fitness(
+        Goal("endurance_target", {"distance_m": 21097.5}), 45.0, _profile())
+    tight = feasibility.assess(target, _fitness(), _TODAY, "2026-08-22", 40000.0)
+    roomy = feasibility.assess(target, _fitness(), _TODAY, "2027-07-25", 40000.0)
+    assert tight.verdict == "out_of_reach"
+    assert roomy.verdict == "comfortable"
+
+
+def test_volume_goal_out_of_reach_without_a_base():
+    target = goals.GoalTarget("endurance_target", None, 70000.0, 21097.5,
+                              "long-run distance", "21.1 km")
+    result = feasibility.assess(target, _fitness(), _TODAY, "2027-07-25", 0.0)
+    assert result.verdict == "out_of_reach"
+    assert any("establish a base" in n for n in result.notes)
+
+
+def test_volume_goal_already_within_current_volume_is_comfortable():
+    target = goals.GoalTarget("endurance_target", None, 30000.0, 9000.0,
+                              "long-run distance", "9 km")
+    result = feasibility.assess(target, _fitness(), _TODAY, "2026-10-17", 40000.0)
+    assert result.verdict == "comfortable"
+    assert result.earliest_date == _TODAY
