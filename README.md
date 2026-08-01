@@ -7,7 +7,8 @@ A two-stage pipeline for analyzing your own running:
    fetch only what's new.
 2. **`running_analysis`** reads those CSVs and produces a grounded analysis
    report — athlete profile, training load, a calibrated performance index,
-   factor attribution, form trends, and progression over time.
+   factor attribution, form trends, and progression over time — plus race
+   predictions (`predict`) and adaptive training plans (`plan`).
 
 The two are decoupled: the only contract between them is the CSV files. You can
 run the export on its own, and re-run the analysis any time without touching
@@ -110,17 +111,53 @@ marathon, projection, and detraining estimates always render caveats.
 
 # 3. generate the plan; re-run any time to adapt it to new data
 .venv/bin/python -m running_analysis plan
+# or point it at explicit locations:
+.venv/bin/python -m running_analysis plan --spec data/plan_spec.json --out-dir data/analysis
 ```
 
-Goals (`goals[].kind`, first is primary): `lower_hr`, `higher_vo2max`,
-`endurance_target` (distance or time without stopping), `speed_target`.
-Optional `target_date`, preferred training days, minutes available per day, and
-blackout ranges. Output: `data/analysis/plan.md` with a full-horizon progression
-overview, concrete sessions for the next 14 days with 2–3 options each, and
-checkpoint time trials carrying predicted time, pace and heart rate.
+**Goals** (`goals[].kind`; list more than one and the first is primary):
 
-The plan is regenerated from scratch on every run — the spec file is the only
-stored state, so editing it is how the plan adapts.
+| Goal | Parameters |
+|------|-----------|
+| `lower_hr` | optional `avg_hr` + `at_pace_s_per_km` (+ `distance_m`) |
+| `higher_vo2max` | optional `target_vdot` **or** `gain` (VDOT points) |
+| `endurance_target` | exactly one of `distance_m` / `duration_s` — held without stopping |
+| `speed_target` | `avg_speed_mps` **or** `target_time_s`; a time also needs `distance_m` |
+
+**Optional constraints:** `target_date` (else a 12-week horizon),
+`days_per_week`, `preferred_days`, `minutes_available` per weekday, and
+`blackouts` (inclusive date ranges with no running).
+
+`data/analysis/plan.md` contains:
+
+- **goals and feasibility** — required vs projected fitness with an honest
+  verdict (comfortable / realistic / ambitious / out of reach) and, when a goal
+  is out of reach by its date, the earliest date that is realistic;
+- **progression overview** — every week to the horizon with phase
+  (base/build/peak/taper), volume, quality-session count, long run, and
+  checkpoints;
+- **the next 14 days** — 2–3 options per training day (harder / as planned /
+  easier), each with run type, pace band, distance or duration and expected HR,
+  exactly one recommended by today's readiness, so you can pick by how you
+  actually feel;
+- **readiness today** — a composite of wellness z-scores, ACWR and days since
+  the last hard day, with the wellness weights personalized from your own factor
+  attribution when there's enough data;
+- **checkpoints** — time trials with time, pace and HR predicted for the
+  checkpoint's *own future date*, so you can verify the plan is working;
+- **warnings and caveats** — anything the plan had to compromise (shrunk
+  sessions, volume shortfalls, conflicting goals, or a time budget rather than
+  fitness being the binding constraint).
+
+Companion files: `plan_overview.csv`, `plan_detail.csv`,
+`plan_checkpoints.csv`, `plan_progress.csv` (only when a goal has no numeric
+target to score against, e.g. a bare `lower_hr`), plus a `plan_volume.png`
+chart.
+
+The plan is regenerated from scratch on every run against your latest activities
+and wellness data — the spec file is the only stored state, so editing goals,
+days or blackouts at any time is how the plan adapts. Paces come from your
+*current* fitness estimate, not an all-time best.
 
 ## Incremental behavior
 

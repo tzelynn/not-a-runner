@@ -12,22 +12,31 @@ Two decoupled Python packages that form a running-analytics pipeline:
 2. **`running_analysis/`** — a CLI that consumes those CSVs and turns them into
    grounded, interpretable analysis of a single runner (athlete profile,
    training load, a calibrated performance index, factor attribution, trends,
-   and progression), emitting a markdown report + companion CSVs + charts.
+   and progression), race/scenario predictions, and adaptive training plans,
+   emitting markdown reports + companion CSVs + charts.
 
 The contract between them is **the four CSV files and their headers, nothing
 more** — `running_analysis/` never imports from `garmin_export/`.
 
-Design specs / plans (under `docs/superpowers/`):
+The user-written requirements this repo implements are in
+`docs/written/personal-analysis-specs.md`. Design specs / plans (under
+`docs/superpowers/`):
 - Export: `specs/2026-07-12-garmin-data-export-design.md`,
   `plans/2026-07-12-garmin-data-export.md`
-- Analysis: `specs/2026-07-12-running-analysis-foundation-design.md`,
+- Analysis foundation: `specs/2026-07-12-running-analysis-foundation-design.md`,
   `plans/2026-07-12-running-analysis-foundation.md`
+- Prediction: `specs/2026-07-18-running-prediction-engine-design.md`,
+  `plans/2026-07-18-running-prediction-engine.md`
+- Training plans: `specs/2026-07-25-training-plan-generation-design.md`,
+  `plans/2026-07-25-training-plan-generation.md`
 
-This branch (`feat/running-analysis-foundation`) builds the analysis layer's
-**shared foundation + descriptive analysis subsystem**. Race/scenario
-prediction and adaptive training-plan generation are separate downstream
-projects that reuse this foundation (VDOT math, zones, critical-speed fit,
-training-load series, performance index) unchanged.
+All three analysis subsystems are built: the **shared foundation + descriptive
+analysis** (`analyze`), **race/scenario prediction** (`predict`), and
+**adaptive training-plan generation** (`plan`). Prediction and planning reuse
+the foundation (VDOT math, zones, critical-speed fit, training-load series,
+performance index, factor attribution) unchanged rather than re-deriving it.
+None of it has been validated against a real Garmin export yet — see
+[Status](#status--known-follow-ups).
 
 ## Environment
 
@@ -216,6 +225,20 @@ Analysis layer (mirrors the export's discipline):
   segment's own HR band over its own time contribution. Charging the work-zone
   HR across the whole session duration (including warmup and recovery) inflated
   interval sessions by ~40%.
+- **A checkpoint day's session is prescribed from the checkpoint's own
+  re-anchored VDOT**, via `checkpoints.reanchor_fitness_for_date` +
+  `scenarios.project_vdot` — the same pipeline `checkpoints._predict` uses
+  internally — never from the week's `day_vdot`. Using `day_vdot` let the
+  checkpoint table and that day's prescription disagree after a blackout
+  re-anchor. A checkpoint day also replaces `day_options` entirely, so a runner
+  never gets two prescriptions for one calendar date.
+- **`feasibility` scores volume against a fitness-only ceiling; `week_builder`
+  is the only thing that knows the time budget.** `run_plan` therefore
+  cross-checks the plan's realized peak week against that ceiling and, when the
+  declared days/`minutes_available` fall short by more than
+  `plan_time_budget_gap_frac`, downgrades the verdict and says the time budget
+  (not fitness) is binding. Don't drop the cross-check — the two sections
+  otherwise contradict each other.
 
 ## Output
 
@@ -233,7 +256,7 @@ which the user owns and edits (`plan --init` writes a template).
 
 ## Status / known follow-ups
 
-- Fully unit-tested (321 tests: 36 export + 285 analysis). **Not yet run against a
+- Fully unit-tested (407 tests: 36 export + 371 analysis). **Not yet run against a
   real Garmin account / the actual export** — the export flattener field names
   are based on documented `garminconnect` shapes, and the analysis layer treats
   the provisional export fields defensively. Validate on the first authenticated
@@ -242,11 +265,19 @@ which the user owns and edits (`plan --init` writes a template).
 - Prediction subsystem (`predict` subcommand) is built and unit-tested; the
   race/scenario predictions reuse the foundation's VDOT + critical-speed math
   unchanged. Not yet validated against a real Garmin export.
-- Training-plan generation (`plan` subcommand) is built and unit-tested: goals
-  and constraints from `data/plan_spec.json`, periodized phases and volume ramp,
-  per-day session options modulated by readiness, and checkpoint time trials.
-  Like the rest of the layer it has **not** been validated against a real Garmin
-  export yet.
+- Training-plan generation (`plan` subcommand) is **complete** against
+  `docs/written/personal-analysis-specs.md`: all four goal kinds (`lower_hr`,
+  `higher_vo2max`, `endurance_target`, `speed_target`) with their optional
+  parameters, optional target date, preferred training days + per-day minutes,
+  blackout ranges, goal/constraint edits picked up on the next run (the spec
+  file is the only state), periodized phases and volume ramp, a full-horizon
+  progression overview, 2–3 readiness-modulated options per training day
+  carrying type + pace + distance/duration + expected HR, and checkpoint time
+  trials predicted at their own future dates. Like the rest of the layer it has
+  **not** been validated against a real Garmin export yet.
+  - Task checkboxes in `plans/2026-07-25-training-plan-generation.md` were never
+    ticked off during execution — the code, tests and docs for all 14 tasks are
+    in place, so treat the file as historical rather than as a live worklist.
 
 ## Git
 

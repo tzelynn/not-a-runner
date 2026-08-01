@@ -8,3 +8,5 @@ __pycache__/
 .venv/
 venv/
 .superpowers/
+.pytest_cache
+todo.txt
