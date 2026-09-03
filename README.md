@@ -7,8 +7,7 @@ runs fetch only what's new.
 ## Setup
 
 ```bash
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
+uv sync                   # creates .venv/ and installs pinned dependencies
 cp .env.example .env      # then edit with your Garmin Connect email/password
 ```
 
