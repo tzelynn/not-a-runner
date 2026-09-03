@@ -1,0 +1,119 @@
+import re
+
+from running_analysis import svgcharts as sc
+
+
+def _series(label='a', slot=1, **kwargs):
+    return sc.Series(label, [0.0, 1.0, 2.0], [1.0, 3.0, 2.0], slot=slot, **kwargs)
+
+
+def test_nice_ticks_are_round_and_span_the_range():
+    ticks = sc.nice_ticks(0.0, 97.0)
+    assert ticks[0] <= 0.0 and ticks[-1] >= 97.0
+    assert all(abs(t % 25.0) < 1e-9 for t in ticks)
+
+
+def test_nice_ticks_handles_a_flat_range():
+    assert len(sc.nice_ticks(5.0, 5.0)) >= 2
+
+
+def test_line_chart_emits_svg_with_axes_and_hover_titles():
+    svg = sc.line_chart([_series()], [(0.0, 'Jan'), (2.0, 'Feb')])
+    assert svg.startswith('<svg viewBox="0 0 760')
+    assert 'class="ch-grid"' in svg and 'class="ch-axis"' in svg
+    assert svg.count('<title>') == 3  # one hover target per point
+    assert 'stroke-width="2"' in svg
+
+
+def test_line_chart_legend_only_for_multiple_series():
+    single = sc.line_chart([_series()], [(0.0, 'Jan')])
+    assert 'ch-legend' not in single
+    double = sc.line_chart([_series('a'), _series('b', slot=2)], [(0.0, 'Jan')])
+    assert double.count('ch-legend') == 2
+
+
+def test_line_chart_empty_state():
+    assert 'Not enough data' in sc.line_chart([], [])
+    assert 'Not enough data' in sc.line_chart([sc.Series('a', [], [])], [])
+
+
+def test_line_chart_does_not_pad_a_non_negative_scale_below_zero():
+    series = sc.Series('a', [0.0, 1.0], [0.0, 100.0])
+    svg = sc.line_chart([series], [(0.0, 'x')], y_fmt=lambda v: f'{v:.0f}')
+    labels = re.findall(r'text-anchor="end">(-?\d+)</text>', svg)
+    assert labels and all(int(v) >= 0 for v in labels)
+
+
+def test_line_chart_keeps_a_negative_scale_when_the_data_is_negative():
+    series = sc.Series('a', [0.0, 1.0], [-50.0, 100.0])
+    svg = sc.line_chart([series], [(0.0, 'x')], y_fmt=lambda v: f'{v:.0f}')
+    assert any(int(v) < 0 for v in re.findall(r'text-anchor="end">(-?\d+)</text>', svg))
+
+
+def test_line_chart_dots_mode_draws_no_path():
+    svg = sc.line_chart([_series(mode='dots')], [(0.0, 'Jan')])
+    assert '<path' not in svg
+    assert svg.count('<circle') >= 3
+
+
+def test_line_chart_end_label_and_band():
+    svg = sc.line_chart(
+        [_series(end_label='2.0')],
+        [(0.0, 'Jan')],
+        bands=[sc.Band(0.8, 1.3, 'sweet spot')],
+    )
+    assert 'ch-endlabel' in svg and '2.0' in svg
+    assert 'ch-band' in svg and 'sweet spot' in svg
+
+
+def test_line_chart_thins_hover_targets_on_dense_series():
+    n = 1000
+    dense = sc.Series(
+        'a', [float(i) for i in range(n)], [float(i % 7) for i in range(n)]
+    )
+    svg = sc.line_chart([dense], [(0.0, 'Jan')])
+    assert svg.count('<title>') <= sc.MAX_HIT_TARGETS + 1
+
+
+def test_line_chart_escapes_tooltip_text():
+    series = sc.Series('a', [0.0], [1.0], tooltips=['<script>&"'])
+    svg = sc.line_chart([series], [(0.0, 'x')])
+    assert '<script>' not in svg
+    assert '&lt;script&gt;' in svg
+
+
+def test_column_chart_caps_bar_width_and_rounds_the_cap():
+    svg = sc.column_chart(['a', 'b'], [1.0, 2.0])
+    widths = [float(w) for w in re.findall(r'<rect[^>]*width="([\d.]+)"', svg)]
+    assert widths and max(widths) <= sc.MAX_BAR_W
+    assert 'rx="4"' in svg
+
+
+def test_column_chart_highlight_uses_a_second_slot():
+    svg = sc.column_chart(
+        ['a', 'b'], [1.0, 2.0], slot=1, highlight_slot=2, highlight_index=1
+    )
+    assert 'var(--series-2)' in svg and 'var(--series-1)' in svg
+
+
+def test_column_chart_labels_every_nth_column():
+    svg = sc.column_chart([str(i) for i in range(10)], [1.0] * 10, x_tick_every=5)
+    assert svg.count('text-anchor="middle"') == 2
+
+
+def test_column_chart_empty_state():
+    assert 'Not enough data' in sc.column_chart([], [])
+
+
+def test_share_bar_normalises_and_labels_every_segment():
+    html = sc.share_bar(
+        [('Easy', 0.6, 'var(--ordinal-1)'), ('Hard', 0.2, 'var(--ordinal-3)')]
+    )
+    assert 'width:75.00%' in html and 'width:25.00%' in html
+    assert '<strong>75%</strong>' in html and 'Easy' in html
+
+
+def test_share_bar_drops_empty_segments_and_empty_state():
+    html = sc.share_bar([('Easy', 1.0, 'var(--ordinal-1)'), ('Hard', 0.0, 'x')])
+    assert 'Hard' not in html
+    assert 'No heart-rate zone data' in sc.share_bar([])

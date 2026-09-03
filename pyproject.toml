@@ -1,21 +1,31 @@
 [project]
 name = "not-a-runner"
 version = "0.1.0"
-description = "Add your description here"
+description = "Garmin Connect data export (garmin_export) and running-analysis (running_analysis) toolkit"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [
     "garminconnect==0.2.25",
-    "pandas==2.2.3",
+    "matplotlib>=3.11.1",
+    "numpy>=2.5.2",
+    "pandas==2.3.3",
     "python-dotenv==1.0.1",
+    "scikit-learn>=1.9.0",
+    "scipy>=1.18.1",
 ]
 
 [project.scripts]
-not-a-runner = "not_a_runner:main"
+garmin-export = "garmin_export.cli:main"
+running-analysis = "running_analysis.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.12.7,<0.13.0"]
 build-backend = "uv_build"
+
+[tool.uv.build-backend]
+# One distribution, two importable packages, both under src/.
+module-root = "src"
+module-name = ["garmin_export", "running_analysis"]
 
 [dependency-groups]
 dev = [
