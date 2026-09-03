@@ -1,20 +1,56 @@
 """Garmin login with token-cache resume and interactive MFA."""
+
 import logging
 import os
+
 from dotenv import load_dotenv
 
 logger = logging.getLogger(__name__)
 
-TOKEN_DIR = os.path.expanduser("~/.garmin_export")
+TOKEN_DIR = os.path.expanduser('~/.garmin_export')
 
 
 def _default_factory(**kwargs):
+    """Construct a real ``Garmin`` client.
+
+    The ``garminconnect`` import is deliberately deferred to here so this
+    module -- and the tests that inject a fake factory -- import cleanly
+    without the dependency installed.
+
+    Args:
+        **kwargs: Forwarded to the ``Garmin`` constructor.
+
+    Returns:
+        A new ``garminconnect.Garmin`` instance.
+    """
     from garminconnect import Garmin
+
     return Garmin(**kwargs)
 
 
-def get_client(token_dir: str = TOKEN_DIR, mfa_prompt=input,
-               garmin_factory=None):
+def get_client(token_dir: str = TOKEN_DIR, mfa_prompt=input, garmin_factory=None):
+    """Return a logged-in Garmin client, resuming from cached tokens if able.
+
+    Tries to resume a session from the OAuth tokens in ``token_dir`` first. If
+    that fails for any reason, falls back to a fresh credential login using
+    ``GARMIN_EMAIL`` / ``GARMIN_PASSWORD`` (loaded from the environment or a
+    ``.env`` file), prompting through ``mfa_prompt`` when MFA is required, and
+    caches the resulting tokens for next time.
+
+    Args:
+        token_dir: Directory holding the cached OAuth tokens; created if
+            missing.
+        mfa_prompt: Callable invoked to obtain the MFA code. Defaults to
+            :func:`input`; pass a stub in tests.
+        garmin_factory: Callable building the underlying client, for injecting
+            a fake. Defaults to :func:`_default_factory`.
+
+    Returns:
+        An authenticated client exposing the ``garminconnect`` API.
+
+    Raises:
+        RuntimeError: If token resume fails and no credentials are configured.
+    """
     factory = garmin_factory or _default_factory
     os.makedirs(token_dir, exist_ok=True)
 
@@ -24,15 +60,15 @@ def get_client(token_dir: str = TOKEN_DIR, mfa_prompt=input,
         client.login(tokenstore=token_dir)
         return client
     except Exception as exc:  # noqa: BLE001 - any resume failure -> fresh login
-        logger.debug("Token resume failed, falling back to fresh login: %s", exc)
+        logger.debug('Token resume failed, falling back to fresh login: %s', exc)
 
     # 2. Fresh login using credentials, handling MFA via prompt callback.
     load_dotenv()
-    email = os.environ.get("GARMIN_EMAIL")
-    password = os.environ.get("GARMIN_PASSWORD")
+    email = os.environ.get('GARMIN_EMAIL')
+    password = os.environ.get('GARMIN_PASSWORD')
     if not email or not password:
         raise RuntimeError(
-            "GARMIN_EMAIL and GARMIN_PASSWORD must be set (e.g. in a .env file)"
+            'GARMIN_EMAIL and GARMIN_PASSWORD must be set (e.g. in a .env file)'
         )
     client = factory(email=email, password=password, prompt_mfa=mfa_prompt)
     client.login()

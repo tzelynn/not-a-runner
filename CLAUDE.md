@@ -22,10 +22,33 @@ Dependencies live in a local virtualenv at `.venv/` (not global — PEP 668).
 .venv/bin/python -m garmin_export pull # run the tool
 ```
 
-Setup from scratch: `python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt`
+Setup from scratch: `uv sync` (creates `.venv/` from `pyproject.toml` +
+`uv.lock`). Add deps with `uv add <pkg>` / `uv add --dev <pkg>`, never by
+hand-editing the lock.
 
-Runtime deps are limited to `garminconnect`, `pandas`, `python-dotenv` (pinned in
-`requirements.txt`); `pytest` is dev-only. Keep it that way.
+Runtime deps are limited to `garminconnect`, `pandas`, `python-dotenv`, pinned
+exactly in `pyproject.toml`'s `[project] dependencies`; `pytest` and `ruff` are
+in the `dev` dependency group. Keep it that way — the analysis layer that
+consumes these CSVs is a separate project and can carry its own heavier deps.
+
+## Formatting and linting
+
+Ruff is configured in `pyproject.toml` and is the only formatter/linter:
+
+```bash
+.venv/bin/ruff format .   # format (single quotes, 88 cols)
+.venv/bin/ruff check .    # lint; --fix to autofix
+```
+
+Style is whatever `ruff format` produces — don't hand-tune it. Strings use
+single quotes; docstrings keep double quotes. Docstrings are Google-style and
+required on every public module and function outside `tests/`. `docs/` is
+excluded, because ruff also reformats Python blocks inside Markdown and the
+design/plan records there should stay verbatim.
+
+`BLE` is in the lint selection so the deliberate broad `except Exception`
+blocks must keep their `# noqa: BLE001` comment — that comment is what marks
+them as intentional. Don't drop it.
 
 ## Module map
 
@@ -73,6 +96,11 @@ network is exercised via injected fakes (no real API in the suite).
 - **`writers.append_rows` uses `pd.DataFrame(rows, dtype=object)` and
   `.where(notna, "")`** (not `.fillna`). This prevents pandas from coercing
   integer IDs to `"123.0"` and avoids a downcast FutureWarning. Don't revert.
+- **It enforces the schema with `.reindex(columns=columns)`**, not by assigning
+  missing columns in a loop. The frame still shares blocks with what it was
+  concatenated from, so per-column assignment trips pandas'
+  `ChainedAssignmentError` FutureWarning (a real failure under
+  `-W error::FutureWarning`). One `reindex` both adds and drops columns.
 - **First-run wellness backfills from the earliest activity's date** (product
   decision — every training day gets matching recovery data). If the activities
   fetch fails on a first run, `run_pull` skips the wellness backfill so the
