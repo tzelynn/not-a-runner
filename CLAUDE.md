@@ -4,13 +4,26 @@ Guidance for working in this repo. Read this before making changes.
 
 ## What this is
 
-A Python CLI (`garmin_export/`) that pulls a user's Garmin Connect history into
-stable-schema CSVs for downstream running-analysis / coaching algorithms. It is
-incremental, idempotent, and resilient to per-item failures. The analysis layer
-is a separate future project that consumes these CSVs.
+One pip-installable distribution (`not-a-runner`) shipping two independent
+packages from `src/`:
 
-Design spec: `docs/superpowers/specs/2026-07-12-garmin-data-export-design.md`
-Implementation plan: `docs/superpowers/plans/2026-07-12-garmin-data-export.md`
+- **`garmin_export`** — pulls a user's Garmin Connect history into stable-schema
+  CSVs. Incremental, idempotent, resilient to per-item failures.
+  Console script: `garmin-export`.
+- **`running_analysis`** — consumes those CSVs and produces the training report
+  (athlete profile, performance index, training load, progression, factor
+  attribution, charts). Console script: `running-analysis`.
+
+They share no code: `running_analysis` reads the CSVs, it does not import
+`garmin_export`. Keep it that way — the CSV schema is the interface between them.
+
+Design specs and plans:
+
+- `docs/superpowers/specs/2026-07-12-garmin-data-export-design.md`
+- `docs/superpowers/plans/2026-07-12-garmin-data-export.md`
+- `docs/superpowers/specs/2026-07-12-running-analysis-foundation-design.md`
+  (also the citation source for every constant in `config.py`)
+- `docs/superpowers/plans/2026-07-12-running-analysis-foundation.md`
 
 ## Environment
 
@@ -18,18 +31,25 @@ Dependencies live in a local virtualenv at `.venv/` (not global — PEP 668).
 **Always invoke Python through it:**
 
 ```bash
-.venv/bin/python -m pytest -q          # run the test suite
-.venv/bin/python -m garmin_export pull # run the tool
+.venv/bin/python -m pytest -q             # run the test suite
+.venv/bin/python -m garmin_export pull    # run the export
+.venv/bin/python -m running_analysis analyze  # run the analysis
 ```
 
-Setup from scratch: `uv sync` (creates `.venv/` from `pyproject.toml` +
-`uv.lock`). Add deps with `uv add <pkg>` / `uv add --dev <pkg>`, never by
-hand-editing the lock.
+Setup from scratch: `uv sync` (creates `.venv/` and installs the project
+itself in editable mode from `pyproject.toml` + `uv.lock`). Add deps with
+`uv add <pkg>` / `uv add --dev <pkg>`, never by hand-editing the lock.
 
-Runtime deps are limited to `garminconnect`, `pandas`, `python-dotenv`, pinned
-exactly in `pyproject.toml`'s `[project] dependencies`; `pytest` and `ruff` are
-in the `dev` dependency group. Keep it that way — the analysis layer that
-consumes these CSVs is a separate project and can carry its own heavier deps.
+**src layout:** the packages live under `src/`, so they are importable only via
+the editable install — not because they happen to sit in the cwd. After moving
+or renaming a package, re-run `uv sync` or imports will go stale.
+
+Runtime deps are declared in `pyproject.toml`'s `[project] dependencies` and
+cover both packages: `garminconnect`, `pandas`, `python-dotenv` (export) plus
+`numpy`, `scipy`, `scikit-learn`, `matplotlib` (analysis). `pytest` and `ruff`
+are in the `dev` dependency group. Since both packages ship in one
+distribution, anything added here is installed for every user of either one —
+keep the list tight.
 
 ## Formatting and linting
 
@@ -50,7 +70,23 @@ design/plan records there should stay verbatim.
 blocks must keep their `# noqa: BLE001` comment — that comment is what marks
 them as intentional. Don't drop it.
 
-## Module map
+## Packaging
+
+`uv_build` builds both packages from one distribution:
+
+```toml
+[tool.uv.build-backend]
+module-root = "src"
+module-name = ["garmin_export", "running_analysis"]
+```
+
+Both names are required — `module-name` defaults to the single normalized
+project name (`not_a_runner`), which would ship an empty wheel here. Entry
+points live in `[project.scripts]`. Verify a packaging change with
+`uv build` plus an install of the wheel into a throwaway venv, not just
+`uv sync`.
+
+## Module map (`src/garmin_export/`)
 
 | File | Responsibility |
 |------|----------------|
@@ -58,15 +94,48 @@ them as intentional. Don't drop it.
 | `client.py` | `call_with_retry(fn, ...)` — exponential backoff on HTTP 429/5xx. All network calls route through this. |
 | `state.py` | Read/write `.sync_state.json` watermarks (`last_activity_start`, `last_wellness_date`). |
 | `writers.py` | `append_rows(csv_path, rows, columns, key)` — the ONLY CSV writer. Stable schema + dedupe. |
-| `activities.py` | Pure flatteners (`flatten_activity/_splits/_stream`) + column lists, and fetch functions (`fetch_activities` pagination, `fetch_splits_raw`, `fetch_stream_raw`). |
+| `activities.py` | Pure flatteners (`flatten_activity/_splits/_stream`) + column lists (`ACTIVITY_COLUMNS`, `SPLIT_COLUMNS`, `STREAM_COLUMNS`), and fetch functions (`fetch_activities` pagination, `fetch_splits_raw`, `fetch_stream_raw`). |
 | `wellness.py` | Pure `flatten_wellness` + `WELLNESS_COLUMNS`, and fetch (`iter_dates`, `fetch_day`). |
-| `cli.py` | `run_pull(...)` orchestration + `main()` argparse entrypoint. |
+| `cli.py` | `run_pull(...)` orchestration + `main()` argparse entrypoint (`pull`). |
 | `__main__.py` | `sys.exit(main())`. |
 
-Tests mirror modules under `tests/`. Pure logic is unit-tested against fixtures;
-network is exercised via injected fakes (no real API in the suite).
+## Module map (`src/running_analysis/`)
+
+Same shape: `loaders.py` is the only reader of the CSVs, `cli.py` holds the
+orchestration, and everything between them is a pure metric module.
+
+| File | Responsibility |
+|------|----------------|
+| `config.py` | `AnalysisConfig` (frozen dataclass) + the `DEFAULTS` instance. Every constant is a published value with a citation in the design spec. Override with `dataclasses.replace(DEFAULTS, field=value)`. |
+| `loaders.py` | The only reader of the export CSVs, and the inverse of `writers.append_rows`: reads as strings, blanks → NaN, everything not listed as string/datetime → float. `load_activities` (filters to running by default), `load_splits`, `load_wellness`, `load_stream`, `iter_streams`. |
+| `gap.py` | Grade-adjusted pace off the Minetti 2002 cost-of-running polynomial: `grade_adjust_factor`, `gap_series`, `gap_pace` (sec per flat-equivalent km). Altitude is rolling-median smoothed; grade clamped to ±`cfg.grade_clamp`. |
+| `environment.py` | `temp_slowdown_pct` and `neutralize_pace_for_temp` — El Helou 2012 / Ely 2007 local linear approximation, zero at or below `cfg.temp_opt_c`. |
+| `zones.py` | Daniels–Gilbert VDOT primitives (`vo2_at_velocity`, `pct_vo2max_at_time`, `vdot_from_effort`, `velocity_at_vdot`) plus `hr_zones` (%HR-reserve Z1–Z5) and `pace_zones` (Daniels E/M/T/I/R, in sec/km). Unit discipline: velocity in m/min, time in minutes. |
+| `athlete.py` | `AthleteProfile` + `derive_profile`: HRmax from the observed max across activities/wellness (Tanaka `208 − 0.7·age` only as a fallback), HRrest from the `cfg.hr_rest_percentile` percentile of wellness `resting_hr`, VDOT from the best effort ≥ 1500 m, and both zone sets. |
+| `performance.py` | `performance_index` — grade- and temperature-neutralized speed per fraction of HR reserve — and `performance_table`, which scores every run it can and silently skips the rest. |
+| `load.py` | `trimp_from_stream` (Banister exponential, sex-specific coefficients), `daily_load_series` (calendar-dense, zero-filled), `acwr_series` (EWMA acute/chronic), `fitness_fatigue` (Banister two-component). |
+| `efficiency.py` | `efficiency_factor` (flat-equivalent m/min per bpm), `decoupling_pct`, `hr_drift` — the latter two split first vs. second half by elapsed time. |
+| `trends.py` | `fit_critical_speed` → `CriticalSpeedFit` (CS = slope, D' = intercept of the linear distance–time fit, plus a confidence tier) and `pacing_strategy` (`negative`/`even`/`positive`/`unknown`). |
+| `progression.py` | `progression_metrics` → `perf_trend` (chronological perf_index + 5-run rolling mean) and `pace_duration_curve` (best `avg_speed_mps` per standard distance bucket, matched within 10%). |
+| `factors.py` | `attribute_factors` → `FactorResult`: elastic-net (`ElasticNetCV`) over `TimeSeriesSplit` CV plus permutation importance, with Spearman collinearity clustering and a hard predictor cap. |
+| `charts.py` | `save_line_chart` — headless matplotlib (Agg) → PNG. |
+| `reports.py` | `write_report(results, out_dir)` — assembles `report.md` and writes each result frame out as a companion CSV. |
+| `cli.py` | `run_analysis(...)` orchestration + `main()` argparse entrypoint (`analyze --data-dir --out-dir`). |
+| `__main__.py` | `sys.exit(main())`. |
+
+`run_analysis` is the whole pipeline in order: load CSVs → `derive_profile` →
+`performance_table` → per-day TRIMP → ACWR + fitness-fatigue →
+`progression_metrics` → critical-speed runner typing → factor attribution →
+chart → `write_report`.
+
+Tests mirror modules: `tests/` covers `garmin_export` (36 tests),
+`tests/analysis/` covers `running_analysis` (52). Pure logic is unit-tested
+against fixtures; network is exercised via injected fakes (no real API in the
+suite).
 
 ## Conventions (follow these)
+
+### Export
 
 - **CSV schema is defined by the `*_COLUMNS` lists.** Each flattener returns a
   dict whose keys are exactly its column list; missing fields are `None`, which
@@ -80,11 +149,40 @@ network is exercised via injected fakes (no real API in the suite).
   own `try/except`; failures are logged via `logger` and counted, never
   aborting the whole pull. The broad `except Exception  # noqa: BLE001` blocks
   are intentional — do not "fix" them into narrow catches.
+
+### Analysis
+
+- **No magic numbers in metric modules.** Every constant lives in
+  `AnalysisConfig`, and every metric function takes `cfg: AnalysisConfig =
+  DEFAULTS` as its last argument. Adding a tunable means adding a field with a
+  spec citation, not a literal at the call site.
+- **Return `None`, don't raise and don't return NaN.** A metric whose input
+  can't support it — missing column, fewer than N samples, non-positive
+  denominator, all-NaN altitude — returns `None`. Callers read `None` as "not
+  scored" and skip the run. This is what makes the pipeline survive treadmill
+  runs, HR-less runs and partial streams.
+- **Contested metrics carry their own confidence tier**, and it travels with
+  the result: `df.attrs['confidence']` / `df.attrs['caveat']` on the `load.py`
+  frames, `CriticalSpeedFit.confidence`, `FactorResult.caveat`. `run_analysis`
+  also assembles `results['caveats']` and `write_report` prints them. Never
+  surface ACWR, fitness-fatigue, critical speed or factor rankings without the
+  tier attached.
+- **Optional stages are best-effort.** `run_analysis` wraps training load,
+  critical-speed typing and factor attribution in their own
+  `try/except  # noqa: BLE001`, logs, increments `errors` and continues — the
+  report is still written. Same philosophy as the export's per-item resilience.
+- **`loaders.py` is the only module that touches the CSVs.** Metric modules take
+  frames, never paths.
+
+### Both
+
 - Tests must verify real behavior (real file I/O, real control flow), not mock
   echoes. Keep test output pristine — warnings are treated as failures via
   `.venv/bin/python -m pytest -W error::FutureWarning`.
 
 ## Non-obvious gotchas (learned the hard way)
+
+### Export
 
 - **Token save is `client.garth.dump(dir)`**, NOT `client.garth_dump(...)` (the
   latter does not exist on `garminconnect==0.2.25`). `tests/test_auth.py` has a
@@ -108,20 +206,86 @@ network is exercised via injected fakes (no real API in the suite).
 - **Today's wellness is fetched but not marked synced** (`if day < today`), so
   the still-finalizing current day is re-fetched and overwritten next run.
 
-## Output (under `data/`, gitignored)
+### Analysis
+
+- **`gap_pace` returns `None`, not NaN, when altitude is all-NaN** (treadmill
+  runs). The guard is the `np.isfinite(adj_dist)` check on the summed
+  grade-adjusted distance — without it every downstream metric inherits a NaN
+  that no `is None` check catches.
+- **`charts.py` calls `matplotlib.use('Agg')` before importing `pyplot`**, and
+  the `# noqa: E402` comments on the imports below it are what keep that legal.
+  Don't reorder the imports or drop the noqa — importing pyplot first picks a
+  GUI backend and the chart write fails headless.
+- **`cli._build_factor_feature_table` merges on a derived string `date_key`**,
+  not on the datetime columns. `perf_table['start_time_local']` and
+  `wellness['date']` can carry incompatible dtypes depending on how each frame
+  was built, and a raw dtype-mismatched merge raises `ValueError`. Don't
+  "simplify" it back to a direct merge.
+- **`zones.pace_zones` solves `vo2_at_velocity(v) == vdot` directly with
+  `brentq`** for vVO2max, rather than calling `velocity_at_vdot`. Going through
+  the time-based helper reintroduces the `pct_vo2max_at_time` term and gives
+  wrong zone bounds.
+- **`factors.attribute_factors` is gated on ≥ 20 scored runs** in `run_analysis`,
+  and internally sets `n_splits = max(2, min(cfg.attr_n_splits, len(df) // 20))`.
+  It also drops all-NaN-after-coercion columns *before* the median fill —
+  a column with no median to fill from otherwise poisons the design matrix.
+- **`progression_metrics` returns `perf_trend` already sorted** by
+  `start_time_local`, and the chart plots it in frame order. If you rebuild that
+  frame, keep the sort or the trend line zig-zags.
+- **TRIMP's female coefficients (`0.86`, `1.67`) are hardcoded** in `load.py`;
+  `cfg.trimp_a`/`trimp_b` hold the male defaults and `cfg.sex` selects between
+  them. Both branches are covered by tests — keep it that way.
+- **`derive_profile` degrades to `None` rather than guessing.** With no observed
+  max HR and no `cfg.age`, `hr_max` is `None`, which makes `performance_index`,
+  TRIMP and the HR zones all `None`/empty. That's intended: a fabricated HRmax
+  would silently mis-scale every performance number.
+- **`run_analysis(..., today=...)` is accepted and documented but not yet used.**
+  It's reserved for date-bounding the analysis window. Don't delete the
+  parameter (`main()` passes it) and don't assume it filters anything.
+- **`pandas` must stay >= 2.3 while `requires-python` is `>=3.14`.** 2.2.3 has
+  no cp314 wheel; installers build it from source and that build segfaults in
+  `pd.date_range`, taking out every analysis module that touches a date index
+  (`load.daily_load_series` first). 2.3.3 ships an official cp314 wheel. Don't
+  pin back.
+
+## Output
+
+### Export (under `data/`, gitignored)
 
 `activities.csv` (per run), `activity_splits.csv` (per lap),
 `activity_streams/<activity_id>.csv` (per sample), `wellness_daily.csv` (per day).
 
+### Analysis (under `data/analysis/`, gitignored)
+
+`report.md` (markdown: runner type, athlete profile + zones, factors,
+progression, training load, charts, caveats), `factor_importances.csv`,
+`progression_<name>.csv`, `training_load_<name>.csv`, and `perf_trend.png`.
+
 ## Status / known follow-ups
 
-- Fully unit-tested (36 tests). **Not yet run against a real Garmin account** —
-  the flattener field names are based on documented `garminconnect` shapes and
+- Fully unit-tested (88 tests: 36 export + 52 analysis).
+- **`garmin_export` has not yet been run against a real Garmin account** — the
+  flattener field names are based on documented `garminconnect` shapes and
   should be validated on the first authenticated run. Candidates to confirm
   then: `split_type` (`lapDurationType`/`intensityType`), `temperature_c` unit,
-  `avg_stride_length_cm` unit.
+  `avg_stride_length_cm` unit. `running_analysis` consumes
+  `temperature_c` (performance index) and `split_type`, so those three are
+  provisional inputs to the report as well — the caveat list says so.
+- `running_analysis/` predates ruff being applied to it: **80 lint violations in
+  `src/running_analysis/`, 99 repo-wide** (double quotes, missing docstrings,
+  long lines). `garmin_export/` is clean. Worth a dedicated formatting pass —
+  don't mix it into a feature change.
+- Implemented and tested but **not yet wired into `run_analysis`**: all of
+  `efficiency.py` (`efficiency_factor`, `decoupling_pct`, `hr_drift`),
+  `trends.pacing_strategy`, `loaders.load_splits` / `load_stream`,
+  `gap.gap_series`, `gap.grade_adjust_factor` and `zones.velocity_at_vdot`.
+  They're public API with tests; the pipeline just doesn't call them. Splits
+  are exported but nothing reads them yet — interval/pacing analysis is the
+  obvious next feature.
+- Race prediction (Riegel / Cameron / VDOT) is deliberately out of scope for
+  this layer — see the design spec's "Out of scope".
 
 ## Git
 
 Commit style: conventional commits (`feat:`, `fix:`, `chore:`, `docs:`).
-Branch off `master`; don't commit directly to it.
+Branch off `main`; don't commit directly to it.
