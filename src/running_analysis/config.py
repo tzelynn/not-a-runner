@@ -52,6 +52,29 @@ class AnalysisConfig:
     attr_perm_repeats: int = 20
     attr_corr_threshold: float = 0.8  # Spearman |r| for collinearity clustering
 
+    # Intensity distribution — Seiler 2010 polarized-training model, mapped
+    # onto %HR-reserve zones (easy = Z1+Z2, moderate = Z3, hard = Z4+Z5).
+    easy_share_target: float = 0.80        # fraction of run time that should be easy
+    grey_zone_share_warn: float = 0.25     # Z3 share that flags grey-zone drift
+
+    # Easy-pace discipline — Daniels E zone, with a tolerance for GPS/HR noise.
+    easy_pace_tolerance_pct: float = 3.0   # % faster than the E fast bound still "easy"
+
+    # Weekly progression — the "10% rule" (Johnston 2003 / Daniels).
+    weekly_ramp_warn_pct: float = 10.0     # week-over-week volume increase that flags
+
+    # Durability — Friel: decoupling is only meaningful on long steady efforts.
+    long_run_min_s: float = 3600.0
+
+    # Trend windows for the report narrative.
+    trend_window_runs: int = 10            # runs per block in the recent-form compare
+    rhr_baseline_days: int = 28            # wellness window for the resting-HR baseline
+    rhr_elevated_bpm: float = 3.0          # bpm over baseline that flags fatigue
+
+    # Report presentation.
+    report_recent_runs: int = 15           # rows in the recent-runs table
+    report_table_rows: int = 20            # rows per markdown companion table
+
     # Athlete profile.
     hr_rest_percentile: float = 5.0   # percentile of wellness resting_hr for HRrest
     sex: str = "M"                    # "M"/"F" for TRIMP coefficients

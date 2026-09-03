@@ -1,0 +1,92 @@
+"""Human-facing value formatting (paces in min/km, durations, distances).
+
+Every helper takes ``None``/NaN and renders the em dash placeholder, so report
+builders can format a metric that was not scored without branching first.
+"""
+
+from __future__ import annotations
+
+import math
+
+MISSING = '—'
+
+
+def _is_missing(value: float | None) -> bool:
+    return value is None or (isinstance(value, float) and not math.isfinite(value))
+
+
+def fmt_pace(sec_per_km: float | None, unit: bool = True) -> str:
+    """Format a pace in seconds per km as ``m:ss/km``.
+
+    Args:
+        sec_per_km: Pace in seconds per kilometre.
+        unit: Whether to append the ``/km`` suffix.
+
+    Returns:
+        e.g. ``'5:42/km'``, or the missing placeholder.
+    """
+    if _is_missing(sec_per_km) or sec_per_km <= 0:
+        return MISSING
+    total = int(round(sec_per_km))
+    text = f'{total // 60}:{total % 60:02d}'
+    return f'{text}/km' if unit else text
+
+
+def fmt_pace_range(lo: float | None, hi: float | None) -> str:
+    """Format a fast/slow pace pair as ``m:ss–m:ss/km``."""
+    if _is_missing(lo) or _is_missing(hi):
+        return MISSING
+    return f'{fmt_pace(lo, unit=False)}–{fmt_pace(hi, unit=False)}/km'
+
+
+def fmt_duration(seconds: float | None) -> str:
+    """Format a duration as ``h:mm:ss`` (or ``m:ss`` under an hour)."""
+    if _is_missing(seconds) or seconds < 0:
+        return MISSING
+    total = int(round(seconds))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f'{hours}:{minutes:02d}:{secs:02d}'
+    return f'{minutes}:{secs:02d}'
+
+
+def fmt_km(metres: float | None, digits: int = 2) -> str:
+    """Format a distance in metres as kilometres."""
+    if _is_missing(metres):
+        return MISSING
+    return f'{metres / 1000.0:.{digits}f}'
+
+
+def fmt_num(value: float | None, digits: int = 1) -> str:
+    """Format a number to a fixed number of decimals.
+
+    A value that rounds to zero prints as ``0`` rather than ``-0``.
+    """
+    if _is_missing(value):
+        return MISSING
+    if round(value, digits) == 0:
+        value = 0.0
+    return f'{value:.{digits}f}'
+
+
+def fmt_signed(value: float | None, digits: int = 1, suffix: str = '') -> str:
+    """Format a number with an explicit sign, for deltas."""
+    if _is_missing(value):
+        return MISSING
+    return f'{value:+.{digits}f}{suffix}'
+
+
+def fmt_pct(value: float | None, digits: int = 0) -> str:
+    """Format an already-percentage value with a ``%`` suffix."""
+    if _is_missing(value):
+        return MISSING
+    return f'{value:.{digits}f}%'
+
+
+def fmt_date(value: object) -> str:
+    """Format a timestamp-ish value as ``YYYY-MM-DD``, best effort."""
+    if value is None:
+        return MISSING
+    text = str(value)
+    return text[:10] if len(text) >= 10 else text

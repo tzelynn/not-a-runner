@@ -19,6 +19,9 @@ They share no code: `running_analysis` reads the CSVs, it does not import
 
 Design specs and plans:
 
+- `docs/superpowers/specs/2026-09-03-report-and-insights-design.md`
+  (the report/insights layer: units, insight catalogue, chart + colour rules,
+  and the citation source for the constants added for it)
 - `docs/superpowers/specs/2026-07-12-garmin-data-export-design.md`
 - `docs/superpowers/plans/2026-07-12-garmin-data-export.md`
 - `docs/superpowers/specs/2026-07-12-running-analysis-foundation-design.md`
@@ -116,20 +119,27 @@ orchestration, and everything between them is a pure metric module.
 | `load.py` | `trimp_from_stream` (Banister exponential, sex-specific coefficients), `daily_load_series` (calendar-dense, zero-filled), `acwr_series` (EWMA acute/chronic), `fitness_fatigue` (Banister two-component). |
 | `efficiency.py` | `efficiency_factor` (flat-equivalent m/min per bpm), `decoupling_pct`, `hr_drift` — the latter two split first vs. second half by elapsed time. |
 | `trends.py` | `fit_critical_speed` → `CriticalSpeedFit` (CS = slope, D' = intercept of the linear distance–time fit, plus a confidence tier) and `pacing_strategy` (`negative`/`even`/`positive`/`unknown`). |
-| `progression.py` | `progression_metrics` → `perf_trend` (chronological perf_index + 5-run rolling mean) and `pace_duration_curve` (best `avg_speed_mps` per standard distance bucket, matched within 10%). |
+| `progression.py` | `progression_metrics` → `perf_trend` (chronological perf_index + 5-run rolling mean) and `pace_duration_curve` (best `avg_speed_mps` per standard distance bucket, matched within 10%); `best_efforts` adds the run each bucket's best came from. |
 | `factors.py` | `attribute_factors` → `FactorResult`: elastic-net (`ElasticNetCV`) over `TimeSeriesSplit` CV plus permutation importance, with Spearman collinearity clustering and a hard predictor cap. |
-| `charts.py` | `save_line_chart` — headless matplotlib (Agg) → PNG. |
-| `reports.py` | `write_report(results, out_dir)` — assembles `report.md` and writes each result frame out as a companion CSV. |
+| `runs.py` | `run_detail_table` — the single pass over the streams: one row per run with GAP, perf index, TRIMP, EF, decoupling, HR drift, pacing strategy and time in each HR zone (`hr_zone_seconds`). `perf_table_from_details` / `daily_trimp_from_details` derive what the rest of the pipeline used to recompute. |
+| `insights.py` | `derive_insights` → ranked `Insight(key, title, detail, action, tier, confidence)` findings, plus the aggregates they share with the charts (`weekly_summary`, `intensity_shares`, `zone_totals`, `headline_stats`). |
+| `formatting.py` | Presentation-only value formatting: `fmt_pace` (min/km), `fmt_pace_range`, `fmt_duration`, `fmt_km`, `fmt_pct`. `None`/NaN → `MISSING` (an em dash). |
+| `svgcharts.py` | Hand-built inline SVG: `line_chart` (multi-series, bands, dots mode, `<title>` hover), `column_chart`, `share_bar`, `nice_ticks`. Colours are CSS custom properties, never literals. |
+| `html_report.py` | `write_html_report(results, out_dir)` — the standalone `report.html`: inline CSS + SVG, light/dark palettes, insight cards, charts each paired with a table. |
+| `charts.py` | `save_line_chart` — headless matplotlib (Agg) → PNG. Used by the markdown report only. |
+| `reports.py` | `write_report(results, out_dir, cfg)` — assembles `report.md` (pipe tables, paces in min/km) and writes each result frame out as a companion CSV. |
 | `cli.py` | `run_analysis(...)` orchestration + `main()` argparse entrypoint (`analyze --data-dir --out-dir`). |
 | `__main__.py` | `sys.exit(main())`. |
 
 `run_analysis` is the whole pipeline in order: load CSVs → `derive_profile` →
-`performance_table` → per-day TRIMP → ACWR + fitness-fatigue →
-`progression_metrics` → critical-speed runner typing → factor attribution →
-chart → `write_report`.
+`run_detail_table` (one stream pass) → perf table + per-day TRIMP → ACWR +
+fitness-fatigue → `progression_metrics` + `best_efforts` → critical-speed runner
+typing → factor attribution → `derive_insights` + `headline_stats` → PNG chart →
+`write_html_report` → `write_report`. The HTML report is written first so the
+markdown twin can link to it.
 
 Tests mirror modules: `tests/` covers `garmin_export` (36 tests),
-`tests/analysis/` covers `running_analysis` (52). Pure logic is unit-tested
+`tests/analysis/` covers `running_analysis` (137). Pure logic is unit-tested
 against fixtures; network is exercised via injected fakes (no real API in the
 suite).
 
@@ -173,6 +183,25 @@ suite).
   report is still written. Same philosophy as the export's per-item resilience.
 - **`loaders.py` is the only module that touches the CSVs.** Metric modules take
   frames, never paths.
+
+### Report layer
+
+- **Units are formatted at the edge.** Metric modules keep seconds per km and
+  metres per second; `formatting.py` is the only place a pace becomes `m:ss/km`.
+  Never format a number inline in a report builder, and never print a bare
+  `None`/NaN — `formatting` renders it as `MISSING`.
+- **Insights carry a tier and a confidence.** `tier` (`good`/`warning`/
+  `critical`/`neutral`) sets the ordering and the status colour; `confidence` is
+  `observed` only for measured quantities and otherwise inherits the metric's own
+  tier (`exploratory`, `descriptive`, or the `CriticalSpeedFit` tier). An
+  insight the data cannot support is omitted, never softened.
+- **Charts reference CSS custom properties, never colour literals.** That is
+  what makes one stylesheet drive both the light and dark rendering of every
+  chart. The palette, mark specs and the ordinal-vs-categorical rule are in
+  `docs/superpowers/specs/2026-09-03-report-and-insights-design.md`.
+- **Every chart has a table twin.** No value may be reachable only by hovering.
+- **`report.html` stays self-contained** — inline CSS, inline SVG, no external
+  requests, no base64 images.
 
 ### Both
 
@@ -242,6 +271,23 @@ suite).
 - **`run_analysis(..., today=...)` is accepted and documented but not yet used.**
   It's reserved for date-bounding the analysis window. Don't delete the
   parameter (`main()` passes it) and don't assume it filters anything.
+- **`pd.Timedelta(days=n)` trips a numpy DeprecationWarning** under numpy 2.5
+  ("the 'generic' unit for NumPy timedelta is deprecated"), and so does
+  `pd.Timedelta('28D')`. `insights.py` uses `pd.Timedelta(n, unit='D')`, which
+  is the warning-free spelling. Don't "simplify" it back.
+- **A negative critical-speed intercept is not a D'.** It means the fitted
+  efforts weren't maximal, so both `insights._runner_type_insight` and
+  `cli.run_analysis`' `runner_type` report "unclassified" rather than picking
+  speed- or endurance-leaning off a nonsense number. The `d_prime <= 0` branch
+  in each is deliberate.
+- **The intensity share bar uses an ordinal blue ramp, not categorical slots.**
+  Easy/moderate/hard is an ordered scale, and the categorical yellow+orange pair
+  fails the colour-separation floor when both are on screen. `svgcharts.share_bar`
+  therefore takes an explicit CSS colour rather than a palette slot number.
+- **`svgcharts.line_chart` clamps a non-negative scale at zero** (it would
+  otherwise pad 8% below the minimum and draw a `-50 TRIMP` gridline), and thins
+  hover targets to `MAX_HIT_TARGETS` per series — without that the 460-day daily
+  frames alone pushed `report.html` past 350 KB.
 - **`pandas` must stay >= 2.3 while `requires-python` is `>=3.14`.** 2.2.3 has
   no cp314 wheel; installers build it from source and that build segfaults in
   `pd.date_range`, taking out every analysis module that touches a date index
@@ -257,13 +303,15 @@ suite).
 
 ### Analysis (under `data/analysis/`, gitignored)
 
-`report.md` (markdown: runner type, athlete profile + zones, factors,
-progression, training load, charts, caveats), `factor_importances.csv`,
-`progression_<name>.csv`, `training_load_<name>.csv`, and `perf_trend.png`.
+`report.html` (the report to read: hero stats, ranked insights with actions,
+performance/load/intensity charts, zones in min/km, recent runs, factors,
+caveats), `report.md` (the plain-text twin — same content as pipe tables),
+`factor_importances.csv`, `progression_<name>.csv`, `training_load_<name>.csv`,
+`run_detail.csv`, `weekly_summary.csv`, and `perf_trend.png`.
 
 ## Status / known follow-ups
 
-- Fully unit-tested (88 tests: 36 export + 52 analysis).
+- Fully unit-tested (173 tests: 36 export + 137 analysis).
 - **`garmin_export` has not yet been run against a real Garmin account** — the
   flattener field names are based on documented `garminconnect` shapes and
   should be validated on the first authenticated run. Candidates to confirm
@@ -271,17 +319,20 @@ progression, training load, charts, caveats), `factor_importances.csv`,
   `avg_stride_length_cm` unit. `running_analysis` consumes
   `temperature_c` (performance index) and `split_type`, so those three are
   provisional inputs to the report as well — the caveat list says so.
-- `running_analysis/` predates ruff being applied to it: **80 lint violations in
-  `src/running_analysis/`, 99 repo-wide** (double quotes, missing docstrings,
-  long lines). `garmin_export/` is clean. Worth a dedicated formatting pass —
-  don't mix it into a feature change.
-- Implemented and tested but **not yet wired into `run_analysis`**: all of
-  `efficiency.py` (`efficiency_factor`, `decoupling_pct`, `hr_drift`),
-  `trends.pacing_strategy`, `loaders.load_splits` / `load_stream`,
-  `gap.gap_series`, `gap.grade_adjust_factor` and `zones.velocity_at_vdot`.
-  They're public API with tests; the pipeline just doesn't call them. Splits
-  are exported but nothing reads them yet — interval/pacing analysis is the
-  obvious next feature.
+- `running_analysis/` predates ruff being applied to it: **~76 lint violations
+  in `src/running_analysis/`, 97 repo-wide** (double quotes, missing docstrings,
+  long lines), all in the pre-ruff modules — the report/insights modules added
+  since are clean. `garmin_export/` is clean. Worth a dedicated formatting pass
+  — don't mix it into a feature change (and note `ruff format src/running_analysis/`
+  rewrites every pre-ruff file's quotes, so run it deliberately, not as a
+  side effect of touching one module).
+- Implemented and tested but **not yet wired into `run_analysis`**:
+  `loaders.load_splits` / `load_stream`, `gap.gap_series`,
+  `gap.grade_adjust_factor`, `zones.velocity_at_vdot` and
+  `performance.performance_table` (superseded by `runs.perf_table_from_details`,
+  kept as public API). `efficiency.py` and `trends.pacing_strategy` are now
+  wired via `runs.run_detail_table`. Splits are exported but nothing reads them
+  yet — per-lap interval analysis is the obvious next feature.
 - Race prediction (Riegel / Cameron / VDOT) is deliberately out of scope for
   this layer — see the design spec's "Out of scope".
 

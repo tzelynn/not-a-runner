@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
 
-from . import loaders, athlete, performance, load, trends, factors, progression, reports, charts
+from . import loaders, athlete, load, trends, factors, progression, reports, charts
+from . import runs, insights, html_report
 from .config import DEFAULTS, AnalysisConfig
 
 
@@ -48,35 +50,30 @@ def run_analysis(
         streams_by_id[aid] = stream
 
     profile = athlete.derive_profile(activities, wellness, cfg)
-    perf_table = performance.performance_table(activities, streams_by_id, profile, cfg)
 
-    # training load
-    daily_trimp: dict[str, float] = {}
-    for _, row in activities.iterrows():
-        try:
-            aid = str(row["activity_id"])
-            stream = streams_by_id.get(aid)
-            if stream is None or profile.hr_max is None or profile.hr_rest is None:
-                continue
-            tr = load.trimp_from_stream(stream, profile.hr_max, profile.hr_rest, cfg)
-            if tr is not None and row.get("start_time_local") is not None:
-                day = str(row["start_time_local"])[:10]
-                daily_trimp[day] = daily_trimp.get(day, 0.0) + tr
-        except Exception as exc:  # noqa: BLE001
-            logger(f"ERROR load for activity: {exc}")
-            errors += 1
+    # one pass over the streams feeds every per-run metric
+    detail = runs.run_detail_table(activities, streams_by_id, profile, cfg)
+    perf_table = runs.perf_table_from_details(detail)
 
+    # training load (best-effort; needs HR bounds and streams)
     training_load = {}
-    if daily_trimp:
-        daily_load = load.daily_load_series(daily_trimp)
-        training_load["daily_load"] = daily_load.rename("trimp").reset_index().rename(columns={"index": "date"})
-        training_load["acwr"] = load.acwr_series(daily_load).reset_index().rename(columns={"index": "date"})
-        training_load["fitness_fatigue"] = load.fitness_fatigue(daily_load).reset_index().rename(columns={"index": "date"})
+    try:
+        daily_trimp = runs.daily_trimp_from_details(detail)
+        if daily_trimp:
+            daily_load = load.daily_load_series(daily_trimp)
+            training_load["daily_load"] = daily_load.rename("trimp").reset_index().rename(columns={"index": "date"})
+            training_load["acwr"] = load.acwr_series(daily_load).reset_index().rename(columns={"index": "date"})
+            training_load["fitness_fatigue"] = load.fitness_fatigue(daily_load).reset_index().rename(columns={"index": "date"})
+    except Exception as exc:  # noqa: BLE001
+        logger(f"ERROR training load: {exc}")
+        errors += 1
 
     prog = progression.progression_metrics(perf_table, activities, cfg)
+    best_efforts = progression.best_efforts(activities, cfg)
 
     # runner typing from critical-speed on best short efforts (best-effort; may be insufficient)
     runner_type = "unknown"
+    cs_fit = None
     try:
         efforts = [
             (float(r["distance_m"]), float(r["duration_s"]))
@@ -85,9 +82,18 @@ def run_analysis(
         ]
         cs_fit = trends.fit_critical_speed(efforts, cfg)
         if cs_fit.cs:
-            ratio = (cs_fit.d_prime or 0) / cs_fit.cs
-            runner_type = "speed-leaning" if ratio > 40 else "endurance-leaning"
-            runner_type += f" (CS={cs_fit.cs:.2f} m/s, confidence={cs_fit.confidence})"
+            d_prime = cs_fit.d_prime or 0
+            ratio = d_prime / cs_fit.cs
+            if d_prime <= 0:
+                # a negative intercept means the fitted efforts were not maximal,
+                # so the speed/endurance split it implies is not supported
+                runner_type = (
+                    f"unclassified (CS={cs_fit.cs:.2f} m/s, D' negative "
+                    "— efforts were not maximal)"
+                )
+            else:
+                runner_type = "speed-leaning" if ratio > 40 else "endurance-leaning"
+                runner_type += f" (CS={cs_fit.cs:.2f} m/s, confidence={cs_fit.confidence})"
     except Exception as exc:  # noqa: BLE001
         logger(f"ERROR critical speed: {exc}")
         errors += 1
@@ -110,18 +116,37 @@ def run_analysis(
             charts.save_line_chart({"perf_index": s}, "Performance trend", "index", out_dir / "perf_trend.png")
         )
 
+    # narrative layer (best-effort; each finding is independently optional)
+    found = []
+    headline = {}
+    try:
+        found = insights.derive_insights(
+            detail, training_load, profile, wellness, cs_fit, factor_result, cfg
+        )
+        headline = insights.headline_stats(detail, training_load, profile, cfg)
+    except Exception as exc:  # noqa: BLE001
+        logger(f"ERROR insights: {exc}")
+        errors += 1
+
     caveats = [
         "Performance factors are predictive, not causal (small n, confounded wellness).",
         "ACWR and Banister fitness-fatigue are exploratory/descriptive at this data scale.",
         "temperature_c, avg_stride_length_cm, split_type are provisional export fields.",
+        "Pace zones are flat-ground targets; in heat or on hills, run the effort.",
     ]
     results = {
         "factors": factor_result,
         "progression": prog,
+        "best_efforts": best_efforts,
         "training_load": training_load,
         "runner_type": runner_type,
         "caveats": caveats,
         "chart_paths": chart_paths,
+        "detail": detail,
+        "insights": found,
+        "headline": headline,
+        "recent_runs": cfg.report_recent_runs,
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "athlete": {
             "hr_max": profile.hr_max,
             "hr_rest": profile.hr_rest,
@@ -129,10 +154,19 @@ def run_analysis(
             "hr_zones": profile.hr_zones,
             "pace_zones": profile.pace_zones,
         },
+        **html_report.build_results_extras(detail),
     }
-    report = reports.write_report(results, out_dir)
+    html_path = html_report.write_html_report(results, out_dir)
+    results["html_report"] = str(html_path)
+    report = reports.write_report(results, out_dir, cfg)
     logger(f"{len(activities)} runs, {len(perf_table)} scored, {errors} errors")
-    return {"runs": len(activities), "perf_scored": len(perf_table), "errors": errors, "report": str(report)}
+    return {
+        "runs": len(activities),
+        "perf_scored": len(perf_table),
+        "errors": errors,
+        "report": str(report),
+        "report_html": str(html_path),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -146,7 +180,8 @@ def main(argv: list[str] | None = None) -> int:
     from datetime import date
 
     summary = run_analysis(args.data_dir, args.out_dir, today=date.today().isoformat())
-    print(f"Report written to {summary['report']}")
+    print(f"HTML report written to {summary['report_html']}")
+    print(f"Markdown report written to {summary['report']}")
     return 0
 
 

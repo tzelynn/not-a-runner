@@ -47,6 +47,68 @@ def test_run_analysis_writes_report_and_is_rerunnable(tmp_path):
     assert summary2["runs"] == 2
 
 
+def test_run_analysis_writes_the_html_report(tmp_path):
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "out"
+    _make_data(data_dir)
+    summary = cli.run_analysis(
+        data_dir, out_dir, today="2026-01-15", logger=lambda *a: None
+    )
+    html_path = Path(summary["report_html"])
+    assert html_path.name == "report.html"
+    page = html_path.read_text()
+    assert page.startswith("<!doctype html>")
+    assert "<h2>Recent runs</h2>" in page
+    assert "<h2>Athlete profile and zones</h2>" in page
+    # the markdown twin links to it
+    assert "report.html" in Path(summary["report"]).read_text()
+
+
+def test_run_analysis_writes_the_per_run_detail_csv(tmp_path):
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "out"
+    _make_data(data_dir)
+    cli.run_analysis(
+        data_dir, out_dir, today="2026-01-15", logger=lambda *a: None
+    )
+    detail = pd.read_csv(out_dir / "run_detail.csv")
+    assert len(detail) == 2
+    # the previously unwired efficiency + pacing metrics now reach the report
+    columns = ("ef", "decoupling_pct", "hr_drift_pct", "pacing", "gap_pace_s_per_km")
+    for column in columns:
+        assert column in detail.columns
+    assert detail["ef"].notna().all()
+
+
+def test_run_analysis_reports_a_negative_d_prime_as_unclassified(tmp_path):
+    # Sub-maximal efforts fit a distance-time line with a negative intercept,
+    # which is not a physiological D'; the runner type must not be asserted.
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "out"
+    _make_data(data_dir)
+    pd.DataFrame(
+        {
+            "activity_id": ["1", "2"],
+            "start_time_local": ["2026-01-01 07:00:00", "2026-01-08 07:00:00"],
+            "activity_type": ["running", "running"],
+            "distance_m": [1000.0, 3000.0],  # slope 10 m/s, intercept -1000 m
+            "duration_s": [200.0, 400.0],
+            "avg_speed_mps": [5.0, 7.5],
+            "avg_hr": [150.0, 150.0],
+            "max_hr": [180.0, 182.0],
+            "temperature_c": [10.0, 12.0],
+        }
+    ).to_csv(data_dir / "activities.csv", index=False)
+
+    summary = cli.run_analysis(
+        data_dir, out_dir, today="2026-01-15", logger=lambda *a: None
+    )
+    text = Path(summary["report"]).read_text()
+    assert "unclassified" in text
+    assert "D' negative" in text
+    assert "endurance-leaning" not in text and "speed-leaning" not in text
+
+
 def test_build_factor_feature_table_merges_on_date():
     # Regression guard for the critical bug: perf_table["start_time_local"]
     # and wellness["date"] must merge cleanly even though wellness["date"]
