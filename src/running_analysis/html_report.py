@@ -15,7 +15,9 @@ from pathlib import Path
 import pandas as pd
 
 from . import formatting as fmt
+from . import glossary, norms
 from . import insights as insights_mod
+from . import readouts as readouts_mod
 from . import svgcharts as sc
 
 _TIER_META = {
@@ -175,6 +177,34 @@ h3 {
 .ch-marker { stroke: var(--surface-1); stroke-width: 2; }
 .ch-hit { fill: transparent; }
 .ch-hit:hover { fill: var(--text-primary); fill-opacity: 0.08; }
+.ch-strip-outer { fill: var(--ordinal-1); fill-opacity: 0.5; }
+.ch-strip-inner { fill: var(--ordinal-2); fill-opacity: 0.6; }
+.ch-strip-median { stroke: var(--surface-1); stroke-width: 2; }
+.ch-you { stroke: var(--series-2); stroke-width: 2; }
+.ch-you-dot { fill: var(--series-2); stroke: var(--surface-1); stroke-width: 2; }
+.ch-youlabel {
+  fill: var(--series-2);
+  font-size: 12px;
+  font-weight: 620;
+  font-variant-numeric: tabular-nums;
+}
+.term {
+  border-bottom: 1px dotted var(--axis);
+  cursor: help;
+  text-decoration: none;
+}
+.bench { margin-bottom: 28px; }
+.bench:last-child { margin-bottom: 0; }
+.bench .head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.bench h3 { margin: 0; color: var(--text-primary); font-size: 15px; }
+.bench .summary { margin: 4px 0 0; color: var(--text-secondary); font-size: 14px; }
+.bench .summary strong { color: var(--text-primary); font-weight: 620; }
+.bench .src { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+dl.glossary { margin: 0; }
+dl.glossary dt { font-weight: 620; margin-top: 16px; }
+dl.glossary dt:first-child { margin-top: 0; }
+dl.glossary dd { margin: 4px 0 0; color: var(--text-secondary); font-size: 14px; }
+dl.glossary dd.meta { color: var(--muted); font-size: 12px; margin-top: 5px; }
 .table-wrap { overflow-x: auto; margin-top: 8px; }
 table { border-collapse: collapse; width: 100%; font-size: 13px; }
 th, td {
@@ -224,6 +254,111 @@ tbody tr:hover td { background: var(--surface-2); }
   grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
   gap: 24px;
 }
+.runs td:last-child, .runs th:last-child { white-space: normal; text-align: left; }
+.runs td:last-child { min-width: 260px; }
+.runs .verdict { color: var(--text-primary); font-weight: 620; }
+.runs .verdict::before {
+  content: '';
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 7px;
+  background: var(--axis);
+}
+.runs .verdict.good::before { background: var(--good); }
+.runs .verdict.warning::before { background: var(--warning); }
+.runs .verdict.critical::before { background: var(--critical); }
+.runs .why { color: var(--text-secondary); margin-top: 2px; }
+.todo { list-style: none; margin: 18px 0 0; padding: 0; }
+.todo li {
+  border-left: 3px solid var(--axis);
+  padding: 2px 0 2px 12px;
+  margin-bottom: 12px;
+  font-size: 14px;
+  color: var(--text-secondary);
+}
+.todo li.good { border-left-color: var(--good); }
+.todo li.warning { border-left-color: var(--warning); }
+.todo li.critical { border-left-color: var(--critical); }
+.todo strong { color: var(--text-primary); font-weight: 620; }
+.todo .count { color: var(--muted); font-size: 12px; }
+details.card > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+details.card > summary::-webkit-details-marker { display: none; }
+details.card > summary::after {
+  content: '+';
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+}
+details.card[open] > summary::after { content: '\2212'; }
+details.card > summary h2 { margin: 0; }
+details.card[open] > summary { margin-bottom: 4px; }
+.stance {
+  border-left: 3px solid var(--axis);
+  padding: 2px 0 2px 14px;
+  margin-bottom: 18px;
+}
+.stance.good { border-left-color: var(--good); }
+.stance.warning { border-left-color: var(--warning); }
+.stance.critical { border-left-color: var(--critical); }
+.stance .headline {
+  font-size: 24px;
+  font-weight: 640;
+  letter-spacing: -0.01em;
+}
+ul.why { margin: 8px 0 0; padding-left: 18px; color: var(--text-secondary); }
+ul.why li { margin-bottom: 4px; font-size: 14px; }
+.next {
+  background: var(--surface-2);
+  border-radius: 10px;
+  padding: 14px 16px;
+  margin-bottom: 18px;
+}
+.next .label {
+  color: var(--muted);
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.next .value { font-size: 18px; font-weight: 620; margin-top: 3px; }
+.next .sub { color: var(--text-secondary); font-size: 13px; margin-top: 4px; }
+ul.sessions { list-style: none; margin: 8px 0 0; padding: 0; }
+ul.sessions li {
+  border-top: 1px solid var(--grid);
+  padding: 12px 0;
+}
+ul.sessions li:last-child { border-bottom: 1px solid var(--grid); }
+ul.sessions .head { display: flex; align-items: baseline; gap: 8px; }
+ul.sessions .count { color: var(--muted); font-size: 12px; }
+ul.sessions .what { font-size: 14px; margin-top: 2px; }
+ul.sessions .why { color: var(--text-secondary); font-size: 13px; margin-top: 3px; }
+details.raw { margin-top: 18px; }
+details.raw summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-size: 13px;
+  padding: 4px 0;
+}
+.bench .verdict { margin: 2px 0 0; color: var(--text-primary); font-size: 14px; }
+.howto {
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+  background: var(--surface-2);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.howto strong { color: var(--text-primary); font-weight: 620; }
+dl.glossary dd.howto { margin-top: 8px; }
+.muted { color: var(--muted); }
 .empty { color: var(--muted); font-size: 13px; margin: 4px 0; }
 .notes { color: var(--text-secondary); font-size: 13px; }
 .notes li { margin-bottom: 6px; }
@@ -235,10 +370,25 @@ def _esc(value: object) -> str:
     return html.escape(str(value), quote=True)
 
 
-def _table(headers: list[str], rows: list[list[str]]) -> str:
+def _glossed(label: str, key: str | None) -> str:
+    """Wrap a label in a hover explanation from the glossary, when it has one."""
+    gloss = glossary.short(key) if key else ''
+    if not gloss:
+        return _esc(label)
+    return f'<span class="term" title="{_esc(gloss)}">{_esc(label)}</span>'
+
+
+def _table(
+    headers: list[str],
+    rows: list[list[str]],
+    header_keys: list[str | None] | None = None,
+) -> str:
     if not rows:
         return '<p class="empty">No data.</p>'
-    head = ''.join(f'<th>{_esc(h)}</th>' for h in headers)
+    keys = header_keys or [None] * len(headers)
+    head = ''.join(
+        f'<th>{_glossed(h, k)}</th>' for h, k in zip(headers, keys, strict=False)
+    )
     body = ''.join(
         '<tr>' + ''.join(f'<td>{cell}</td>' for cell in row) + '</tr>' for row in rows
     )
@@ -248,28 +398,55 @@ def _table(headers: list[str], rows: list[list[str]]) -> str:
     )
 
 
-def _card(title: str, blurb: str, body: str, note: str | None = None) -> str:
+def _card(
+    title: str,
+    blurb: str,
+    body: str,
+    note: str | None = None,
+    collapsed: bool = False,
+    hint: str = '',
+) -> str:
+    """One report card, open by default or folded behind a disclosure.
+
+    Args:
+        title: The card heading.
+        blurb: The lead paragraph; already-escaped HTML.
+        body: The card contents; already-escaped HTML.
+        note: Optional trailing caveat line.
+        collapsed: Render as a closed ``<details>`` instead of a section, for
+            the supporting evidence below the fold.
+        hint: Short pill next to a collapsed card's title, saying what is in it.
+
+    Returns:
+        The card markup.
+    """
     note_html = f'<p class="blurb" style="margin-top:14px">{note}</p>' if note else ''
+    if collapsed:
+        hint_html = f'<span class="pill">{_esc(hint)}</span>' if hint else ''
+        return (
+            f'<details class="card"><summary><h2>{_esc(title)}</h2>{hint_html}'
+            f'</summary><p class="blurb">{blurb}</p>{body}{note_html}</details>'
+        )
     return (
         f'<section class="card"><h2>{_esc(title)}</h2>'
         f'<p class="blurb">{blurb}</p>{body}{note_html}</section>'
     )
 
 
-def _tile(label: str, value: str, sub: str = '') -> str:
+def _tile(label: str, value: str, sub: str = '', key: str | None = None) -> str:
     sub_html = f'<div class="sub">{sub}</div>' if sub else ''
     return (
-        f'<div class="tile"><div class="label">{_esc(label)}</div>'
+        f'<div class="tile"><div class="label">{_glossed(label, key)}</div>'
         f'<div class="value">{value}</div>{sub_html}</div>'
     )
 
 
-def _delta_html(delta_pct: float | None, unit: str = '%') -> str:
+def _delta_html(delta_pct: float | None, unit: str = '%', digits: int = 1) -> str:
     if delta_pct is None:
         return ''
     cls = 'up' if delta_pct >= 0 else 'down'
     arrow = '▲' if delta_pct >= 0 else '▼'
-    return f'<span class="{cls}">{arrow} {abs(delta_pct):.1f}{unit}</span>'
+    return f'<span class="{cls}">{arrow} {abs(delta_pct):.{digits}f}{unit}</span>'
 
 
 def _insight_html(insight) -> str:
@@ -331,7 +508,64 @@ def _masthead(results: dict) -> str:
     )
 
 
-def _hero(results: dict) -> str:
+def _plan_section(results: dict) -> str:
+    """The lead: what to run over the coming week, and why that and not more."""
+    week = results.get('plan')
+    if week is None:
+        return ''
+    tier = week.tier if week.tier in _TIER_META else 'neutral'
+    reasons = ''.join(f'<li>{_esc(reason)}</li>' for reason in week.reasons)
+    why = f'<ul class="why">{reasons}</ul>' if reasons else ''
+    tiles = ''
+    if week.volume_km is not None:
+        tiles = (
+            '<div class="tiles">'
+            + _tile('This week', f'{week.volume_km:,.0f} km', 'target distance')
+            + _tile(
+                'Easy',
+                f'{week.easy_km:,.0f} km',
+                'run so it costs nothing',
+                key='easy_share',
+            )
+            + _tile('Quality', f'{week.quality_km:,.0f} km', 'the work that adapts')
+            + '</div>'
+        )
+    sessions = ''
+    if week.sessions:
+        items = ''.join(
+            f'<li><div class="head"><strong>{_esc(session.name)}</strong>'
+            f'<span class="count">×{session.count}</span></div>'
+            f'<div class="what">{_esc(session.detail)}</div>'
+            f'<div class="why">{_esc(session.note)}</div></li>'
+            for session in week.sessions
+        )
+        sessions = f'<h3>The week\'s sessions</h3><ul class="sessions">{items}</ul>'
+    body = (
+        f'<div class="stance {tier}"><div class="headline">'
+        f'{_esc(week.headline)}</div>{why}</div>'
+        f'<div class="next"><div class="label">Run next</div>'
+        f'<div class="value">{_esc(week.next_run)}</div>'
+        f'<div class="sub">{_esc(week.next_run_reason)}</div></div>'
+        f'{tiles}'
+        f'<p class="howto">{_esc(week.volume_line)}</p>'
+        f'<p class="howto">{_esc(week.intensity_line)}</p>'
+        f'{sessions}'
+        f'{_todo_html(week.fixes)}'
+    )
+    return _card(
+        'Your week',
+        'What the last four weeks of training say to run over the next seven '
+        'days: how much, how hard, and what the next session should be. '
+        'Everything below this card is the evidence for it.',
+        body,
+        note='Distances are targets, not prescriptions — a plan you can '
+        'complete beats one you abandon. Pace zones are flat-ground targets; '
+        'in heat or on hills, run the effort.',
+    )
+
+
+def _status_section(results: dict) -> str:
+    """The four numbers the plan above was decided from, and the form trend."""
     stats = results.get('headline') or {}
     perf = stats.get('perf_index')
     delta = stats.get('perf_index_delta_pct')
@@ -340,6 +574,7 @@ def _hero(results: dict) -> str:
     delta_html = _delta_html(delta)
     if delta_html:
         sub = f'{delta_html} vs the previous 10 runs · {sub}'
+    easy = stats.get('easy_share')
     tiles = [
         _tile(
             'Weekly volume',
@@ -347,50 +582,75 @@ def _hero(results: dict) -> str:
             'mean of the last 4 complete weeks',
         ),
         _tile(
-            'Total distance', f'{fmt.fmt_num(stats.get("total_km"), 0)} km', 'all runs'
+            'Easy share',
+            fmt.fmt_pct(easy * 100.0 if easy is not None else None, 0),
+            'of the last 28 days, target 80%',
+            key='easy_share',
         ),
-        _tile('VDOT', fmt.fmt_num(stats.get('vdot'), 1), 'best effort ≥ 1500 m'),
         _tile(
-            'Efficiency factor',
-            fmt.fmt_num(stats.get('ef'), 3),
-            'flat-equivalent m/min per bpm',
+            'ACWR',
+            fmt.fmt_num(stats.get('acwr'), 2),
+            'sweet spot 0.8–1.3',
+            key='acwr',
         ),
-        _tile('ACWR', fmt.fmt_num(stats.get('acwr'), 2), 'sweet spot 0.8–1.3'),
         _tile(
             'Form',
             fmt.fmt_num(stats.get('form'), 0),
             f'on fitness {fmt.fmt_num(stats.get("fitness"), 0)}',
+            key='form',
         ),
     ]
     return (
-        '<section class="card"><div class="hero">'
-        f'<div class="hero-figure"><div class="label">Performance index '
-        '(last 10 runs)</div>'
+        '<section class="card"><h2>Where you stand</h2>'
+        '<p class="blurb">The numbers the plan above was decided from.</p>'
+        '<div class="hero">'
+        f'<div class="hero-figure"><div class="label">'
+        f'{_glossed("Performance index", "perf_index")} (last 10 runs)</div>'
         f'<div class="value">{hero_value}</div><div class="sub">{sub}</div></div>'
-        '<div class="hero-aside"><div class="label">Runner type</div>'
-        f'<div>{_esc(results.get("runner_type", "unknown"))}</div></div>'
         '</div>'
         f'<div class="tiles" style="margin-top:22px">{"".join(tiles)}</div>'
         '</section>'
     )
 
 
-def _insights_section(results: dict) -> str:
+def _attention_section(results: dict) -> str:
+    """The findings that argue for a change, above the fold; the rest folded."""
     items = results.get('insights') or []
     if not items:
         return ''
-    cards = ''.join(_insight_html(i) for i in items)
-    return _card(
-        'What the data says',
-        'Findings are ordered by how much they should change what you do next. '
-        'Anything model-dependent carries its confidence tier.',
-        f'<div class="insights">{cards}</div>',
-    )
+    urgent = [
+        i for i in items if i.tier in (insights_mod.CRITICAL, insights_mod.WARNING)
+    ]
+    rest = [i for i in items if i not in urgent]
+    out = ''
+    if urgent:
+        out += _card(
+            'What needs attention',
+            'The findings that argue for a change to the plan above, most '
+            'pressing first. Anything model-dependent carries its confidence '
+            'tier.',
+            f'<div class="insights">{"".join(_insight_html(i) for i in urgent)}</div>',
+        )
+    if rest:
+        out += _card(
+            'Everything else the data found',
+            'What is working, and the context behind the numbers. Nothing here '
+            'asks for a change.',
+            f'<div class="insights">{"".join(_insight_html(i) for i in rest)}</div>',
+            collapsed=True,
+            hint=f'{len(rest)} findings',
+        )
+    return out
 
 
 def _performance_section(results: dict) -> str:
     prog = results.get('progression') or {}
     trend = prog.get('perf_trend')
+    runner = (
+        f'<p class="notes">Runner type: {_esc(results.get("runner_type"))}.</p>'
+        if results.get('runner_type')
+        else ''
+    )
     body = ''
     if trend is not None and not trend.empty:
         times = pd.to_datetime(trend['start_time_local'])
@@ -477,9 +737,11 @@ def _performance_section(results: dict) -> str:
         'by the fraction of heart-rate reserve it cost, so a hot, hilly run and '
         'a cool, flat one are comparable. Higher is better; the 5-run mean is '
         'the line to read.',
-        body,
+        body + _howto('perf_index') + runner,
         note='Best efforts are raw efforts within 10% of each standard '
         'distance, not race predictions.',
+        collapsed=True,
+        hint='trend and best efforts',
     )
 
 
@@ -585,6 +847,7 @@ def _load_section(results: dict) -> str:
                 ]
                 for row in weekly.tail(8).itertuples()
             ],
+            header_keys=[None, None, None, None, 'trimp', 'easy_share'],
         )
     if not body:
         return ''
@@ -594,6 +857,8 @@ def _load_section(results: dict) -> str:
         'duration land on one scale. Acute:chronic and the Banister model are '
         'directional at this data scale — read the shape, not the digits.',
         body,
+        collapsed=True,
+        hint='weekly volume, ACWR, fitness and fatigue',
     )
 
 
@@ -634,6 +899,8 @@ def _intensity_section(results: dict) -> str:
         'cover every run with heart-rate data; the finding above looks at the '
         'last 28 days.',
         body,
+        collapsed=True,
+        hint='where your time actually goes',
     )
 
 
@@ -656,6 +923,7 @@ def _zones_section(results: dict) -> str:
             [zone, names.get(zone, ''), fmt.fmt_pace_range(lo, hi)]
             for zone, (lo, hi) in pace_zones.items()
         ],
+        header_keys=['pace_zones', None, None],
     )
     hr_table = _table(
         ['Zone', 'Heart rate', '% HR reserve'],
@@ -663,30 +931,131 @@ def _zones_section(results: dict) -> str:
             [zone, f'{lo:.0f}–{hi:.0f} bpm', f'{i * 10 + 50}–{i * 10 + 60}%']
             for i, (zone, (lo, hi)) in enumerate(hr_zones.items())
         ],
+        header_keys=[None, None, 'hr_reserve'],
     )
     profile_tiles = ''.join(
         [
-            _tile('HR max', fmt.fmt_num(athlete.get('hr_max'), 0), 'observed maximum'),
+            _tile(
+                'HR max',
+                fmt.fmt_num(athlete.get('hr_max'), 0),
+                'observed maximum',
+                key='hr_max',
+            ),
             _tile(
                 'HR rest',
                 fmt.fmt_num(athlete.get('hr_rest'), 0),
                 '5th percentile of daily resting HR',
+                key='hr_rest',
             ),
-            _tile('VDOT', fmt.fmt_num(athlete.get('vdot'), 1), 'Daniels–Gilbert'),
+            _tile(
+                'VDOT',
+                fmt.fmt_num(athlete.get('vdot'), 1),
+                'Daniels–Gilbert',
+                key='vdot',
+            ),
         ]
     )
+    vdot_howto = (
+        _howto('vdot', 'VDOT is the number every pace zone below is cut from. ')
+        if athlete.get('vdot') is not None
+        else ''
+    )
     body = (
-        f'<div class="tiles">{profile_tiles}</div>'
+        f'<div class="tiles">{profile_tiles}</div>{vdot_howto}'
         '<div class="zone-grid" style="margin-top:20px">'
         f'<div><h3 style="margin-top:0">Pace zones (min/km)</h3>{pace_table}</div>'
         f'<div><h3 style="margin-top:0">Heart-rate zones</h3>{hr_table}</div></div>'
     )
     return _card(
-        'Athlete profile and zones',
+        'Your paces and zones',
         'Pace zones come from the Daniels–Gilbert VDOT of your best effort; HR '
         'zones are percentages of heart-rate reserve. Pace zones are flat-ground '
         'targets — in heat or on hills, run the effort, not the number.',
         body,
+    )
+
+
+def _howto(key: str, lead: str = '') -> str:
+    """The glossary's "how to move this" block for one term, if it has one."""
+    term = glossary.term(key)
+    if term is None or not term.improve:
+        return ''
+    label = glossary.improve_label(term.direction)
+    return (
+        f'<p class="howto">{lead}<strong>{_esc(label)}:</strong> '
+        f'{_esc(term.improve)}</p>'
+    )
+
+
+def _form_cell(read) -> str:
+    """The "vs recent form" cell: a signed move against the athlete's median."""
+    if read is None or read.form_direction is None:
+        return f'<span class="muted">{fmt.MISSING}</span>'
+    if read.form_direction == readouts_mod.FLAT:
+        return '<span class="muted">in line</span>'
+    return _delta_html(read.form_delta_pct, digits=0)
+
+
+def _reading_cell(read) -> str:
+    """The plain-language verdict cell: headline plus the reason behind it."""
+    if read is None:
+        return fmt.MISSING
+    cls = read.tier if read.tier in _TIER_META else 'neutral'
+    return (
+        f'<div class="verdict {cls}">{_esc(read.verdict)}</div>'
+        f'<div class="why">{_esc(read.detail)}</div>'
+    )
+
+
+def _todo_html(items) -> str:
+    """The deduplicated "what to change" list under the recent-runs table."""
+    if not items:
+        return (
+            '<p class="blurb" style="margin-top:16px">Nothing in this window '
+            'needs changing — every run was executed the way its session type '
+            'asks for.</p>'
+        )
+    rows = ''.join(
+        f'<li class="{_esc(item.tier)}"><strong>{_esc(item.verdict)}</strong> '
+        f'<span class="count">· {item.runs} of these runs</span><br>'
+        f'{_esc(item.advice)}</li>'
+        for item in items
+    )
+    return f'<h3>What to change</h3><ul class="todo">{rows}</ul>'
+
+
+def _raw_runs_table(recent) -> str:
+    """The technical twin of the recent-runs table, kept behind a disclosure."""
+    rows = [
+        [
+            fmt.fmt_date(row.start_time_local),
+            fmt.fmt_pace(row.gap_pace_s_per_km),
+            fmt.fmt_num(row.avg_hr, 0),
+            fmt.fmt_num(row.perf_index, 2),
+            fmt.fmt_num(row.ef, 3),
+            fmt.fmt_pct(row.decoupling_pct, 1),
+            _esc(row.pacing if isinstance(row.pacing, str) else fmt.MISSING),
+            fmt.fmt_num(row.trimp, 0),
+        ]
+        for row in recent.itertuples()
+    ]
+    table = _table(
+        ['Date', 'GAP', 'Avg HR', 'Perf index', 'EF', 'Decoupling', 'Pacing', 'TRIMP'],
+        rows,
+        header_keys=[
+            None,
+            'gap',
+            None,
+            'perf_index',
+            'ef',
+            'decoupling',
+            'pacing',
+            'trimp',
+        ],
+    )
+    return (
+        '<details class="raw"><summary>Show the underlying numbers for these '
+        f'runs</summary>{table}</details>'
     )
 
 
@@ -695,44 +1064,42 @@ def _runs_section(results: dict) -> str:
     if detail is None or detail.empty:
         return ''
     recent = detail.tail(int(results.get('recent_runs', 15))).iloc[::-1]
+    reads = {r.activity_id: r for r in (results.get('readouts') or [])}
     rows = []
     for row in recent.itertuples():
+        read = reads.get(str(row.activity_id))
         rows.append(
             [
                 fmt.fmt_date(row.start_time_local),
                 f'{fmt.fmt_km(row.distance_m)} km',
                 fmt.fmt_duration(row.duration_s),
                 fmt.fmt_pace(row.avg_pace_s_per_km),
-                fmt.fmt_pace(row.gap_pace_s_per_km),
-                fmt.fmt_num(row.avg_hr, 0),
-                fmt.fmt_num(row.perf_index, 2),
-                fmt.fmt_num(row.ef, 3),
-                fmt.fmt_pct(row.decoupling_pct, 1),
-                _esc(row.pacing if isinstance(row.pacing, str) else fmt.MISSING),
-                fmt.fmt_num(row.trimp, 0),
+                _esc(read.session) if read else fmt.MISSING,
+                _form_cell(read),
+                _reading_cell(read),
             ]
         )
-    body = _table(
+    table = _table(
         [
             'Date',
             'Distance',
             'Time',
             'Pace',
-            'GAP',
-            'Avg HR',
-            'Perf index',
-            'EF',
-            'Decoupling',
-            'Pacing',
-            'TRIMP',
+            'Session',
+            'vs recent form',
+            'What it says',
         ],
         rows,
+        header_keys=[None, None, None, None, 'easy_share', 'perf_index', None],
     )
+    body = f'<div class="runs">{table}</div>{_raw_runs_table(recent)}'
     return _card(
-        'Recent runs',
-        'GAP is grade-adjusted pace; EF is flat-equivalent metres per minute per '
-        'heartbeat; decoupling compares first- and second-half efficiency (under '
-        '5% is a well-paced aerobic run).',
+        'What your recent runs said',
+        'Each run read against the kind of session it was: whether it was '
+        'executed the way that session asks for, and how it compares with your '
+        'own recent form for the effort it cost. The changes these runs argue '
+        'for are in the plan at the top; the numbers behind each reading are '
+        'under the table.',
         body,
     )
 
@@ -745,6 +1112,8 @@ def _factors_section(results: dict) -> str:
             'Not enough scored runs joined to wellness days to fit the model '
             '(20 minimum).',
             '',
+            collapsed=True,
+            hint='not enough data',
         )
     imp = factors.importances
     rows = [
@@ -756,7 +1125,9 @@ def _factors_section(results: dict) -> str:
         for row in imp.itertuples()
     ]
     body = _table(
-        ['Feature', 'Elastic-net coefficient', 'Permutation importance'], rows
+        ['Feature', 'Elastic-net coefficient', 'Permutation importance'],
+        rows,
+        header_keys=[None, None, 'perm_importance'],
     )
     caveat = getattr(factors, 'caveat', None)
     return _card(
@@ -766,6 +1137,153 @@ def _factors_section(results: dict) -> str:
         'Predictive, not causal.',
         body,
         note=_esc(caveat) if caveat else None,
+        collapsed=True,
+        hint='what predicts your performance index',
+    )
+
+
+def _benchmark_html(comparison) -> str:
+    """One reference-distribution block: strip chart, table twin, and caveat."""
+    norm = comparison.norm
+    unit = f' {comparison.unit}' if comparison.unit else ''
+    column = (
+        f'{comparison.label} ({comparison.unit})'
+        if comparison.unit
+        else (comparison.label)
+    )
+    digits = 0 if comparison.unit == 'bpm' else 1
+    value_text = f'{fmt.fmt_num(comparison.value, digits)}{unit}'
+    levels = sorted(norm.percentiles.items())
+    modelled = (
+        '<span class="pill">modelled from a published mean and SD</span>'
+        if norm.modelled
+        else ''
+    )
+    direction = (
+        f'<span class="pill">{_esc(glossary.direction_phrase(norm.better))}</span>'
+    )
+    strip = sc.percentile_strip(
+        [(int(p), float(v)) for p, v in levels],
+        float(comparison.value),
+        value_label=f'you · {fmt.fmt_num(comparison.value, digits)}',
+        tick_fmt=lambda v: fmt.fmt_num(v, digits),
+        band_label=norm.cohort,
+    )
+    rows = [
+        [f'{int(p)}th percentile', fmt.fmt_num(float(v), digits)] for p, v in levels
+    ]
+    rows.append(
+        [
+            f'<strong>You ({_esc(fmt.fmt_ordinal(comparison.percentile))})</strong>',
+            f'<strong>{fmt.fmt_num(comparison.value, digits)}</strong>',
+        ]
+    )
+    table = _table(
+        ['Reference point', column],
+        rows,
+        header_keys=[None, comparison.metric],
+    )
+    return (
+        '<div class="bench"><div class="head">'
+        f'<h3>{_glossed(column, comparison.metric)}</h3>{direction}{modelled}</div>'
+        f'<p class="summary">Your {_esc(fmt.fmt_inline_label(comparison.label))} '
+        f'of <strong>{_esc(value_text)}</strong> sits '
+        f'{_esc(comparison.summary)}.</p>'
+        f'<p class="verdict">{_esc(norms.placement_verdict(comparison))}</p>'
+        f'{strip}{table}{_howto(comparison.metric)}'
+        f'<p class="src">{_esc(norm.caveat)} Source: {_esc(norm.source)}</p></div>'
+    )
+
+
+def _benchmarks_section(results: dict) -> str:
+    comparisons = results.get('benchmarks') or []
+    if not comparisons:
+        return _card(
+            'How you compare',
+            'Reference distributions are matched to an age band and sex, and '
+            'neither is recorded in the Garmin export. Re-run with '
+            '<code>--age</code> and <code>--sex</code> (for example '
+            '<code>running-analysis analyze --age 38 --sex F</code>) to place '
+            'your profile in the published distributions for runners of your '
+            'age and sex.',
+            '',
+            collapsed=True,
+            hint='needs --age and --sex',
+        )
+    blocks = ''.join(_benchmark_html(c) for c in comparisons)
+    unbenchmarked = ', '.join(
+        glossary.TERMS[k].name
+        for k in norms.unbenchmarked_metrics()
+        if k in glossary.TERMS
+    )
+    hint = (
+        ''
+        if any(c.norm.age_banded for c in comparisons)
+        else (
+            'Only the sex-specific comparisons could be built — re-run with '
+            '<code>--age</code> to add the age-banded ones. '
+        )
+    )
+    return _card(
+        'How you compare',
+        'Where your value sits in a published distribution for your age band '
+        'and sex. The wide bar spans the 10th to 90th percentile of the '
+        'reference group, the darker bar its middle half, and the orange mark '
+        'is you. A percentile on its own is ambiguous — a low resting heart '
+        'rate is good news and a low VO₂max is not — so each comparison says '
+        'which direction is the better one and what moves it.',
+        blocks,
+        note=(
+            hint
+            + 'No published population distribution exists for '
+            + _esc(unbenchmarked)
+            + ', so those are reported against their interpretation range in '
+            'the glossary instead of a percentile. Each cohort above is a '
+            'general population, not a matched group of runners — read the '
+            'caveat with the number.'
+        ),
+        collapsed=True,
+        hint='against published distributions',
+    )
+
+
+def _glossary_section(results: dict) -> str:
+    entries = glossary.entries()
+    if not entries:
+        return ''
+    parts = []
+    for term in entries:
+        unit = f' <span class="pill">{_esc(term.unit)}</span>' if term.unit else ''
+        direction = (
+            f' <span class="pill">{_esc(glossary.direction_phrase(term.direction))}'
+            '</span>'
+        )
+        parts.append(f'<dt>{_esc(term.name)}{unit}{direction}</dt>')
+        parts.append(f'<dd>{_esc(term.definition)}</dd>')
+        if term.improve:
+            label = glossary.improve_label(term.direction)
+            parts.append(
+                f'<dd class="howto"><strong>{_esc(label)}:</strong> '
+                f'{_esc(term.improve)}</dd>'
+            )
+        if term.improve_source:
+            parts.append(f'<dd class="meta">Guidance: {_esc(term.improve_source)}</dd>')
+        if term.reference:
+            parts.append(
+                f'<dd class="meta"><strong>Reference:</strong> '
+                f'{_esc(term.reference)}</dd>'
+            )
+        if term.source:
+            parts.append(f'<dd class="meta">Source: {_esc(term.source)}</dd>')
+    return _card(
+        'What the terms mean',
+        'Every metric this report prints, in plain language: what it measures, '
+        'which way is the better way for it to move, and what actually moves '
+        'it. Dotted labels elsewhere on the page show the short version on '
+        'hover.',
+        f'<dl class="glossary">{"".join(parts)}</dl>',
+        collapsed=True,
+        hint=f'{len(entries)} terms',
     )
 
 
@@ -789,25 +1307,33 @@ def render_html_report(results: dict) -> str:
     """Render the full report page.
 
     Args:
-        results: The analysis result bundle. Recognised keys: ``headline``,
-            ``runner_type``, ``insights``, ``athlete``, ``detail``, ``weekly``,
+        results: The analysis result bundle. Recognised keys: ``plan``,
+            ``headline``, ``runner_type``, ``insights``, ``athlete``,
+            ``detail``, ``weekly``,
             ``intensity``, ``zone_seconds``, ``progression``, ``best_efforts``,
-            ``training_load``, ``factors``, ``caveats``, ``generated_at``,
-            ``recent_runs``. Every section renders only if its data is present.
+            ``training_load``, ``factors``, ``benchmarks``, ``readouts``,
+            ``caveats``, ``generated_at``, ``recent_runs``. Every section
+            renders only if its data is present.
 
     Returns:
         A complete HTML document.
     """
     sections = [
         _masthead(results),
-        _hero(results),
-        _insights_section(results),
+        # the decision first, then the evidence for it, in the order an athlete
+        # needs it: what to run, how that was decided, what the last runs said,
+        # the paces to run at — and only then the supporting analysis
+        _plan_section(results),
+        _status_section(results),
+        _attention_section(results),
+        _runs_section(results),
+        _zones_section(results),
         _performance_section(results),
         _load_section(results),
         _intensity_section(results),
-        _zones_section(results),
-        _runs_section(results),
+        _benchmarks_section(results),
         _factors_section(results),
+        _glossary_section(results),
         _method_section(results),
     ]
     stats = results.get('headline') or {}

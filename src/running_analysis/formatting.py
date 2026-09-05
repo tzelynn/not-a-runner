@@ -84,6 +84,42 @@ def fmt_pct(value: float | None, digits: int = 0) -> str:
     return f'{value:.{digits}f}%'
 
 
+def fmt_ordinal(value: float | None) -> str:
+    """Format a rank as an English ordinal, e.g. ``'1st'``, ``'42nd'``.
+
+    Args:
+        value: The rank; rounded to the nearest integer.
+
+    Returns:
+        The ordinal, or the missing placeholder.
+    """
+    if _is_missing(value):
+        return MISSING
+    n = int(round(value))
+    if 10 <= abs(n) % 100 <= 20:
+        suffix = 'th'
+    else:
+        suffix = {1: 'st', 2: 'nd', 3: 'rd'}.get(abs(n) % 10, 'th')
+    return f'{n}{suffix}'
+
+
+def fmt_inline_label(label: str) -> str:
+    """Lower-case a display name for mid-sentence use, preserving acronyms.
+
+    Args:
+        label: A metric's display name, e.g. ``'Max heart rate'`` or ``'VDOT'``.
+
+    Returns:
+        The name as it should read inside a sentence.
+    """
+    if not label:
+        return label
+    first = label.split(' ')[0]
+    if len(first) > 1 and first.isupper():
+        return label
+    return label[0].lower() + label[1:]
+
+
 def fmt_date(value: object) -> str:
     """Format a timestamp-ish value as ``YYYY-MM-DD``, best effort."""
     if value is None:

@@ -51,3 +51,23 @@ def test_missing_is_a_single_placeholder_for_nan_and_none():
 def test_fmt_num_never_prints_negative_zero():
     assert fmt.fmt_num(-0.0001, 3) == '0.000'
     assert fmt.fmt_num(-0.0, 1) == '0.0'
+
+
+def test_fmt_ordinal_uses_the_right_english_suffix():
+    assert fmt.fmt_ordinal(1) == '1st'
+    assert fmt.fmt_ordinal(2) == '2nd'
+    assert fmt.fmt_ordinal(3) == '3rd'
+    assert fmt.fmt_ordinal(4) == '4th'
+    assert fmt.fmt_ordinal(11) == '11th'  # the teens are all 'th'
+    assert fmt.fmt_ordinal(12) == '12th'
+    assert fmt.fmt_ordinal(13) == '13th'
+    assert fmt.fmt_ordinal(21) == '21st'
+    assert fmt.fmt_ordinal(78.4) == '78th'
+    assert fmt.fmt_ordinal(None) == fmt.MISSING
+
+
+def test_fmt_inline_label_keeps_acronyms_but_lowers_sentences():
+    assert fmt.fmt_inline_label('Max heart rate') == 'max heart rate'
+    assert fmt.fmt_inline_label('VDOT') == 'VDOT'
+    assert fmt.fmt_inline_label('TRIMP') == 'TRIMP'
+    assert fmt.fmt_inline_label('') == ''

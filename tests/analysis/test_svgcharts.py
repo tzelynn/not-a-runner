@@ -117,3 +117,49 @@ def test_share_bar_drops_empty_segments_and_empty_state():
     html = sc.share_bar([('Easy', 1.0, 'var(--ordinal-1)'), ('Hard', 0.0, 'x')])
     assert 'Hard' not in html
     assert 'No heart-rate zone data' in sc.share_bar([])
+
+
+def _levels():
+    return [(10, 26.8), (25, 31.9), (50, 37.8), (75, 45.0), (90, 52.1)]
+
+
+def test_percentile_strip_draws_the_bands_the_median_and_the_athlete():
+    svg = sc.percentile_strip(
+        _levels(), 45.0, value_label='you · 45.0', tick_fmt=lambda v: f'{v:.1f}'
+    )
+    assert svg.startswith('<svg viewBox="0 0 760')
+    assert 'class="ch-strip-outer"' in svg
+    assert 'class="ch-strip-inner"' in svg
+    assert 'class="ch-strip-median"' in svg
+    assert 'class="ch-you-dot"' in svg
+    assert 'you · 45.0' in svg
+    # every published percentile is labelled, in value and in rank
+    for pct, value in _levels():
+        assert f'{value:.1f}' in svg
+        assert f'>{pct}th<' in svg
+
+
+def test_percentile_strip_stays_inside_its_viewbox():
+    svg = sc.percentile_strip(
+        _levels(), 60.0, value_label='you · 60.0', tick_fmt=lambda v: f'{v:.0f}'
+    )
+    height = int(re.search(r'<svg viewBox="0 0 760 (\d+)"', svg).group(1))
+    ys = [float(y) for y in re.findall(r'y[12]?="([0-9.]+)"', svg)]
+    assert max(ys) <= height
+    assert min(ys) >= 0
+
+
+def test_percentile_strip_places_an_out_of_range_value_on_the_axis():
+    low = sc.percentile_strip(
+        _levels(), 10.0, value_label='you', tick_fmt=lambda v: f'{v:.0f}'
+    )
+    marker = float(re.search(r'<circle cx="([0-9.]+)"', low).group(1))
+    band_x = float(re.search(r'class="ch-strip-outer"', low) and
+                   re.search(r'<rect x="([0-9.]+)"', low).group(1))
+    assert marker < band_x  # drawn left of the published range, not clipped onto it
+
+
+def test_percentile_strip_needs_at_least_two_points():
+    assert 'No reference distribution' in sc.percentile_strip(
+        [(50, 30.0)], 30.0, value_label='you', tick_fmt=str
+    )

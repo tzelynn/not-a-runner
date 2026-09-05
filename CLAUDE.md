@@ -122,24 +122,29 @@ orchestration, and everything between them is a pure metric module.
 | `progression.py` | `progression_metrics` → `perf_trend` (chronological perf_index + 5-run rolling mean) and `pace_duration_curve` (best `avg_speed_mps` per standard distance bucket, matched within 10%); `best_efforts` adds the run each bucket's best came from. |
 | `factors.py` | `attribute_factors` → `FactorResult`: elastic-net (`ElasticNetCV`) over `TimeSeriesSplit` CV plus permutation importance, with Spearman collinearity clustering and a hard predictor cap. |
 | `runs.py` | `run_detail_table` — the single pass over the streams: one row per run with GAP, perf index, TRIMP, EF, decoupling, HR drift, pacing strategy and time in each HR zone (`hr_zone_seconds`). `perf_table_from_details` / `daily_trimp_from_details` derive what the rest of the pipeline used to recompute. |
+| `readouts.py` | `run_readouts` → one plain-language `RunReadout` per run: the session type (`Easy`/`Long easy`/`Steady`/`Hard`), a tiered verdict judged against what that session asks for, the comparison with the athlete's own recent form, and the one change that would improve the next one. `advice_summary` collapses a window's advice by verdict. |
 | `insights.py` | `derive_insights` → ranked `Insight(key, title, detail, action, tier, confidence)` findings, plus the aggregates they share with the charts (`weekly_summary`, `intensity_shares`, `zone_totals`, `headline_stats`). |
-| `formatting.py` | Presentation-only value formatting: `fmt_pace` (min/km), `fmt_pace_range`, `fmt_duration`, `fmt_km`, `fmt_pct`. `None`/NaN → `MISSING` (an em dash). |
-| `svgcharts.py` | Hand-built inline SVG: `line_chart` (multi-series, bands, dots mode, `<title>` hover), `column_chart`, `share_bar`, `nice_ticks`. Colours are CSS custom properties, never literals. |
-| `html_report.py` | `write_html_report(results, out_dir)` — the standalone `report.html`: inline CSS + SVG, light/dark palettes, insight cards, charts each paired with a table. |
+| `plan.py` | `build_week_plan` → `WeekPlan`: the report's lead section. Collapses the frames above into one decision — a `build`/`hold`/`ease` stance with the numbers behind it, a weekly volume and 80/20 intensity target, a `Session` menu sized from the athlete's own run frequency and priced in their pace zones, the single next run, and the recurring fixes from `advice_summary`. Measures nothing new; every threshold is an existing `AnalysisConfig` field. |
+| `glossary.py` | One `Term` per metric the report prints: name, unit, hover gloss, definition, `direction` (which way is better), `improve` (what actually moves it) + `improve_source`, published reference range, citation. `reference=None` means the literature has no threshold, not that one was forgotten. `direction_phrase` / `improve_label` render the two new fields. |
+| `norms.py` | The ONLY module that compares the athlete to other people: published percentile distributions by age band and sex (VO₂max/VDOT, HRmax, resting HR), `percentile_of`, `compare`, `placement_verdict` (which direction is favourable, in one sentence), `profile_comparisons`. Tables carry their own citation, cohort caveat, `modelled` and `age_banded` flags. |
+| `formatting.py` | Presentation-only value formatting: `fmt_pace` (min/km), `fmt_pace_range`, `fmt_duration`, `fmt_km`, `fmt_pct`, `fmt_ordinal`, `fmt_inline_label`. `None`/NaN → `MISSING` (an em dash). |
+| `svgcharts.py` | Hand-built inline SVG: `line_chart` (multi-series, bands, dots mode, `<title>` hover), `column_chart`, `share_bar`, `percentile_strip`, `nice_ticks`. Colours are CSS custom properties, never literals. |
+| `html_report.py` | `write_html_report(results, out_dir)` — the standalone `report.html`: inline CSS + SVG, light/dark palettes, the "Your week" plan card, insight cards, charts each paired with a table, the "How you compare" percentile strips and the glossary. `_card(..., collapsed=True)` renders a section as a folded `<details>`; everything below the zones uses it. |
 | `charts.py` | `save_line_chart` — headless matplotlib (Agg) → PNG. Used by the markdown report only. |
-| `reports.py` | `write_report(results, out_dir, cfg)` — assembles `report.md` (pipe tables, paces in min/km) and writes each result frame out as a companion CSV. |
-| `cli.py` | `run_analysis(...)` orchestration + `main()` argparse entrypoint (`analyze --data-dir --out-dir`). |
+| `reports.py` | `write_report(results, out_dir, cfg)` — assembles `report.md` (pipe tables, paces in min/km, same section order as the HTML twin) and writes each result frame out as a companion CSV. Long per-day/per-run frames are written and named, not dumped into the prose. |
+| `cli.py` | `run_analysis(...)` orchestration + `main()` argparse entrypoint (`analyze --data-dir --out-dir --age --sex`). `--age`/`--sex` build the `AnalysisConfig` via `dataclasses.replace`. |
 | `__main__.py` | `sys.exit(main())`. |
 
 `run_analysis` is the whole pipeline in order: load CSVs → `derive_profile` →
 `run_detail_table` (one stream pass) → perf table + per-day TRIMP → ACWR +
 fitness-fatigue → `progression_metrics` + `best_efforts` → critical-speed runner
-typing → factor attribution → `derive_insights` + `headline_stats` → PNG chart →
+typing → factor attribution → `derive_insights` + `headline_stats` →
+`run_readouts` → `build_week_plan` → `norms.profile_comparisons` → PNG chart →
 `write_html_report` → `write_report`. The HTML report is written first so the
 markdown twin can link to it.
 
 Tests mirror modules: `tests/` covers `garmin_export` (36 tests),
-`tests/analysis/` covers `running_analysis` (137). Pure logic is unit-tested
+`tests/analysis/` covers `running_analysis` (279). Pure logic is unit-tested
 against fixtures; network is exercised via injected fakes (no real API in the
 suite).
 
@@ -202,6 +207,50 @@ suite).
 - **Every chart has a table twin.** No value may be reachable only by hovering.
 - **`report.html` stays self-contained** — inline CSS, inline SVG, no external
   requests, no base64 images.
+- **Every printed metric has a glossary `Term`.** Hover text at the point of
+  use plus a full entry in "What the terms mean". A term needs a `source`; a
+  `reference` range only when the literature actually publishes one.
+- **Every term says which way is better and what moves it.** `Term.direction`
+  is four-state — `higher` / `lower` / `target` (there is a range, not an
+  extreme: ACWR, easy share, pace zones, pacing) / `neither` (a dose, a
+  position or individual variation) — and `Term.improve` says what actually
+  moves it, headed by `improve_label(direction)`. For a `neither` metric that
+  text says there is nothing to chase rather than implying a target. Where a
+  term is also benchmarked, its `direction` must equal the `Norm.better` of its
+  distribution; `test_glossary` asserts it. Training guidance that does not
+  come from the definition's citation carries its own `improve_source`.
+- **A percentile never ships without its direction.** `norms.placement_verdict`
+  prints which way is favourable and where that leaves the athlete, because a
+  20th-percentile resting heart rate is good news and a 20th-percentile VO₂max
+  is not. For `better='neither'` it says the placement is a placement, not a
+  ranking, and makes no fitness claim.
+- **The report leads with the decision, not the measurements.** Section order
+  is plan → evidence → reference: `Your week` (the `WeekPlan`), `Where you
+  stand` (only the numbers the stance was decided from), the `warning`/
+  `critical` insights, the recent-runs readings, the pace zones those sessions
+  are run at, then the supporting analysis and the glossary. Everything from
+  the supporting analysis down is a folded `_card(..., collapsed=True)` — that
+  is presentation only, so nothing may be *omitted* because it is folded, and
+  every value still has its table twin. A new finding goes where it changes a
+  decision, not at the top because it is new.
+- **The plan is derived, never prescribed from thin air.** `plan.py` reads the
+  frames the pipeline already produced; a stance the numbers cannot decide is
+  `hold`, a week with no complete history gets no volume target, and sessions
+  print without paces rather than inventing zones. Adding a session type means
+  adding a config field with a spec citation, the same rule as the metric
+  modules.
+- **The recent-runs table reads the run; the numbers sit behind it.** Each row
+  is a `RunReadout` — session type, tiered verdict, why, and the one change
+  worth making — with GAP/EF/decoupling/TRIMP moved into a `<details>`
+  disclosure (HTML) or a second table (markdown). Judge a run against what its
+  session type asks for, never against a universal standard, and give a run
+  with no usable zone time an explicit "not enough data" rather than a verdict.
+- **Population comparisons only where a distribution is published.** `norms.py`
+  is the sole place the athlete is compared to anyone else, and its cohort
+  caveat + citation travel with the number the way a confidence tier does.
+  Metrics with no published distribution (perf index, EF, TRIMP, ACWR,
+  decoupling) get the glossary's interpretation range, never an invented
+  percentile.
 
 ### Both
 
@@ -288,6 +337,28 @@ suite).
   otherwise pad 8% below the minimum and draw a `-50 TRIMP` gridline), and thins
   hover targets to `MAX_HIT_TARGETS` per series — without that the 460-day daily
   frames alone pushed `report.html` past 350 KB.
+- **`norms` percentiles clamp to 1-99 and flag extrapolation.** The published
+  tables stop at the 10th and 90th; `percentile_of` extrapolates with the
+  outermost segment's slope but clamps, and `Comparison.extrapolated` makes the
+  report say the figure is an extrapolation. Don't widen the tails — they are
+  not in the source.
+- **`Norm.better` is tri-state (`higher`/`lower`/`neither`), not a bool.** Max
+  heart rate is individual variation, not fitness: it is placed positionally
+  and must make no fitness claim. A bool forces a wrong direction on it.
+- **Reference distributions need `cfg.age`/`cfg.sex`, which the Garmin export
+  does not contain.** With them unset the section renders an empty state naming
+  `--age`/`--sex` rather than disappearing, and `run_analysis` adds a caveat
+  naming exactly which half is missing. `resting_hr_norm` needs only sex, so a
+  partial section is the normal no-age result.
+- **The distribution strip's geometry is bounded by its viewBox.** `bar_y =
+  height - 54` leaves room for the value tick *and* the percentile label below
+  it; shrinking the height without moving `bar_y` pushes the labels outside the
+  viewBox, where they silently vanish. `tests/analysis/test_svgcharts.py` has a
+  bounds test — keep it.
+- **Glossary prose is report text, so it collides with report assertions.** The
+  D′ entry deliberately says "speed bias"/"endurance bias" rather than
+  "speed-leaning"/"endurance-leaning", because `test_cli` asserts the latter
+  never appear when the critical-speed fit is unclassified.
 - **`pandas` must stay >= 2.3 while `requires-python` is `>=3.14`.** 2.2.3 has
   no cp314 wheel; installers build it from source and that build segfaults in
   `pd.date_range`, taking out every analysis module that touches a date index
@@ -303,15 +374,21 @@ suite).
 
 ### Analysis (under `data/analysis/`, gitignored)
 
-`report.html` (the report to read: hero stats, ranked insights with actions,
-performance/load/intensity charts, zones in min/km, recent runs, factors,
-caveats), `report.md` (the plain-text twin — same content as pipe tables),
+`report.html` (the report to read, in the order a runner needs it: the week to
+run — stance, volume and intensity targets, the session menu with paces, the
+next run and the changes worth making — then the numbers that decided it, the
+findings that ask for a change, the recent runs read in plain language, the
+pace and HR zones, and, folded away, the performance/load/intensity charts,
+how you compare to published distributions for your age band and sex, factor
+attribution, a glossary of every term and the caveats), `report.md` (the
+plain-text twin — same order as pipe tables, with the per-day and per-run
+frames left to the CSVs beside it),
 `factor_importances.csv`, `progression_<name>.csv`, `training_load_<name>.csv`,
 `run_detail.csv`, `weekly_summary.csv`, and `perf_trend.png`.
 
 ## Status / known follow-ups
 
-- Fully unit-tested (173 tests: 36 export + 137 analysis).
+- Fully unit-tested (315 tests: 36 export + 279 analysis).
 - **`garmin_export` has not yet been run against a real Garmin account** — the
   flattener field names are based on documented `garminconnect` shapes and
   should be validated on the first authenticated run. Candidates to confirm
@@ -320,7 +397,7 @@ caveats), `report.md` (the plain-text twin — same content as pipe tables),
   `temperature_c` (performance index) and `split_type`, so those three are
   provisional inputs to the report as well — the caveat list says so.
 - `running_analysis/` predates ruff being applied to it: **~76 lint violations
-  in `src/running_analysis/`, 97 repo-wide** (double quotes, missing docstrings,
+  in `src/running_analysis/`, 108 repo-wide** (double quotes, missing docstrings,
   long lines), all in the pre-ruff modules — the report/insights modules added
   since are clean. `garmin_export/` is clean. Worth a dedicated formatting pass
   — don't mix it into a feature change (and note `ruff format src/running_analysis/`

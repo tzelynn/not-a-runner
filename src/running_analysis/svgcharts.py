@@ -431,3 +431,101 @@ def share_bar(segments: list[tuple[str, float, str]]) -> str:
         )
     parts.append('</ul>')
     return ''.join(parts)
+
+
+def percentile_strip(
+    levels: list[tuple[int, float]],
+    value: float,
+    *,
+    value_label: str,
+    tick_fmt,
+    band_label: str = 'reference range',
+    height: int = 112,
+) -> str:
+    """Render a reference distribution as a strip with the athlete marked on it.
+
+    The published percentiles are drawn on a value axis: the outer band spans
+    the extreme pair, the inner band the interquartile pair, a rule marks the
+    median, and the athlete's own value is marked and labelled above.
+
+    Args:
+        levels: ``(percentile, value)`` pairs, at least two, any order.
+        value: The athlete's value, placed on the same axis.
+        value_label: Text for the athlete's marker, e.g. ``'you · 47.2'``.
+        tick_fmt: Formatter applied to each axis tick value.
+        band_label: Hover text for the outer band.
+        height: SVG height in pixels.
+
+    Returns:
+        SVG markup, or an empty-state note when there is nothing to draw.
+    """
+    points = sorted(levels)
+    if len(points) < 2:
+        return '<p class="empty">No reference distribution.</p>'
+    values = [v for _, v in points]
+    lo_v, hi_v = min(values + [value]), max(values + [value])
+    pad = (hi_v - lo_v) * 0.08 or 1.0
+    lo_v, hi_v = lo_v - pad, hi_v + pad
+
+    left, right = float(PAD_LEFT), float(WIDTH - PAD_RIGHT)
+    # leaves room below the bar for the value tick and its percentile label
+    bar_y, bar_h = height - 54.0, 20.0
+
+    def x_of(v: float) -> float:
+        return _scale(v, lo_v, hi_v, left, right)
+
+    out = [
+        f'<svg viewBox="0 0 {WIDTH} {height}" class="chart" '
+        f'role="img" preserveAspectRatio="xMidYMid meet">'
+    ]
+    outer_lo, outer_hi = points[0], points[-1]
+    out.append(
+        f'<rect x="{x_of(outer_lo[1]):.1f}" y="{bar_y:.1f}" '
+        f'width="{max(1.0, x_of(outer_hi[1]) - x_of(outer_lo[1])):.1f}" '
+        f'height="{bar_h:.1f}" rx="3" class="ch-strip-outer">'
+        f'<title>{_esc(band_label)}: {outer_lo[0]}th–{outer_hi[0]}th percentile'
+        f'</title></rect>'
+    )
+    inner = [p for p in points if outer_lo[0] < p[0] < outer_hi[0]]
+    if len(inner) >= 2:
+        i_lo, i_hi = inner[0], inner[-1]
+        out.append(
+            f'<rect x="{x_of(i_lo[1]):.1f}" y="{bar_y:.1f}" '
+            f'width="{max(1.0, x_of(i_hi[1]) - x_of(i_lo[1])):.1f}" '
+            f'height="{bar_h:.1f}" rx="3" class="ch-strip-inner">'
+            f'<title>middle half: {i_lo[0]}th–{i_hi[0]}th percentile</title></rect>'
+        )
+    median = next((v for p, v in points if p == 50), None)
+    if median is not None:
+        out.append(
+            f'<line x1="{x_of(median):.1f}" y1="{bar_y:.1f}" '
+            f'x2="{x_of(median):.1f}" y2="{bar_y + bar_h:.1f}" '
+            f'class="ch-strip-median"><title>median (50th): '
+            f'{_esc(tick_fmt(median))}</title></line>'
+        )
+    for pct, v in points:
+        cx = x_of(v)
+        out.append(
+            f'<text x="{cx:.1f}" y="{bar_y + bar_h + 15:.1f}" class="ch-tick" '
+            f'text-anchor="middle">{_esc(tick_fmt(v))}</text>'
+        )
+        out.append(
+            f'<text x="{cx:.1f}" y="{bar_y + bar_h + 28:.1f}" class="ch-tick" '
+            f'text-anchor="middle" opacity="0.7">{pct}th</text>'
+        )
+    mx = x_of(value)
+    out.append(
+        f'<line x1="{mx:.1f}" y1="{bar_y - 12:.1f}" x2="{mx:.1f}" '
+        f'y2="{bar_y + bar_h + 2:.1f}" class="ch-you" />'
+    )
+    out.append(
+        f'<circle cx="{mx:.1f}" cy="{bar_y + bar_h / 2:.1f}" r="5" '
+        f'class="ch-you-dot"><title>{_esc(value_label)}</title></circle>'
+    )
+    anchor = 'start' if mx < left + 60 else ('end' if mx > right - 60 else 'middle')
+    out.append(
+        f'<text x="{mx:.1f}" y="{bar_y - 18:.1f}" class="ch-youlabel" '
+        f'text-anchor="{anchor}">{_esc(value_label)}</text>'
+    )
+    out.append('</svg>')
+    return ''.join(out)
