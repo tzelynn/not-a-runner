@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import loaders, athlete, load, trends, factors, progression, reports, charts
-from . import runs, insights, html_report
+from . import runs, insights, html_report, norms, readouts, plan
 from .config import DEFAULTS, AnalysisConfig
 
 
@@ -128,22 +128,55 @@ def run_analysis(
         logger(f"ERROR insights: {exc}")
         errors += 1
 
+    # plain-language reading of each run (never raises: pure frame arithmetic)
+    run_reads = readouts.run_readouts(detail, profile, cfg)
+
+    # the coming week, derived from everything above (best-effort: the report
+    # still leads with the status panel if the plan cannot be built)
+    week_plan = None
+    try:
+        week_plan = plan.build_week_plan(detail, training_load, profile, run_reads, cfg)
+    except Exception as exc:  # noqa: BLE001
+        logger(f"ERROR week plan: {exc}")
+        errors += 1
+
+    # population comparisons (only where a published distribution exists for
+    # the configured age band and sex; omitted entirely otherwise)
+    benchmarks = norms.profile_comparisons(profile, cfg)
+
     caveats = [
         "Performance factors are predictive, not causal (small n, confounded wellness).",
         "ACWR and Banister fitness-fatigue are exploratory/descriptive at this data scale.",
         "temperature_c, avg_stride_length_cm, split_type are provisional export fields.",
         "Pace zones are flat-ground targets; in heat or on hills, run the effort.",
     ]
+    if benchmarks:
+        caveats.append(
+            "Reference distributions describe general populations, not matched "
+            "cohorts of runners; each comparison carries its own caveat."
+        )
+    if norms.age_band(cfg.age) is None:
+        caveats.append(
+            "No age-banded comparison: pass --age (20-79) to place your fitness "
+            "in the published distribution for your age group."
+        )
+    if norms.normalize_sex(cfg.sex) is None:
+        caveats.append(
+            "No sex-specific comparison: pass --sex M or --sex F."
+        )
     results = {
         "factors": factor_result,
         "progression": prog,
         "best_efforts": best_efforts,
         "training_load": training_load,
         "runner_type": runner_type,
+        "benchmarks": benchmarks,
         "caveats": caveats,
         "chart_paths": chart_paths,
         "detail": detail,
         "insights": found,
+        "readouts": run_reads,
+        "plan": week_plan,
         "headline": headline,
         "recent_runs": cfg.report_recent_runs,
         "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -175,11 +208,27 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("analyze", help="Run the full analysis and write a report.")
     p.add_argument("--data-dir", default="data")
     p.add_argument("--out-dir", default="data/analysis")
+    p.add_argument(
+        "--age",
+        type=int,
+        default=None,
+        help="Age in years; unlocks the age-banded reference distributions.",
+    )
+    p.add_argument(
+        "--sex",
+        choices=["M", "F", "m", "f"],
+        default=DEFAULTS.sex,
+        help="Sex; selects the TRIMP coefficients and the reference distributions.",
+    )
     args = parser.parse_args(argv)
 
+    from dataclasses import replace
     from datetime import date
 
-    summary = run_analysis(args.data_dir, args.out_dir, today=date.today().isoformat())
+    cfg = replace(DEFAULTS, age=args.age, sex=args.sex.upper())
+    summary = run_analysis(
+        args.data_dir, args.out_dir, today=date.today().isoformat(), cfg=cfg
+    )
     print(f"HTML report written to {summary['report_html']}")
     print(f"Markdown report written to {summary['report']}")
     return 0

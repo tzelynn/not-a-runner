@@ -12,6 +12,8 @@ from pathlib import Path
 import pandas as pd
 
 from . import formatting as fmt
+from . import glossary, norms
+from . import readouts as readouts_mod
 from .config import DEFAULTS, AnalysisConfig
 
 _PACE_ZONE_PURPOSE = {
@@ -58,7 +60,20 @@ def _frame_table(df: pd.DataFrame, max_rows: int) -> list[str]:
     return out
 
 
+def _howto_lines(key: str, lead: str = '') -> list[str]:
+    """The glossary's "how to move this" line for one term, if it has one."""
+    term = glossary.term(key)
+    if term is None or not term.improve:
+        return []
+    label = glossary.improve_label(term.direction)
+    lines = [f'{lead}**{label}:** {term.improve}', '']
+    if term.improve_source:
+        lines += [f'_Guidance: {term.improve_source}_', '']
+    return lines
+
+
 def _athlete_lines(athlete: dict) -> list[str]:
+    """The zones the plan's sessions are run in, and the profile behind them."""
     hr_max, hr_rest, vdot = (
         athlete.get('hr_max'),
         athlete.get('hr_rest'),
@@ -68,7 +83,7 @@ def _athlete_lines(athlete: dict) -> list[str]:
     pace_zones = athlete.get('pace_zones') or {}
     if not any((hr_max, hr_rest, vdot, hr_zones, pace_zones)):
         return []
-    lines = ['## Athlete Profile', '']
+    lines = ['## Your Paces and Zones', '']
     rows = []
     if hr_max is not None:
         rows.append(['HR max', f'{fmt.fmt_num(hr_max, 0)} bpm'])
@@ -78,6 +93,10 @@ def _athlete_lines(athlete: dict) -> list[str]:
         rows.append(['VDOT', fmt.fmt_num(vdot, 1)])
     lines += _md_table(['Metric', 'Value'], rows)
     lines.append('')
+    if vdot is not None:
+        lines += _howto_lines(
+            'vdot', 'VDOT is the number every pace zone below is cut from. '
+        )
     if pace_zones:
         lines += ['### Pace zones (min/km)', '']
         lines += _md_table(
@@ -98,11 +117,116 @@ def _athlete_lines(athlete: dict) -> list[str]:
     return lines
 
 
-def _insight_lines(results: dict) -> list[str]:
-    items = results.get('insights') or []
+def _benchmark_lines(results: dict) -> list[str]:
+    """Render the reference-distribution comparisons as markdown."""
+    comparisons = results.get('benchmarks') or []
+    lines = ['## How You Compare', '']
+    if not comparisons:
+        lines += [
+            'Reference distributions are matched to an age band and sex, and '
+            'neither is in the Garmin export. Re-run with `--age` and `--sex` '
+            '(e.g. `running-analysis analyze --age 38 --sex F`) to place your '
+            'profile in the published distributions.',
+            '',
+        ]
+        return lines
+    for comparison in comparisons:
+        norm = comparison.norm
+        unit = f' {comparison.unit}' if comparison.unit else ''
+        column = (
+            f'{comparison.label} ({comparison.unit})'
+            if comparison.unit
+            else comparison.label
+        )
+        digits = 0 if comparison.unit == 'bpm' else 1
+        lines.append(f'### {column}')
+        lines.append('')
+        lines.append(
+            f'Your {fmt.fmt_inline_label(comparison.label)} of '
+            f'{fmt.fmt_num(comparison.value, digits)}{unit} sits '
+            f'{comparison.summary}.'
+        )
+        lines.append('')
+        lines.append(
+            f'**Which way is better:** {glossary.direction_phrase(norm.better)}. '
+            f'{norms.placement_verdict(comparison)}'
+        )
+        lines.append('')
+        rows = [
+            [f'{int(pct)}th percentile', fmt.fmt_num(float(value), digits)]
+            for pct, value in sorted(norm.percentiles.items())
+        ]
+        rows.append(
+            [
+                f'**You ({fmt.fmt_ordinal(comparison.percentile)})**',
+                f'**{fmt.fmt_num(comparison.value, digits)}**',
+            ]
+        )
+        lines += _md_table(['Reference point', column], rows)
+        lines.append('')
+        lines += _howto_lines(comparison.metric)
+        modelled = (
+            ' Percentiles are modelled from a published mean and SD.'
+            if norm.modelled
+            else ''
+        )
+        lines.append(f'_Cohort: {norm.cohort}.{modelled} {norm.caveat}_')
+        lines.append('')
+        lines.append(f'_Source: {norm.source}_')
+        lines.append('')
+    unbenchmarked = ', '.join(
+        glossary.TERMS[key].name
+        for key in norms.unbenchmarked_metrics()
+        if key in glossary.TERMS
+    )
+    lines.append(
+        f'_No published population distribution exists for {unbenchmarked}; '
+        'those carry an interpretation range in the glossary instead._'
+    )
+    lines.append('')
+    if not any(c.norm.age_banded for c in comparisons):
+        lines.append(
+            '_Only the sex-specific comparisons could be built — re-run with '
+            '`--age` to add the age-banded ones._'
+        )
+        lines.append('')
+    return lines
+
+
+def _glossary_lines() -> list[str]:
+    """Render the full glossary of technical terms as markdown."""
+    lines = [
+        '## What the Terms Mean',
+        '',
+        'What each metric measures, which way is the better way for it to move, '
+        'and what actually moves it.',
+        '',
+    ]
+    for term in glossary.entries():
+        unit = f' ({term.unit})' if term.unit else ''
+        direction = glossary.direction_phrase(term.direction)
+        lines.append(f'**{term.name}{unit}** _({direction})_ — {term.definition}')
+        if term.improve:
+            lines.append('')
+            lines.append(f'_{glossary.improve_label(term.direction)}:_ {term.improve}')
+        if term.improve_source:
+            lines.append('')
+            lines.append(f'_Guidance: {term.improve_source}_')
+        if term.reference:
+            lines.append('')
+            lines.append(f'_Reference: {term.reference}_')
+        if term.source:
+            lines.append('')
+            lines.append(f'_Source: {term.source}_')
+        lines.append('')
+    return lines
+
+
+def _insight_block(items: list, heading: str, blurb: str) -> list[str]:
+    """One group of findings under its own heading."""
     if not items:
         return []
-    lines = ['## Key Insights', '']
+    lines = [f'## {heading}', '', blurb, '']
     for insight in items:
         tier = insight.tier.upper()
         suffix = (
@@ -117,29 +241,151 @@ def _insight_lines(results: dict) -> list[str]:
     return lines
 
 
+def _insight_lines(results: dict) -> list[str]:
+    """Findings that argue for a change first, the rest of them after."""
+    items = results.get('insights') or []
+    if not items:
+        return []
+    urgent = [i for i in items if i.tier in ('critical', 'warning')]
+    rest = [i for i in items if i not in urgent]
+    return _insight_block(
+        urgent,
+        'What Needs Attention',
+        'The findings that argue for a change to the plan above, most pressing '
+        'first. Anything model-dependent carries its confidence tier.',
+    ) + _insight_block(
+        rest,
+        'Everything Else the Data Found',
+        'What is working, and the context behind the numbers. Nothing here asks '
+        'for a change.',
+    )
+
+
+def _plan_lines(results: dict) -> list[str]:
+    """The lead section: what to run over the coming week, and why."""
+    week = results.get('plan')
+    if week is None:
+        return []
+    lines = [
+        '## Your Week',
+        '',
+        'What the last four weeks of training say to run over the next seven '
+        'days. Everything below this section is the evidence for it.',
+        '',
+        f'### {week.headline}',
+        '',
+    ]
+    lines += [f'- {reason}' for reason in week.reasons]
+    lines.append('')
+    lines += [f'**Run next:** {week.next_run}', '', week.next_run_reason, '']
+    lines += [f'**Volume:** {week.volume_line}', '']
+    lines += [f'**Intensity:** {week.intensity_line}', '']
+    if week.sessions:
+        lines += ["### The Week's Sessions", '']
+        lines += _md_table(
+            ['Session', 'How many', 'What to run', 'What it is for'],
+            [[s.name, f'x{s.count}', s.detail, s.note] for s in week.sessions],
+        )
+        lines.append('')
+    lines += ['### What to Change', '']
+    if week.fixes:
+        lines += [
+            f'- **{item.verdict}** ({item.runs} of your recent runs) — {item.advice}'
+            for item in week.fixes
+        ]
+    else:
+        lines.append(
+            '_Nothing in the recent window needs changing — every run was '
+            'executed the way its session type asks for._'
+        )
+    lines += [
+        '',
+        '_Distances are targets, not prescriptions. Pace zones are flat-ground '
+        'targets; in heat or on hills, run the effort._',
+        '',
+    ]
+    return lines
+
+
+def _status_lines(results: dict) -> list[str]:
+    """The handful of numbers the plan was decided from."""
+    stats = results.get('headline') or {}
+    if not stats:
+        return []
+    easy = stats.get('easy_share')
+    rows = [
+        [
+            'Performance index (last 10 runs)',
+            fmt.fmt_num(stats.get('perf_index'), 2),
+            'grade- and heat-neutralised speed per unit of HR reserve',
+        ],
+        [
+            'Weekly volume',
+            f'{fmt.fmt_num(stats.get("weekly_km"), 1)} km',
+            'mean of the last 4 complete weeks',
+        ],
+        [
+            'Easy share',
+            fmt.fmt_pct(easy * 100.0 if easy is not None else None, 0),
+            'of the last 28 days, target 80%',
+        ],
+        ['ACWR', fmt.fmt_num(stats.get('acwr'), 2), 'sweet spot 0.8-1.3'],
+        [
+            'Form',
+            fmt.fmt_num(stats.get('form'), 0),
+            f'on fitness {fmt.fmt_num(stats.get("fitness"), 0)}',
+        ],
+    ]
+    delta = stats.get('perf_index_delta_pct')
+    lines = ['## Where You Stand', '']
+    if delta is not None:
+        lines += [
+            f'Performance index is {fmt.fmt_signed(delta, 1, "%")} against the '
+            'previous 10 runs.',
+            '',
+        ]
+    lines += _md_table(['Metric', 'Value', 'What it is'], rows)
+    lines.append('')
+    return lines
+
+
+def _form_cell(read) -> str:
+    """The "vs recent form" cell: a signed move against the athlete's median."""
+    if read is None or read.form_direction is None:
+        return fmt.MISSING
+    if read.form_direction == readouts_mod.FLAT:
+        return 'in line'
+    return fmt.fmt_signed(read.form_delta_pct, 0, '%')
+
+
 def _recent_runs_lines(results: dict, cfg: AnalysisConfig) -> list[str]:
+    """Recent runs as a plain-language reading, then the numbers behind it."""
     detail = results.get('detail')
     if detail is None or detail.empty:
         return []
     recent = detail.tail(cfg.report_recent_runs).iloc[::-1]
-    rows = [
-        [
-            fmt.fmt_date(row.start_time_local),
-            f'{fmt.fmt_km(row.distance_m)} km',
-            fmt.fmt_duration(row.duration_s),
-            fmt.fmt_pace(row.avg_pace_s_per_km),
-            fmt.fmt_pace(row.gap_pace_s_per_km),
-            fmt.fmt_num(row.avg_hr, 0),
-            fmt.fmt_num(row.perf_index, 2),
-            fmt.fmt_num(row.ef, 3),
-            fmt.fmt_pct(row.decoupling_pct, 1),
-            str(row.pacing) if isinstance(row.pacing, str) else fmt.MISSING,
-            fmt.fmt_num(row.trimp, 0),
-        ]
-        for row in recent.itertuples()
-    ]
-    return [
-        '## Recent Runs',
+    reads = {r.activity_id: r for r in (results.get('readouts') or [])}
+    rows = []
+    for row in recent.itertuples():
+        read = reads.get(str(row.activity_id))
+        rows.append(
+            [
+                fmt.fmt_date(row.start_time_local),
+                f'{fmt.fmt_km(row.distance_m)} km',
+                fmt.fmt_duration(row.duration_s),
+                fmt.fmt_pace(row.avg_pace_s_per_km),
+                read.session if read else fmt.MISSING,
+                _form_cell(read),
+                f'**{read.verdict}** — {read.detail}' if read else fmt.MISSING,
+            ]
+        )
+    lines = [
+        '## What Your Recent Runs Said',
+        '',
+        'Each run read against the kind of session it was: whether it was '
+        'executed the way that session asks for, and how it compares with your '
+        'own recent form for the effort it cost. The changes these runs argue '
+        'for are in the plan at the top.',
         '',
         *_md_table(
             [
@@ -147,76 +393,94 @@ def _recent_runs_lines(results: dict, cfg: AnalysisConfig) -> list[str]:
                 'Distance',
                 'Time',
                 'Pace',
-                'GAP',
-                'Avg HR',
-                'Perf index',
-                'EF',
-                'Decoupling',
-                'Pacing',
-                'TRIMP',
+                'Session',
+                'vs recent form',
+                'What it says',
             ],
             rows,
         ),
         '',
     ]
-
-
-def write_report(results: dict, out_dir: Path, cfg: AnalysisConfig = DEFAULTS) -> Path:
-    """Write ``report.md`` and the companion CSVs.
-
-    Args:
-        results: The analysis result bundle (see ``cli.run_analysis``).
-        out_dir: Output directory; created if missing.
-        cfg: Analysis configuration (row caps for the tables).
-
-    Returns:
-        The path of the markdown report.
-    """
-    out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    lines: list[str] = ['# Running Analysis Report', '']
-    lines.append(f'**Runner type:** {results.get("runner_type", "unknown")}')
+    lines += ['### The Numbers Behind Them', '']
+    lines += _md_table(
+        ['Date', 'GAP', 'Avg HR', 'Perf index', 'EF', 'Decoupling', 'Pacing', 'TRIMP'],
+        [
+            [
+                fmt.fmt_date(row.start_time_local),
+                fmt.fmt_pace(row.gap_pace_s_per_km),
+                fmt.fmt_num(row.avg_hr, 0),
+                fmt.fmt_num(row.perf_index, 2),
+                fmt.fmt_num(row.ef, 3),
+                fmt.fmt_pct(row.decoupling_pct, 1),
+                str(row.pacing) if isinstance(row.pacing, str) else fmt.MISSING,
+                fmt.fmt_num(row.trimp, 0),
+            ]
+            for row in recent.itertuples()
+        ],
+    )
     lines.append('')
+    return lines
 
-    lines += _insight_lines(results)
-    lines += _athlete_lines(results.get('athlete') or {})
 
-    lines.append('## Factors')
-    lines.append('')
-    factors = results.get('factors')
-    if factors is not None:
-        lines.append(
-            f'Cross-validated R^2: {factors.cv_r2_mean:.2f} '
-            f'(+/- {factors.cv_r2_std:.2f})'
+def _progression_lines(results: dict, out_dir: Path, cfg: AnalysisConfig) -> list[str]:
+    """Best efforts and the progression frames, kept short; the CSVs hold the rest."""
+    lines = ['## Performance and Progression', '']
+    best = results.get('best_efforts')
+    if best is not None and not best.empty:
+        lines += ['### Best effort at each standard distance', '']
+        lines += _md_table(
+            ['Distance', 'Best pace', 'Time', 'Actual distance', 'Date'],
+            [
+                [
+                    f'{int(row.distance_bucket_m / 1000)} km',
+                    fmt.fmt_pace(row.pace_s_per_km),
+                    fmt.fmt_duration(row.duration_s),
+                    f'{fmt.fmt_km(row.distance_m)} km',
+                    fmt.fmt_date(row.start_time_local),
+                ]
+                for row in best.itertuples()
+            ],
         )
         lines.append('')
-        lines += _frame_table(factors.importances, cfg.report_table_rows)
-        factors.importances.to_csv(out_dir / 'factor_importances.csv', index=False)
-    else:
-        lines.append('_Not enough data to attribute factors._')
-    lines.append('')
-
-    lines.append('## Progression')
-    lines.append('')
+    written = []
     for name, df in (results.get('progression') or {}).items():
-        lines.append(f'### {name}')
-        lines.append('')
-        lines += _frame_table(df, cfg.report_table_rows)
         df.to_csv(out_dir / f'progression_{name}.csv', index=False)
-        lines.append('')
+        written.append(f'progression_{name}.csv')
+    if 'pace_duration_curve' in (results.get('progression') or {}):
+        curve = results['progression']['pace_duration_curve']
+        if curve is not None and not curve.empty:
+            lines += ['### Pace-duration curve', '']
+            lines += _frame_table(curve, cfg.report_table_rows)
+            lines.append('')
+    if written:
+        lines += [
+            '_Per-run progression data: ' + ', '.join(f'`{n}`' for n in written) + '._',
+            '',
+        ]
+    return lines
 
-    lines.append('## Training Load')
-    lines.append('')
+
+def _training_load_lines(
+    results: dict, out_dir: Path, cfg: AnalysisConfig
+) -> list[str]:
+    """The week-by-week table and the load state; the daily series stay in CSV."""
+    lines = ['## Training Load', '']
+    written = []
     for name, df in (results.get('training_load') or {}).items():
-        lines.append(f'### {name}')
-        lines.append('')
-        lines += _frame_table(df, cfg.report_table_rows)
         df.to_csv(out_dir / f'training_load_{name}.csv', index=False)
-        lines.append('')
-
+        written.append(f'training_load_{name}.csv')
     weekly = results.get('weekly')
+    if not written and (weekly is None or weekly.empty):
+        lines += ['_Not enough heart-rate data to model training load._', '']
+        return lines
+    lines += [
+        'TRIMP weights every minute by heart-rate reserve, so intensity and '
+        'duration land on one scale. Acute:chronic and the Banister model are '
+        'directional at this data scale — read the shape, not the digits.',
+        '',
+    ]
     if weekly is not None and not weekly.empty:
-        lines += ['## Weekly Summary', '']
+        lines += ['### Recent weeks', '']
         lines += _md_table(
             ['Week of', 'Runs', 'Distance', 'Time', 'TRIMP', 'Easy share'],
             [
@@ -235,8 +499,67 @@ def write_report(results: dict, out_dir: Path, cfg: AnalysisConfig = DEFAULTS) -
         )
         weekly.to_csv(out_dir / 'weekly_summary.csv', index=False)
         lines.append('')
+    if written:
+        lines += ['_Daily series: ' + ', '.join(f'`{n}`' for n in written) + '._', '']
+    return lines
 
+
+def _factor_lines(results: dict, out_dir: Path, cfg: AnalysisConfig) -> list[str]:
+    """Which wellness features track the performance index, with the caveat."""
+    lines = ['## What Predicts Your Performance', '']
+    factors = results.get('factors')
+    if factors is None:
+        lines += [
+            '_Not enough scored runs joined to wellness days to fit the '
+            'model (20 minimum)._',
+            '',
+        ]
+        return lines
+    lines += [
+        f'Elastic net over daily wellness features, cross-validated on '
+        f'time-ordered splits: R^2 = {factors.cv_r2_mean:.2f} '
+        f'(+/- {factors.cv_r2_std:.2f}). Predictive, not causal.',
+        '',
+    ]
+    lines += _frame_table(factors.importances, cfg.report_table_rows)
+    factors.importances.to_csv(out_dir / 'factor_importances.csv', index=False)
+    lines.append('')
+    caveat = getattr(factors, 'caveat', None)
+    if caveat:
+        lines += [f'_{caveat}_', '']
+    return lines
+
+
+def write_report(results: dict, out_dir: Path, cfg: AnalysisConfig = DEFAULTS) -> Path:
+    """Write ``report.md`` and the companion CSVs.
+
+    The order is the HTML report's order: the decision for the coming week
+    first, then the evidence behind it, and the reference material last. Long
+    per-day and per-run series are written as CSVs and pointed at rather than
+    dumped into the prose.
+
+    Args:
+        results: The analysis result bundle (see ``cli.run_analysis``).
+        out_dir: Output directory; created if missing.
+        cfg: Analysis configuration (row caps for the tables).
+
+    Returns:
+        The path of the markdown report.
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = ['# Running Analysis Report', '']
+
+    lines += _plan_lines(results)
+    lines += _status_lines(results)
+    lines += _insight_lines(results)
     lines += _recent_runs_lines(results, cfg)
+    lines += _athlete_lines(results.get('athlete') or {})
+    lines += _progression_lines(results, out_dir, cfg)
+    lines += _training_load_lines(results, out_dir, cfg)
+    lines += _benchmark_lines(results)
+    lines += _factor_lines(results, out_dir, cfg)
+
     detail = results.get('detail')
     if detail is not None and not detail.empty:
         detail.to_csv(out_dir / 'run_detail.csv', index=False)
@@ -252,7 +575,11 @@ def write_report(results: dict, out_dir: Path, cfg: AnalysisConfig = DEFAULTS) -
         )
         lines.append('')
 
+    lines += _glossary_lines()
+
     lines.append('## Caveats')
+    lines.append('')
+    lines.append(f'**Runner type:** {results.get("runner_type", "unknown")}')
     lines.append('')
     for c in results.get('caveats') or []:
         lines.append(f'- {c}')

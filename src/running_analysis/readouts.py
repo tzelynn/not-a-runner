@@ -1,0 +1,402 @@
+"""Plain-language readings of individual runs.
+
+The per-run table can print GAP, EF, decoupling, TRIMP and a performance index
+and still leave the athlete to work out what they mean together. This module
+does that reading instead: for each run it names the session, says whether it
+was executed well and why, places it against the athlete's own recent form, and
+gives the one change that would improve the next one.
+
+Nothing here recomputes a metric — every reading is derived from the run detail
+frame and the athlete profile. A run whose stream cannot support the metrics
+gets a neutral "not enough data" reading rather than an invented one, and every
+threshold lives in ``AnalysisConfig``.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+import pandas as pd
+
+from . import formatting as fmt
+from .athlete import AthleteProfile
+from .config import DEFAULTS, AnalysisConfig
+from .insights import CRITICAL, GOOD, NEUTRAL, WARNING
+
+EASY = 'Easy'
+LONG_EASY = 'Long easy'
+STEADY = 'Steady'
+HARD = 'Hard'
+UNCLASSIFIED = 'Unclassified'
+
+BETTER = 'better'
+FLAT = 'in line'
+WORSE = 'below'
+
+
+@dataclass(frozen=True)
+class RunReadout:
+    """What one run says, in the athlete's language.
+
+    Attributes:
+        activity_id: The run this reads.
+        session: ``Easy`` / ``Long easy`` / ``Steady`` / ``Hard``, or
+            ``Unclassified`` when no heart-rate zone time was recorded.
+        tier: ``good`` / ``warning`` / ``critical`` / ``neutral``, matching the
+            insight tiers so the report colours them the same way.
+        verdict: Short headline for the run, e.g. ``'Easy run done easy'``.
+        detail: One or two sentences on what the numbers imply, including the
+            comparison against recent form when there is one.
+        advice: The single change that would improve the next run of this kind,
+            or ``None`` when the run was executed well.
+        form_delta_pct: Performance index against the median of the preceding
+            runs, in percent, or ``None`` when the run was not scored or there
+            is no baseline yet.
+        form_direction: ``better`` / ``in line`` / ``below``, or ``None``.
+    """
+
+    activity_id: str
+    session: str
+    tier: str
+    verdict: str
+    detail: str
+    advice: str | None
+    form_delta_pct: float | None
+    form_direction: str | None
+
+
+@dataclass(frozen=True)
+class AdviceItem:
+    """One recurring change, and how many recent runs asked for it.
+
+    Attributes:
+        verdict: The verdict the runs shared.
+        runs: How many of the runs read carried it.
+        advice: What to do about it.
+        tier: The tier of the verdict, for the status colour.
+    """
+
+    verdict: str
+    runs: int
+    advice: str
+    tier: str
+
+
+def _num(value) -> float | None:
+    """Coerce a frame cell to a float, mapping NaN and blanks to ``None``."""
+    if value is None:
+        return None
+    try:
+        out = float(value)
+    except TypeError, ValueError:
+        return None
+    return out if math.isfinite(out) else None
+
+
+def _shares(row) -> dict[str, float] | None:
+    """Fraction of zone-classified time that was easy / moderate / hard."""
+    parts = {key: _num(row.get(f'{key}_s')) for key in ('easy', 'moderate', 'hard')}
+    total = sum(v for v in parts.values() if v is not None)
+    if total <= 0:
+        return None
+    return {key: (value or 0.0) / total for key, value in parts.items()}
+
+
+def classify_session(row, cfg: AnalysisConfig = DEFAULTS) -> str:
+    """Name the kind of session a run was, from its time-in-zone split.
+
+    Args:
+        row: One row of the run detail frame (anything with ``.get``).
+        cfg: Analysis configuration.
+
+    Returns:
+        One of ``Easy``, ``Long easy``, ``Steady``, ``Hard`` or
+        ``Unclassified``.
+    """
+    shares = _shares(row)
+    if shares is None:
+        return UNCLASSIFIED
+    if shares['hard'] >= cfg.readout_hard_share:
+        return HARD
+    if shares['easy'] >= cfg.easy_share_target:
+        duration = _num(row.get('duration_s')) or 0.0
+        return LONG_EASY if duration >= cfg.long_run_min_s else EASY
+    if shares['moderate'] >= cfg.grey_zone_share_warn:
+        return STEADY
+    return EASY
+
+
+def _form(
+    perf_index: float | None, baseline: list[float], cfg: AnalysisConfig
+) -> tuple[float | None, str | None]:
+    """Compare a run's performance index against the preceding runs' median."""
+    if perf_index is None or len(baseline) < 3:
+        return None, None
+    window = baseline[-cfg.trend_window_runs :]
+    median = float(pd.Series(window).median())
+    if not math.isfinite(median) or median == 0:
+        return None, None
+    delta = (perf_index - median) / abs(median) * 100.0
+    if abs(delta) < cfg.readout_form_delta_pct:
+        return delta, FLAT
+    return delta, (BETTER if delta > 0 else WORSE)
+
+
+def _form_sentence(delta: float | None, direction: str | None, n: int) -> str:
+    """One sentence placing a run against the athlete's own recent form."""
+    if direction is None or delta is None:
+        return ''
+    if direction == FLAT:
+        return (
+            f' For the effort it cost, it sits in line with your last {n} runs '
+            f'({delta:+.0f}%).'
+        )
+    if direction == BETTER:
+        return (
+            f' For the effort it cost, it was {abs(delta):.0f}% better than the '
+            f'median of your last {n} runs — the same heart rate bought more '
+            'speed.'
+        )
+    return (
+        f' For the effort it cost, it was {abs(delta):.0f}% below the median of '
+        f'your last {n} runs; one run is weather and sleep, but watch it if the '
+        'next few read the same.'
+    )
+
+
+def _easy_reading(row, session, profile, cfg):
+    """Verdict for a run that was mostly spent below the moderate zone."""
+    shares = _shares(row) or {'easy': 0.0}
+    zone = (profile.pace_zones or {}).get('E')
+    gap = _num(row.get('gap_pace_s_per_km'))
+    decoupling = _num(row.get('decoupling_pct'))
+    duration = _num(row.get('duration_s')) or 0.0
+    if zone and gap is not None:
+        bound = zone[0] * (1.0 - cfg.easy_pace_tolerance_pct / 100.0)
+        if gap < bound:
+            return (
+                WARNING,
+                'Run too hard for an easy day',
+                (
+                    f'Grade-adjusted {fmt.fmt_pace(gap)} is faster than the top '
+                    f'of your easy zone ({fmt.fmt_pace(zone[0])}), so this cost '
+                    'recovery it did not need to.'
+                ),
+                (
+                    f'Hold easy days to {fmt.fmt_pace_range(*zone)}. The aerobic '
+                    'benefit is the same and it leaves the quality days intact.'
+                ),
+            )
+    if (
+        duration >= cfg.long_run_min_s
+        and decoupling is not None
+        and decoupling > cfg.decoupling_threshold_pct
+    ):
+        return (
+            WARNING,
+            'Faded over the second half',
+            (
+                f'Efficiency dropped {decoupling:.1f}% from the first half to '
+                f'the second, against the {cfg.decoupling_threshold_pct:.0f}% '
+                'reference — the aerobic system was working past its steady '
+                'state by the end.'
+            ),
+            (
+                'Start the long run a zone slower, take carbohydrate from about '
+                'an hour in, and build the distance in steps of roughly 10%.'
+            ),
+        )
+    easy_pct = shares['easy'] * 100.0
+    tail = (
+        f' Decoupling of {decoupling:.1f}% says the effort held to the end.'
+        if decoupling is not None
+        else ''
+    )
+    label = 'long run' if session == LONG_EASY else 'easy run'
+    return (
+        GOOD,
+        f'Aerobic {label} done properly',
+        f'{easy_pct:.0f}% of the time stayed below the moderate zone.{tail}',
+        None,
+    )
+
+
+def _steady_reading(row, profile, cfg):
+    """Verdict for a run that lived in the moderate grey zone."""
+    shares = _shares(row) or {'moderate': 0.0}
+    threshold = (profile.pace_zones or {}).get('T')
+    target = (
+        f' either slow it into Z1–Z2, or commit and run it as a threshold block '
+        f'at {fmt.fmt_pace_range(*threshold)}'
+        if threshold
+        else ' either slow it into Z1–Z2, or commit and run it at threshold pace'
+    )
+    return (
+        WARNING,
+        'Stuck in the moderate middle',
+        (
+            f'{shares["moderate"] * 100:.0f}% of the time sat in Z3 — hard '
+            'enough to cost recovery, easy enough to miss both the aerobic '
+            'adaptation of an easy run and the threshold stimulus of a hard '
+            'one.'
+        ),
+        f'Pick a side on this session:{target}.',
+    )
+
+
+def _hard_reading(row, cfg):
+    """Verdict for a session with a real share of time at Z4 or above."""
+    shares = _shares(row) or {'hard': 0.0}
+    decoupling = _num(row.get('decoupling_pct'))
+    pacing = row.get('pacing')
+    hard_pct = shares['hard'] * 100.0
+    if shares['hard'] >= cfg.readout_all_hard_share:
+        return (
+            WARNING,
+            'Hard from start to finish',
+            (
+                f'{hard_pct:.0f}% of the run sat at Z4–Z5. That is not a session '
+                'with hard work in it, it is a run that was hard throughout — it '
+                'costs the recovery of a quality day without the concentrated '
+                'stimulus that earns it.'
+            ),
+            (
+                'Frame the hard work: easy warm-up, a defined block at the target '
+                'effort, easy cool-down. The easy parts are what make the hard '
+                'part repeatable.'
+            ),
+        )
+    if pacing == 'positive':
+        return (
+            WARNING,
+            'Quality session faded in the second half',
+            (
+                f'{hard_pct:.0f}% of the time was at Z4–Z5, but the second half '
+                'was slower than the first: the session started faster than it '
+                'could be held.'
+            ),
+            (
+                'Start the next one 10–15 s/km slower than felt right. A session '
+                'you finish at the same pace you began is worth more than a fast '
+                'first rep.'
+            ),
+        )
+    if decoupling is not None and decoupling > cfg.decoupling_threshold_pct * 2:
+        return (
+            NEUTRAL,
+            'Hard session, efficiency drifted',
+            (
+                f'{hard_pct:.0f}% of the time at Z4–Z5 with {decoupling:.1f}% '
+                'decoupling. Intervals decouple by design, so read this as the '
+                'cost of the session rather than as a fault in it.'
+            ),
+            None,
+        )
+    return (
+        GOOD,
+        'Quality session held together',
+        (
+            f'{hard_pct:.0f}% of the time was at Z4–Z5 and the pace held across '
+            'both halves — the session did the job it was there for.'
+        ),
+        None,
+    )
+
+
+def _unclassified_reading():
+    """Verdict for a run with no heart-rate zone time to read."""
+    return (
+        NEUTRAL,
+        'Not enough data to read this run',
+        (
+            'No heart-rate zone time was recorded, so the effort cannot be '
+            'classified and the run is left out of the intensity totals.'
+        ),
+        'Wear the heart-rate strap or watch for this kind of run to score it.',
+    )
+
+
+def run_readouts(
+    detail: pd.DataFrame,
+    profile: AthleteProfile,
+    cfg: AnalysisConfig = DEFAULTS,
+) -> list[RunReadout]:
+    """Read every run in the detail frame in plain language.
+
+    Args:
+        detail: Per-run detail frame from ``runs.run_detail_table``, in
+            chronological order.
+        profile: Athlete profile; supplies the pace zones the easy-day and
+            threshold advice is written against.
+        cfg: Analysis configuration.
+
+    Returns:
+        One ``RunReadout`` per row, in frame order. Empty for an empty frame.
+    """
+    if detail is None or detail.empty:
+        return []
+    out: list[RunReadout] = []
+    baseline: list[float] = []
+    for _, row in detail.iterrows():
+        session = classify_session(row, cfg)
+        if session == UNCLASSIFIED:
+            tier, verdict, text, advice = _unclassified_reading()
+        elif session == HARD:
+            tier, verdict, text, advice = _hard_reading(row, cfg)
+        elif session == STEADY:
+            tier, verdict, text, advice = _steady_reading(row, profile, cfg)
+        else:
+            tier, verdict, text, advice = _easy_reading(row, session, profile, cfg)
+        perf = _num(row.get('perf_index'))
+        delta, direction = _form(perf, baseline, cfg)
+        text += _form_sentence(
+            delta, direction, min(len(baseline), cfg.trend_window_runs)
+        )
+        if perf is not None:
+            baseline.append(perf)
+        out.append(
+            RunReadout(
+                activity_id=str(row.get('activity_id')),
+                session=session,
+                tier=tier,
+                verdict=verdict,
+                detail=text,
+                advice=advice,
+                form_delta_pct=delta,
+                form_direction=direction,
+            )
+        )
+    return out
+
+
+def advice_summary(readouts: list[RunReadout]) -> list[AdviceItem]:
+    """Collapse the per-run advice into the changes worth making.
+
+    Args:
+        readouts: The readings to summarise, typically the recent window.
+
+    Returns:
+        One ``AdviceItem`` per distinct verdict that carried advice, most
+        frequent first, ties broken by first appearance. Empty when every run
+        in the window was executed well.
+    """
+    order: list[str] = []
+    seen: dict[str, AdviceItem] = {}
+    for item in readouts:
+        if not item.advice:
+            continue
+        if item.verdict not in seen:
+            order.append(item.verdict)
+            seen[item.verdict] = AdviceItem(item.verdict, 0, item.advice, item.tier)
+        current = seen[item.verdict]
+        seen[item.verdict] = AdviceItem(
+            current.verdict,
+            current.runs + 1,
+            current.advice,
+            CRITICAL if CRITICAL in (current.tier, item.tier) else current.tier,
+        )
+    return sorted(
+        (seen[v] for v in order),
+        key=lambda a: (-a.runs, order.index(a.verdict)),
+    )

@@ -708,7 +708,7 @@ def headline_stats(
     Returns:
         Mapping of stat key -> value (``None`` where not scored): run count,
         date span, total distance, recent weekly distance, performance index and
-        its trend, VDOT, ACWR, and form.
+        its trend, VDOT, ACWR, form, and the recent easy-time share.
     """
     stats: dict[str, object] = {}
     t = _times(detail).dropna()
@@ -750,4 +750,8 @@ def headline_stats(
     )
     ef = pd.to_numeric(detail['ef'], errors='coerce').dropna()
     stats['ef'] = float(ef.iloc[-n:].mean()) if len(ef) else None
+    end = t.max() if len(t) else None
+    recent = _window(detail, cfg.plan_window_days, end) if end is not None else detail
+    shares = intensity_shares(recent) or intensity_shares(detail)
+    stats['easy_share'] = shares.get('easy') if shares else None
     return stats

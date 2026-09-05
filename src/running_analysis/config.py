@@ -71,6 +71,19 @@ class AnalysisConfig:
     rhr_baseline_days: int = 28            # wellness window for the resting-HR baseline
     rhr_elevated_bpm: float = 3.0          # bpm over baseline that flags fatigue
 
+    # Per-run readout — the plain-language reading of each recent run.
+    readout_hard_share: float = 0.15       # Z4+Z5 share that makes a session "hard"
+    readout_all_hard_share: float = 0.60   # Z4+Z5 share with no easy frame left
+    readout_form_delta_pct: float = 3.0    # perf-index move vs recent median to call
+
+    # Weekly plan — the session structure of a week. Daniels' Running Formula
+    # (quality days separated by easy days; T and I are the two quality types)
+    # and Seiler 2010 for how much of the week is easy.
+    plan_window_days: float = 28.0         # window the plan reads recent training over
+    plan_quality_per_week: int = 2         # quality sessions in a normal week
+    plan_quality_when_easing: int = 1      # ... when the stance is to back off
+    plan_long_run_share: float = 0.30      # long run as a fraction of weekly volume
+
     # Report presentation.
     report_recent_runs: int = 15           # rows in the recent-runs table
     report_table_rows: int = 20            # rows per markdown companion table
