@@ -253,6 +253,13 @@ git commit -m "feat: predict race time from an ensemble of Daniels, Riegel, CS a
 
 **Algorithm** — spec §"`projection.py`".
 
+**Control for intensity.** `fitness.vdot_series` is biased low *and rises with
+intensity* — a true VDOT-50 runner reads ~44 off an easy run and ~48 off a threshold
+run (measured in Task 3). Left alone, a block of hard sessions would read as a fitness
+gain. The design matrix must therefore carry `hr_frac` as a covariate alongside
+`fitness` and `fatigue`, so the intensity effect is absorbed rather than attributed.
+Test it: a series whose only change is session mix must not produce a rising projection.
+
 **Gotchas to respect:** `load.fitness_fatigue` is O(n²) — call it once per tau pair (9 calls), never inside the CV loop. `df.attrs` does not survive `reset_index()`, so keep the frames indexed and read `attrs` before any reset. Use `pd.Timedelta(n, unit='D')`, never `pd.Timedelta(days=n)` or `'28D'` (numpy 2.5 DeprecationWarning, a failure under `-W error`).
 
 - [ ] **Step 1: Write the failing test**
