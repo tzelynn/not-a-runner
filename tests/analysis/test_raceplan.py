@@ -436,3 +436,29 @@ def test_the_plan_carries_its_confidence_tier():
     plan = _plan()
     assert plan.confidence in ('modelled', 'trend', 'insufficient')
     assert plan.prediction.confidence
+
+
+def test_time_off_never_projects_more_fitness_than_training_through():
+    # Banister's fatigue term clears fast enough that a short break can look
+    # like a taper and project a FASTER race. That is the model being used
+    # outside what it was fitted on, and the detraining literature flatly
+    # contradicts it. No week away may ever project above the same week trained.
+    steady = _plan(race_in_weeks=14)
+    away = _plan(race_in_weeks=14, windows=[_window(6, weeks=2)])
+
+    for trained, rested in zip(steady.weeks, away.weeks, strict=True):
+        assert rested.vdot <= trained.vdot + 1e-9, rested.week_start
+    assert away.prediction.time_s > steady.prediction.time_s
+
+
+def test_a_two_week_break_costs_what_the_literature_says_it_costs():
+    steady = _plan(race_in_weeks=14)
+    away = _plan(race_in_weeks=14, windows=[_window(6, weeks=2)])
+    end_of_break = max(i for i, w in enumerate(away.weeks) if w.inactive)
+
+    before = steady.weeks[end_of_break].vdot
+    after = away.weeks[end_of_break].vdot
+    lost_pct = (before - after) / before * 100.0
+
+    # Mujika & Padilla: 4-7% of VO2max over two to three weeks off
+    assert 3.0 <= lost_pct <= 8.0

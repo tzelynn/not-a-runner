@@ -483,7 +483,12 @@ def _project(
             future = _future_load(trimps, daily.index[-1], today)
             projected = projection_mod.project(fit, daily, future, cfg)
             if projected is not None and len(projected) >= weeks:
-                return projected.iloc[:weeks].reset_index(drop=True), 'modelled'
+                projected = projection_mod.apply_detraining(
+                    projected.iloc[:weeks].reset_index(drop=True),
+                    _days_off(inactive),
+                    cfg,
+                )
+                return projected, 'modelled'
 
     if not series.empty:
         # The observed trend happened under the historical load, so what
@@ -495,14 +500,18 @@ def _project(
             if baseline
             else None
         )
-        off = {week: 7.0 for week in range(1, weeks + 1) if inactive[week - 1]}
         trend = projection_mod.trend_projection(
-            series, weeks, off, cfg, load_ratio_by_week=ratios
+            series, weeks, _days_off(inactive), cfg, load_ratio_by_week=ratios
         )
         if trend is not None:
             return trend, 'trend'
 
     return projection_mod.hold_projection(profile.vdot, weeks, cfg), 'insufficient'
+
+
+def _days_off(inactive: list[bool]) -> dict[int, float]:
+    """1-based week number -> days not training, for the weeks that are off."""
+    return {week: 7.0 for week, away in enumerate(inactive, start=1) if away}
 
 
 def _recent_weekly_trimp(daily: pd.Series | None, days: int = 28) -> float | None:

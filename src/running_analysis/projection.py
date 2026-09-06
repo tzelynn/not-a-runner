@@ -502,3 +502,70 @@ def _frame(rows: list[dict], confidence: str) -> pd.DataFrame:
     frame = pd.DataFrame(rows, columns=PROJECTION_COLUMNS)
     frame.attrs['confidence'] = confidence
     return frame
+
+
+def apply_detraining(
+    projected: pd.DataFrame,
+    inactive_days_by_week: dict[int, float],
+    cfg: AnalysisConfig = DEFAULTS,
+) -> pd.DataFrame:
+    """Cap a projection by what a break empirically costs.
+
+    The impulse-response model was fitted on an athlete who kept training, and
+    over a genuine break its fast-decaying fatigue term can make time off look
+    like a taper — two weeks away projecting a faster race than two weeks of
+    training. That is an artefact of extrapolating the model outside the
+    behaviour it was fitted on, and it is contradicted by direct measurement:
+    two to three weeks of cessation costs 4-7% of VO2max.
+
+    So where the two disagree, the more pessimistic one wins. Break weeks are
+    capped at the empirical decay from the fitness held when the break started,
+    and the shortfall is carried into the weeks after it, decaying away over as
+    many weeks as the break lasted.
+
+    Args:
+        projected: A projection frame from any tier.
+        inactive_days_by_week: 1-based week number -> days not training.
+        cfg: Analysis configuration.
+
+    Returns:
+        The projection, capped. Unchanged when no week is inactive.
+    """
+    if projected is None or projected.empty or not inactive_days_by_week:
+        return projected
+
+    out = projected.copy()
+    values = out['vdot'].to_numpy(dtype=float).copy()
+    at_break_start: float | None = None
+    days_off = 0.0
+    break_weeks = 0
+    deficit = 0.0
+    recovering = 0
+
+    for i in range(len(values)):
+        off = float(inactive_days_by_week.get(i + 1, 0.0) or 0.0)
+        if off > 0:
+            if at_break_start is None:
+                at_break_start = values[i - 1] if i else values[i]
+                days_off, break_weeks = 0.0, 0
+            days_off += off
+            break_weeks += 1
+            capped = detrain(at_break_start, days_off, cfg)
+            deficit = max(0.0, values[i] - capped)
+            values[i] = min(values[i], capped)
+            recovering = break_weeks
+        else:
+            if at_break_start is not None:
+                at_break_start = None
+            if deficit > 0 and recovering > 0:
+                values[i] -= deficit
+                deficit -= deficit / recovering
+                recovering -= 1
+            else:
+                deficit, recovering = 0.0, 0
+
+    out['vdot'] = values
+    z = _Z.get(cfg.race_interval_pct, 1.2816)
+    out['vdot_lo'] = out['vdot'] - z * out['sigma']
+    out['vdot_hi'] = out['vdot'] + z * out['sigma']
+    return out

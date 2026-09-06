@@ -630,6 +630,298 @@ TERMS: dict[str, Term] = dict(
         ),
         _t(
             Term(
+                key='race_prediction',
+                name='Predicted race time',
+                unit=None,
+                short=(
+                    'What four published models, taken together, say you would '
+                    'run on the day off your current fitness.'
+                ),
+                definition=(
+                    'The finish time your fitness implies, combined from '
+                    'Daniels’ VDOT tables, a Riegel extrapolation off your own '
+                    'best efforts, a critical-speed fit where the distance is '
+                    'short enough for one, and — for the marathon — Tanda’s '
+                    'regression on training volume and pace. It assumes a flat '
+                    'course in temperate conditions and a day when everything '
+                    'goes right. Read the range, not the middle number.'
+                ),
+                direction='lower',
+                improve=(
+                    'It answers to the same things fitness does: consistent '
+                    'weekly volume first, then roughly 20-40 minutes a week at '
+                    'threshold. For anything from the half marathon up, the '
+                    'weekly kilometres matter more than the hard sessions do — '
+                    'the models that know your volume predict long races far '
+                    'better than the ones that do not.'
+                ),
+                improve_source=(
+                    'Vickers & Vertosick 2016, BMC Sports Sci Med Rehabil 8:26; '
+                    'Tanda 2011, J Sports Sci Med 10(3):522-530.'
+                ),
+                reference=None,
+                source=(
+                    'Daniels & Gilbert 1979, Oxygen Power; Riegel 1981, '
+                    'American Scientist 69(3):285-290.'
+                ),
+            )
+        ),
+        _t(
+            Term(
+                key='projection_band',
+                name='Projection range',
+                unit=None,
+                short=(
+                    'The spread the prediction could plausibly land in. It '
+                    'widens the further out the race is.'
+                ),
+                definition=(
+                    'An 80% interval built from three separate uncertainties: '
+                    'how well the fitness model fitted your own history, how '
+                    'far ahead the race is, and how much the four prediction '
+                    'models disagree with each other. A wide band is not a '
+                    'failure of the report — it is the honest width of what '
+                    'training data can tell you about a race you have not run.'
+                ),
+                direction='neither',
+                improve=(
+                    'There is nothing to chase here; the band is a description '
+                    'of uncertainty, not a performance. It narrows on its own '
+                    'as the race approaches, and narrows faster if you record '
+                    'a genuinely maximal effort, which gives every model a '
+                    'firmer anchor than easy running can.'
+                ),
+                reference=None,
+                source='This report; see the race-prediction design spec.',
+            )
+        ),
+        _t(
+            Term(
+                key='goal_probability',
+                name='Chance of hitting your goal',
+                unit='%',
+                short=(
+                    'How much of the projected range falls inside your target '
+                    'time.'
+                ),
+                definition=(
+                    'The share of the projection that lands at or inside your '
+                    'goal. It is a statement about this training block, not '
+                    'about you: it moves when the plan moves. Below about 15% '
+                    'the report stops treating the target as a stretch and '
+                    'checks whether the fitness it needs is gainable at all in '
+                    'the weeks available.'
+                ),
+                direction='higher',
+                improve=(
+                    'Three levers, in the order they actually work: give the '
+                    'block more weeks, raise weekly volume as far as the 10% '
+                    'rule allows, and protect the training you have planned '
+                    'from interruptions. A goal that needs more fitness per '
+                    'week than training can deliver does not answer to any of '
+                    'them — it answers to picking a later race.'
+                ),
+                reference=(
+                    'At or above 0.75 the report calls a goal likely; 0.40-0.75 '
+                    'a realistic stretch; 0.15-0.40 ambitious; below that, '
+                    'unlikely on this trajectory.'
+                ),
+                source='This report; see the race-prediction design spec.',
+            )
+        ),
+        _t(
+            Term(
+                key='riegel_exponent',
+                name='Fatigue exponent',
+                unit=None,
+                short=(
+                    'How much you slow as races get longer. Around 1.06 is '
+                    'typical; lower means you hold pace better.'
+                ),
+                definition=(
+                    'The power in Riegel’s rule that a race twice as long takes '
+                    'a bit more than twice as long. Fitted from your own best '
+                    'efforts where there are enough of them, and shrunk toward '
+                    'the published average where there are not. Around 1.04 '
+                    'shows an endurance bias and high mileage; around 1.12 '
+                    'shows a speed bias and low mileage.'
+                ),
+                direction='lower',
+                improve=(
+                    'It comes down with weekly volume and long runs, which is '
+                    'the same thing as saying endurance is what stops you '
+                    'fading over distance. It is slow to move and it is partly '
+                    'constitutional, so treat a change over one block as noise.'
+                ),
+                improve_source=(
+                    'Vickers & Vertosick 2016, BMC Sports Sci Med Rehabil 8:26.'
+                ),
+                reference=(
+                    '1.04 (elite) to 1.12 (low mileage); 1.06 is the population '
+                    'average.'
+                ),
+                source='Riegel 1981, American Scientist 69(3):285-290.',
+            )
+        ),
+        _t(
+            Term(
+                key='vdot_trajectory',
+                name='Projected fitness',
+                unit='ml/kg/min',
+                short=(
+                    'Where your VDOT is heading week by week if you run the '
+                    'plan as written.'
+                ),
+                definition=(
+                    'Your fitness rolled forward over the training the plan '
+                    'prescribes, using a model fitted to how your own fitness '
+                    'has responded to load so far. It is a projection of this '
+                    'plan: change the plan and the line changes. Where the '
+                    'model could not be fitted well enough to trust, the '
+                    'report falls back to a damped version of your recent '
+                    'trend and says so.'
+                ),
+                direction='higher',
+                improve=(
+                    'Weekly volume moves it more than intensity does, and '
+                    'consistency moves it more than either. The curve flattens '
+                    'as it rises — the first weeks of a block buy more than the '
+                    'last ones, which is why a longer block beats a harder one.'
+                ),
+                improve_source='Daniels 2013, Daniels’ Running Formula, 3rd ed.',
+                reference=None,
+                source=(
+                    'Banister impulse-response; Busso 2003, Med Sci Sports '
+                    'Exerc 35(7):1188-95.'
+                ),
+            )
+        ),
+        _t(
+            Term(
+                key='training_phase',
+                name='Training phase',
+                unit=None,
+                short=(
+                    'Which job a week is doing: base, build, peak or taper.'
+                ),
+                definition=(
+                    'Blocks are built backwards from race day. Base lays down '
+                    'aerobic volume with the hard running kept light; build '
+                    'raises volume toward its ceiling; peak holds the highest '
+                    'volume and makes the quality race-specific; taper cuts '
+                    'volume sharply while leaving the hard running alone.'
+                ),
+                direction='neither',
+                improve=(
+                    'A phase is a job, not a score — there is nothing to '
+                    'improve. What matters is running the week you are in '
+                    'rather than the week you wish you were in: base weeks run '
+                    'too hard cost the build, and peak weeks run too easy waste '
+                    'it.'
+                ),
+                improve_source='Daniels 2013, Daniels’ Running Formula, 3rd ed.',
+                reference=None,
+                source='Daniels 2013, Daniels’ Running Formula, 3rd ed.',
+            )
+        ),
+        _t(
+            Term(
+                key='taper',
+                name='Taper',
+                unit=None,
+                short=(
+                    'The last two weeks, with volume cut roughly in half and '
+                    'the hard running kept.'
+                ),
+                definition=(
+                    'Fatigue clears in about a week; fitness takes six. Cutting '
+                    'volume for a fortnight therefore sheds the tiredness while '
+                    'leaving almost all of the fitness, which is why races are '
+                    'run faster off a taper than off full training. The '
+                    'best-supported version cuts volume by 41-60% and changes '
+                    'neither the intensity nor the number of runs.'
+                ),
+                direction='neither',
+                improve=(
+                    'This is a dose, not a target: more is not better, and a '
+                    'taper that also drops the hard sessions leaves an athlete '
+                    'flat rather than sharp. Keep the fast running and take the '
+                    'kilometres out of the easy days.'
+                ),
+                reference=(
+                    'Two weeks, volume down 41-60%, intensity and frequency '
+                    'unchanged.'
+                ),
+                source='Bosquet et al. 2007, Med Sci Sports Exerc 39(8):1358-65.',
+            )
+        ),
+        _t(
+            Term(
+                key='detraining',
+                name='Detraining',
+                unit='%',
+                short=(
+                    'Fitness lost while you are not running. Roughly 4-7% of '
+                    'VO2max over two to three weeks off.'
+                ),
+                definition=(
+                    'Time off costs fitness in two stages: blood plasma volume '
+                    'falls in the first fortnight and takes most of the early '
+                    'loss with it, then a slower decline follows as the muscles '
+                    'extract less oxygen. The first stage comes back quickly on '
+                    'return; the second does not.'
+                ),
+                direction='lower',
+                improve=(
+                    'Any running at all during a break costs far less than '
+                    'stopping entirely — a couple of short easy runs a week '
+                    'holds most of it. If the time off is fixed, taking it '
+                    'early in a block costs less than taking it near the race, '
+                    'because there are weeks left to rebuild.'
+                ),
+                improve_source='Mujika & Padilla 2000, Sports Med 30(3):145-54.',
+                reference=(
+                    'About 4-7% of VO2max over two to three weeks of complete rest.'
+                ),
+                source=(
+                    'Mujika & Padilla 2000, Sports Med 30(2):79-87 and '
+                    '30(3):145-54.'
+                ),
+            )
+        ),
+        _t(
+            Term(
+                key='mean_maximal_pace',
+                name='Best effort curve',
+                unit=None,
+                short=(
+                    'Your fastest stretch of running at each duration, found '
+                    'inside your runs rather than across whole ones.'
+                ),
+                definition=(
+                    'The quickest one minute, five minutes, twenty minutes and '
+                    'so on that appear anywhere in your recorded runs. A '
+                    'session of repetitions holds several near-maximal efforts '
+                    'that vanish when the run is averaged as a whole, so this '
+                    'is where the race predictions find something maximal to '
+                    'work from. Efforts are only treated as maximal if the '
+                    'heart rate says they were.'
+                ),
+                direction='higher',
+                improve=(
+                    'The short end moves with intervals and the long end with '
+                    'sustained threshold running and long runs — but the curve '
+                    'only records what you have actually done, so it improves '
+                    'when you race or time-trial, not merely when you get '
+                    'fitter.'
+                ),
+                improve_source='Daniels 2013, Daniels’ Running Formula, 3rd ed.',
+                reference=None,
+                source='This report; see the race-prediction design spec.',
+            )
+        ),
+        _t(
+            Term(
                 key='percentile',
                 name='Percentile',
                 unit=None,

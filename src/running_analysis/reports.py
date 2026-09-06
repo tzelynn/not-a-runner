@@ -588,3 +588,228 @@ def write_report(results: dict, out_dir: Path, cfg: AnalysisConfig = DEFAULTS) -
     report_path = out_dir / 'report.md'
     report_path.write_text('\n'.join(lines))
     return report_path
+
+
+def _race_headline_lines(plan) -> list[str]:
+    """The prediction, its range and the tier that produced it."""
+    prediction = plan.prediction
+    lines = [f'# Your {plan.distance_label} on {plan.race_date}', '']
+    if prediction is None:
+        lines += ['_No prediction could be computed._', '']
+        return lines
+    pace = prediction.time_s / (plan.distance_m / 1000.0)
+    lines += _md_table(
+        ['What', 'Value'],
+        [
+            ['Predicted time', fmt.fmt_duration(prediction.time_s)],
+            [
+                f'{prediction.interval_pct:.0f}% range',
+                f'{fmt.fmt_duration(prediction.lo_s)} – '
+                f'{fmt.fmt_duration(prediction.hi_s)}',
+            ],
+            ['Race pace', fmt.fmt_pace(pace)],
+            ['Projected fitness (VDOT)', fmt.fmt_num(prediction.vdot, 1)],
+            ['Weeks of training', str(len(plan.weeks))],
+            ['Confidence', plan.confidence],
+        ],
+    )
+    lines.append('')
+    if prediction.caveat:
+        lines += [prediction.caveat, '']
+    return lines
+
+
+def _race_goal_lines(plan) -> list[str]:
+    """The goal verdict, what it would require, and what the block delivers."""
+    goal = plan.goal
+    if goal is None:
+        return []
+    lines = ['## Can You Hit Your Target', '']
+    rows = [
+        ['Your target', fmt.fmt_duration(goal.goal_s)],
+        ['Target pace', fmt.fmt_pace(goal.goal_pace_s_per_km)],
+        ['Chance of hitting it', fmt.fmt_pct(goal.probability * 100.0)],
+        ['Verdict', goal.verdict],
+        ['This block delivers', fmt.fmt_duration(goal.achievable_time_s)],
+    ]
+    if goal.required_gain_per_week is not None:
+        rows.append(
+            [
+                'Fitness gain the goal needs',
+                f'{goal.required_gain_per_week:.2f} VDOT a week',
+            ]
+        )
+        rows.append(
+            [
+                'Fastest rate the literature supports',
+                f'{goal.max_plausible_gain_per_week:.2f} VDOT a week',
+            ]
+        )
+    if goal.achievable_date is not None:
+        rows.append(['Date this would be reachable', str(goal.achievable_date)])
+    lines += _md_table(['What', 'Value'], rows)
+    lines.append('')
+    if goal.gaps:
+        lines += ['### Where the Time Goes', '']
+        lines += [f'- {g}' for g in goal.gaps]
+        lines.append('')
+    if goal.suggestions:
+        lines += ['### What Would Change It', '']
+        lines += [f'- {s}' for s in goal.suggestions]
+        lines.append('')
+    return lines
+
+
+def _race_week_lines(plan, out_dir: Path) -> list[str]:
+    """The week-by-week projection, with the long frames left to the CSVs."""
+    lines = ['## Week by Week to Race Day', '']
+    rows = [
+        [
+            str(week.week_start.date()),
+            week.phase,
+            'away' if week.inactive else fmt.fmt_km(week.volume_km * 1000.0, 0),
+            fmt.fmt_num(week.vdot, 1),
+            fmt.fmt_duration(week.predicted_s),
+            f'{fmt.fmt_duration(week.lo_s)} – {fmt.fmt_duration(week.hi_s)}',
+        ]
+        for week in plan.weeks
+    ]
+    lines += _md_table(
+        ['Week', 'Phase', 'Volume (km)', 'Fitness', 'Predicted', 'Range'], rows
+    )
+    lines.append('')
+    pd.DataFrame(
+        [
+            {
+                'week_start': week.week_start,
+                'weeks_to_race': week.weeks_to_race,
+                'phase': week.phase,
+                'volume_km': week.volume_km,
+                'easy_km': week.easy_km,
+                'quality_km': week.quality_km,
+                'trimp': week.trimp,
+                'vdot': week.vdot,
+                'vdot_lo': week.vdot_lo,
+                'vdot_hi': week.vdot_hi,
+                'predicted_s': week.predicted_s,
+                'lo_s': week.lo_s,
+                'hi_s': week.hi_s,
+                'inactive': week.inactive,
+            }
+            for week in plan.weeks
+        ]
+    ).to_csv(out_dir / 'race_projection.csv', index=False)
+    lines += ['_Full weekly series: `race_projection.csv`._', '']
+    return lines
+
+
+def _race_block_lines(plan, out_dir: Path) -> list[str]:
+    """Every week's sessions, priced in that week's projected zones."""
+    lines = ['## The Block', '']
+    rows = []
+    for week in plan.weeks:
+        for session in week.sessions:
+            rows.append(
+                [
+                    str(week.week_start.date()),
+                    week.phase,
+                    session.name,
+                    str(session.count),
+                    session.detail,
+                ]
+            )
+    lines += _md_table(['Week', 'Phase', 'Session', 'How many', 'What to run'], rows)
+    lines.append('')
+    pd.DataFrame(
+        rows, columns=['week_start', 'phase', 'session', 'count', 'detail']
+    ).to_csv(out_dir / 'race_block.csv', index=False)
+    lines += ['_Full block: `race_block.csv`._', '']
+    return lines
+
+
+def _race_model_lines(plan) -> list[str]:
+    """Every ensemble member, used or not, with its citation."""
+    prediction = plan.prediction
+    if prediction is None:
+        return []
+    rows = []
+    for member in prediction.members:
+        if member.time_s is None:
+            rows.append(
+                [
+                    member.name,
+                    f'_{member.unavailable_reason}_',
+                    fmt.MISSING,
+                    member.source,
+                ]
+            )
+        else:
+            rows.append(
+                [
+                    member.name,
+                    fmt.fmt_duration(member.time_s),
+                    f'±{fmt.fmt_duration(member.sigma_s)}',
+                    member.source,
+                ]
+            )
+    return [
+        '## How This Was Predicted',
+        '',
+        'Four published models, each computed where it applies. They are '
+        'combined by how confident each one is, and how much they disagree '
+        'widens the range.',
+        '',
+        *_md_table(['Model', 'Predicts', 'Its own error', 'Source'], rows),
+        '',
+    ]
+
+
+def write_race_report(
+    bundle: dict, out_dir: Path, cfg: AnalysisConfig = DEFAULTS
+) -> Path:
+    """Write ``race_report.md`` and its companion CSVs.
+
+    The plain-text twin of ``race_html``: same numbers, same order, rendered as
+    pipe tables, with the long per-week frames written out and pointed at rather
+    than dumped into the prose.
+
+    Args:
+        bundle: ``race`` (a ``raceplan.RacePlan`` or ``None``), ``caveats``, and
+            ``refusal`` when there is no plan.
+        out_dir: Directory to write into; created if missing.
+        cfg: Analysis configuration.
+
+    Returns:
+        The path written.
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    plan = bundle.get('race')
+
+    if plan is None:
+        reason = bundle.get('refusal') or (
+            'There is not enough in the training history to project a race time.'
+        )
+        lines = ['# Your Race', '', reason, '']
+    else:
+        lines = _race_headline_lines(plan)
+        lines += _race_goal_lines(plan)
+        lines += _race_week_lines(plan, out_dir)
+        lines += _race_block_lines(plan, out_dir)
+        lines += _race_model_lines(plan)
+        lines += _glossary_lines()
+        caveats = list(plan.caveats) + [
+            c for c in (bundle.get('caveats') or []) if c not in plan.caveats
+        ]
+        if caveats:
+            lines += ['## What This Cannot Tell You', '']
+            lines += [f'- {c}' for c in caveats]
+            lines.append('')
+
+    lines += [
+        'Full interactive report: [race_report.html](race_report.html)',
+        '',
+    ]
+    path = out_dir / 'race_report.md'
+    path.write_text('\n'.join(lines))
+    return path
