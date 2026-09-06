@@ -417,4 +417,4 @@ def test_the_glossary_gives_every_term_a_direction_and_a_way_to_move_it():
     section = page.split('<h2>What the terms mean</h2>')[1]
     for term in glossary.entries():
         assert glossary.direction_phrase(term.direction) in section
-        assert html_report._esc(term.improve) in section, term.key
+        assert html_report.esc(term.improve) in section, term.key
