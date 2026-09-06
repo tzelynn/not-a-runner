@@ -157,7 +157,7 @@ def test_calibration_shifts_the_series_onto_the_daniels_axis():
     assert shifted.attrs['confidence'] == 'calibrated'
 
 
-def test_calibration_uses_the_median_offset_across_several_efforts():
+def test_calibration_anchors_on_the_best_effort_not_the_average():
     series = fitness.vdot_series(
         _detail(
             _run(activity_id='1'),
@@ -230,3 +230,21 @@ def test_garmin_crosscheck_is_silent_without_garmin_numbers():
         fitness.garmin_crosscheck(pd.DataFrame(), pd.DataFrame(), pd.DataFrame())
         is None
     )
+
+
+def test_calibration_ignores_sub_maximal_windows_cut_from_longer_efforts():
+    # The best-effort curve reports the fastest 60 s, 5 min and 20 min found
+    # anywhere in the streams. Inside a 20-minute time trial the first minute
+    # is run at 20-minute pace, so vdot_from_effort on it lands far below what
+    # the athlete owns. Averaging over these drags the whole fitness scale
+    # down; anchoring on the best discards them.
+    series = fitness.vdot_series(_detail(), PROFILE)
+    time_trial = (4716.0, 1200.0)
+    inner_minute = (236.0, 60.0)
+    assert zones.vdot_from_effort(*inner_minute) < zones.vdot_from_effort(*time_trial)
+
+    with_junk, delta_junk = fitness.calibrate(series, [time_trial, inner_minute])
+    clean, delta_clean = fitness.calibrate(series, [time_trial])
+
+    assert delta_junk == pytest.approx(delta_clean)
+    assert with_junk['vdot'].iloc[0] == pytest.approx(clean['vdot'].iloc[0])

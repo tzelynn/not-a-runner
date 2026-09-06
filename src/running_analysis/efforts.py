@@ -140,27 +140,65 @@ def mean_maximal_curve(
 
 
 def maximal_efforts(
-    curve: pd.DataFrame, cfg: AnalysisConfig = DEFAULTS
+    curve: pd.DataFrame,
+    cfg: AnalysisConfig = DEFAULTS,
+    activities: pd.DataFrame | None = None,
+    profile: AthleteProfile | None = None,
 ) -> list[tuple[float, float]]:
-    """Efforts from the curve that were run at a near-maximal heart rate.
+    """Efforts run at a near-maximal heart rate.
+
+    The curve samples fixed durations, so a complete effort that falls between
+    two of them — a 20-minute time trial, when the sampled durations are 10 and
+    30 — is only ever seen as a sub-window of itself, at the slower pace those
+    sub-windows were run at. Whole runs are therefore offered as candidates too
+    when the activity frame is given. A session of intervals averages its
+    recoveries in and so implies a low VDOT, which is harmless: every consumer
+    of this list takes the best effort, and a weak candidate is simply
+    discarded.
 
     Args:
         curve: A ``mean_maximal_curve`` frame.
         cfg: Analysis configuration; ``race_maximal_hr_frac`` is the gate.
+        activities: Optional activity frame, to add whole runs as candidates.
+        profile: Athlete profile; required to gate the whole runs on HR.
 
     Returns:
         ``(distance_m, time_s)`` pairs — the shape
-        ``trends.fit_critical_speed`` takes. Empty when the curve carries no
-        heart rate, which is the honest answer: without it there is no way to
-        tell a maximal effort from a downhill one.
+        ``trends.fit_critical_speed`` takes. Empty when nothing carries heart
+        rate, which is the honest answer: without it there is no way to tell a
+        maximal effort from a downhill one.
     """
-    if curve is None or curve.empty or 'hr_frac' not in curve.columns:
+    out = []
+    if curve is not None and not curve.empty and 'hr_frac' in curve.columns:
+        gated = curve[curve['hr_frac'].notna()]
+        gated = gated[gated['hr_frac'] >= cfg.race_maximal_hr_frac]
+        out += [
+            (float(row.distance_m), float(row.duration_s))
+            for row in gated.itertuples()
+            if row.distance_m > 0 and row.duration_s > 0
+        ]
+    out += _whole_run_efforts(activities, profile, cfg)
+    return out
+
+
+def _whole_run_efforts(
+    activities: pd.DataFrame | None,
+    profile: AthleteProfile | None,
+    cfg: AnalysisConfig,
+) -> list[tuple[float, float]]:
+    """Whole runs whose average heart rate clears the maximal gate."""
+    reserve = _reserve(profile)
+    if activities is None or activities.empty or reserve is None:
         return []
-    gated = curve[curve['hr_frac'].notna()]
-    gated = gated[gated['hr_frac'] >= cfg.race_maximal_hr_frac]
+    needed = {'distance_m', 'duration_s', 'avg_hr'}
+    if not needed <= set(activities.columns):
+        return []
+    frame = activities.dropna(subset=list(needed))
+    hr_frac = (frame['avg_hr'] - float(profile.hr_rest)) / reserve
+    frame = frame[hr_frac >= cfg.race_maximal_hr_frac]
     return [
         (float(row.distance_m), float(row.duration_s))
-        for row in gated.itertuples()
+        for row in frame.itertuples()
         if row.distance_m > 0 and row.duration_s > 0
     ]
 

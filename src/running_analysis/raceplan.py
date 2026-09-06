@@ -27,6 +27,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from . import efforts as efforts_mod
 from . import fitness as fitness_mod
 from . import formatting as fmt
 from . import insights as insights_mod
@@ -329,6 +330,7 @@ def build_race_plan(
     temp_c: float | None = None,
     curve: pd.DataFrame | None = None,
     cs_fit=None,
+    activities: pd.DataFrame | None = None,
     distance_label: str | None = None,
     cfg: AnalysisConfig = DEFAULTS,
 ) -> RacePlan | None:
@@ -345,6 +347,8 @@ def build_race_plan(
         temp_c: Expected race-day temperature, if known.
         curve: A ``efforts.mean_maximal_curve`` frame, for Riegel.
         cs_fit: A ``trends.CriticalSpeedFit``, for the critical-speed member.
+        activities: Activity frame, so whole runs can also be candidates for
+            the maximal effort the fitness scale is anchored to.
         distance_label: Display name for the distance.
         cfg: Analysis configuration.
 
@@ -374,8 +378,9 @@ def build_race_plan(
     rates = volume_to_trimp(detail, cfg)
     trimps = [_week_trimp(volumes[i], shares[i], rates) for i in range(total_weeks)]
 
+    maximal = efforts_mod.maximal_efforts(curve, cfg, activities, profile)
     trajectory, confidence = _project(
-        detail, profile, volumes, trimps, inactive, today, cfg
+        detail, profile, volumes, trimps, inactive, today, maximal, cfg
     )
     if trajectory is None:
         return None
@@ -411,7 +416,7 @@ def build_race_plan(
         prediction=prediction,
         goal=goal,
         confidence=confidence,
-        caveats=_caveats(total_weeks, confidence, temp_c, rates, cfg),
+        caveats=_caveats(total_weeks, confidence, temp_c, rates, maximal, cfg),
     )
 
 
@@ -470,10 +475,15 @@ def _project(
     trimps: list[float],
     inactive: list[bool],
     today: dt.date,
+    maximal: list[tuple[float, float]],
     cfg: AnalysisConfig,
 ) -> tuple[pd.DataFrame | None, str]:
     """The best trajectory the data supports, and the tier it earned."""
     series = fitness_mod.vdot_series(detail, profile, cfg)
+    # The heart-rate estimate is on its own scale, biased low; a genuinely
+    # maximal effort has a VDOT Daniels' tables define exactly. Anchor to it
+    # where there is one, and say so where there is not.
+    series, _delta = fitness_mod.calibrate(series, maximal, cfg)
     daily = _daily_load(detail)
     weeks = len(volumes)
 
@@ -774,6 +784,7 @@ def _caveats(
     confidence: str,
     temp_c: float | None,
     rates: tuple[float, float] | None,
+    maximal: list[tuple[float, float]],
     cfg: AnalysisConfig,
 ) -> list[str]:
     out = []
@@ -797,6 +808,13 @@ def _caveats(
         out.append(
             'No TRIMP in the history, so planned volume could not be converted '
             'into training load; the projection does not respond to the plan.'
+        )
+    if not maximal:
+        out.append(
+            'No effort in the history was hard enough to count as maximal, so '
+            'the fitness estimate is on its own heart-rate-derived scale rather '
+            'than anchored to a known race pace. Run a time trial and every '
+            'number here gets firmer.'
         )
     if temp_c is None:
         out.append(

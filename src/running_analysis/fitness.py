@@ -155,6 +155,14 @@ def calibrate(
     shape of the trajectory is what the projection reads, and one anchor point
     cannot justify changing it.
 
+    Both sides are taken at their maximum, because an effort is a *lower bound*
+    on fitness rather than a measurement of it. The best-effort curve contains
+    short windows cut from inside longer efforts — the first minute of a
+    twenty-minute time trial is run at twenty-minute pace — and those imply a
+    far lower VDOT than the athlete owns. Averaging over them drags the whole
+    scale down; taking the best discards them, which is the same reason
+    ``athlete.derive_profile`` maximises rather than averages.
+
     Args:
         series: A ``vdot_series`` frame.
         efforts: ``(distance_m, time_s)`` maximal efforts, from
@@ -176,7 +184,7 @@ def calibrate(
         out.attrs['caveat'] = _UNCALIBRATED_CAVEAT
         return out, None
 
-    observed = float(np.median(series['vdot'].to_numpy(dtype=float)))
+    observed = float(np.max(series['vdot'].to_numpy(dtype=float)))
     truths = [zones.vdot_from_effort(d, t) for d, t in efforts if d > 0 and t > 0]
     if not truths:
         out = series.copy()
@@ -184,7 +192,7 @@ def calibrate(
         out.attrs['caveat'] = _UNCALIBRATED_CAVEAT
         return out, None
 
-    delta = float(np.median(truths)) - observed
+    delta = float(np.max(truths)) - observed
     out = series.copy()
     out['vdot'] = out['vdot'] + delta
     out.attrs['confidence'] = 'calibrated'

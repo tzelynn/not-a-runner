@@ -285,14 +285,15 @@ def _riegel_member(
         'marathon prior from Vickers & Vertosick, BMC Sports Sci Med Rehabil '
         '8:26, 2016.'
     )
-    anchor = _riegel_anchor(curve)
+    anchor = _riegel_anchor(curve, cfg)
     if anchor is None:
         return PredictionMember(
             'Riegel',
             None,
             None,
             source,
-            'No maximal effort in the streams to extrapolate from.',
+            'No effort hard enough to count as maximal, so there is nothing to '
+            'extrapolate a race from.',
         )
     d_ref, t_ref = anchor
     k, n = riegel_exponent(curve, distance_m, cfg)
@@ -303,11 +304,30 @@ def _riegel_member(
     return PredictionMember('Riegel', t, sigma, source, None)
 
 
-def _riegel_anchor(curve: pd.DataFrame | None) -> tuple[float, float] | None:
-    """The longest effort on the curve, as ``(distance_m, time_s)``."""
-    points = _riegel_points(curve)
-    if points is None:
+def _riegel_anchor(
+    curve: pd.DataFrame | None, cfg: AnalysisConfig
+) -> tuple[float, float] | None:
+    """The longest *maximal* effort on the curve, as ``(distance_m, time_s)``.
+
+    Riegel extrapolates from a race. Anchoring it on an easy long run instead
+    predicts what that pace would extrapolate to, which is not a race time and
+    is not worth cross-checking Daniels against — the same error as feeding
+    whole activities to a critical-speed fit. So the anchor is gated on heart
+    rate even though the exponent is fitted from the whole curve shape.
+    """
+    if curve is None or curve.empty or 'hr_frac' not in curve.columns:
         return None
+    gated = curve[curve['hr_frac'].notna()]
+    gated = gated[gated['hr_frac'] >= cfg.race_maximal_hr_frac]
+    points = _riegel_points(gated)
+    if points is None:
+        # a single maximal effort is still a usable anchor, even when there are
+        # too few to fit a slope from
+        usable = gated[(gated['duration_s'] > 0) & (gated['distance_m'] > 0)]
+        if usable.empty:
+            return None
+        best = usable.loc[usable['duration_s'].idxmax()]
+        return float(best['distance_m']), float(best['duration_s'])
     durations, distances = points
     best = int(np.argmax(durations))
     return float(distances[best]), float(durations[best])

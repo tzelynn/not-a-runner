@@ -189,3 +189,64 @@ def _activities():
             ),
         }
     )
+
+
+def test_whole_runs_are_offered_as_candidates_too():
+    # The curve samples fixed durations, so a complete 20-minute time trial is
+    # only ever seen as sub-windows of itself, run at 20-minute pace. The whole
+    # run is the actual maximal effort and must be available.
+    streams = {'1': _stream(1200, np.full(1200, 4.0), np.full(1200, 182.0))}
+    activities = pd.DataFrame(
+        {
+            'activity_id': ['1'],
+            'start_time_local': pd.to_datetime(['2026-01-01 07:00:00']),
+            'distance_m': [4800.0],
+            'duration_s': [1200.0],
+            'avg_hr': [182.0],
+        }
+    )
+    curve = efforts.mean_maximal_curve(streams, activities, PROFILE)
+
+    without = efforts.maximal_efforts(curve, DEFAULTS)
+    with_whole = efforts.maximal_efforts(curve, DEFAULTS, activities, PROFILE)
+
+    assert (4800.0, 1200.0) not in without
+    assert (4800.0, 1200.0) in with_whole
+
+
+def test_an_easy_whole_run_is_not_a_maximal_effort():
+    activities = pd.DataFrame(
+        {
+            'activity_id': ['1'],
+            'start_time_local': pd.to_datetime(['2026-01-01 07:00:00']),
+            'distance_m': [12000.0],
+            'duration_s': [3600.0],
+            'avg_hr': [130.0],
+        }
+    )
+    assert (
+        efforts.maximal_efforts(
+            efforts.mean_maximal_curve({}, activities, PROFILE),
+            DEFAULTS,
+            activities,
+            PROFILE,
+        )
+        == []
+    )
+
+
+def test_whole_runs_need_a_profile_to_be_gated():
+    activities = pd.DataFrame(
+        {
+            'activity_id': ['1'],
+            'start_time_local': pd.to_datetime(['2026-01-01 07:00:00']),
+            'distance_m': [4800.0],
+            'duration_s': [1200.0],
+            'avg_hr': [182.0],
+        }
+    )
+    bare = AthleteProfile(
+        hr_max=None, hr_rest=None, vdot=None, hr_zones={}, pace_zones={}
+    )
+    empty = efforts.mean_maximal_curve({}, activities, bare)
+    assert efforts.maximal_efforts(empty, DEFAULTS, activities, bare) == []
