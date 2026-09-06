@@ -1,7 +1,9 @@
 """Grounded, overridable default constants for the analysis layer.
 
 Every value is a published default with a citation in
-docs/superpowers/specs/2026-07-12-running-analysis-foundation-design.md.
+docs/superpowers/specs/2026-07-12-running-analysis-foundation-design.md, or, for
+the race_* / fitness_* / riegel_* / tanda_* / mmp_* block, in
+docs/superpowers/specs/2026-09-06-race-prediction-and-training-plans-design.md.
 Override with dataclasses.replace(DEFAULTS, field=value).
 """
 from __future__ import annotations
@@ -83,6 +85,99 @@ class AnalysisConfig:
     plan_quality_per_week: int = 2         # quality sessions in a normal week
     plan_quality_when_easing: int = 1      # ... when the stance is to back off
     plan_long_run_share: float = 0.30      # long run as a fraction of weekly volume
+
+    # --- Race prediction + training plans -------------------------------
+    # (spec: 2026-09-06-race-prediction-and-training-plans-design.md)
+
+    # Mean-maximal pace curve — the durations the streams are searched at.
+    # Brackets the critical-speed window (cs_min_dur_s..cs_max_dur_s) and gives
+    # the Riegel fit a spread of at least 3x. A search grid, not a published set.
+    mmp_durations_s: tuple[float, ...] = (
+        60.0, 120.0, 300.0, 600.0, 1200.0, 1800.0, 3600.0,
+    )
+    # HR-reserve fraction above which a rolling effort counts as near-maximal.
+    # The existing Z4/Z5 boundary in zones._HR_ZONE_PCT, reused rather than a
+    # second differently-placed threshold. Heuristic; the report says so.
+    race_maximal_hr_frac: float = 0.90
+
+    # Per-run fitness estimate — %HRR is equivalent to %VO2 reserve, not to
+    # %VO2max (Swain & Leutholtz, Med Sci Sports Exerc 29(3):410-4, 1997).
+    # The equivalence is acceptable over a band: below it the HR-VO2 relation
+    # curves and the estimate inflates, above it HR plateaus while VO2 does not.
+    fitness_hr_frac_min: float = 0.45
+    fitness_hr_frac_max: float = 0.90
+    fitness_min_duration_s: float = 900.0   # below this avg HR has not settled
+    fitness_max_decoupling_pct: float = 10.0  # above this avg_hr overstates cost
+
+    # Detraining — Mujika & Padilla, Sports Med 2000;30(2):79-87 and 30(3):145-54.
+    # Two phases: plasma volume first, then a-vO2 difference. 2.3%/wk gives 4.6%
+    # at two weeks, inside the published 4-7% for trained athletes.
+    race_detrain_pct_per_week_short: float = 2.3   # first 14 days of cessation
+    race_detrain_pct_per_week_long: float = 1.0    # thereafter
+
+    # Ceiling on the rate of improvement: ~7% of VO2max over an 8-week block at
+    # VDOT 45, the upper end of what interval-training meta-analyses report for
+    # recreational responders (elites gain 2-3% per block). A clamp, never an
+    # expectation.
+    race_max_vdot_gain_per_week: float = 0.40
+    # Diminishing-returns damping in the fallback tier, sized to the 6-8 week
+    # plateau consistently reported for VO2max blocks. Heuristic.
+    race_trend_damp_weeks: float = 8.0
+    race_trend_window_days: float = 84.0   # window the fallback slope is fit over
+
+    # Riegel T2 = T1*(D2/D1)^k — Riegel, American Scientist 69(3):285-290, 1981.
+    # The marathon prior and the min/max spread across training levels are from
+    # Vickers & Vertosick, BMC Sports Sci Med Rehabil 8:26, 2016: Riegel is well
+    # calibrated at 10k (p=0.9) and the half (p=0.3) but significantly fast at
+    # the marathon (p<0.0001), 10+ min for about half of recreational runners.
+    riegel_k_prior: float = 1.06
+    riegel_k_marathon_prior: float = 1.07
+    riegel_k_min: float = 1.04    # elite / high-mileage
+    riegel_k_max: float = 1.12    # low-mileage
+
+    # Marathon pace from training indices — Tanda, J Sports Sci Med
+    # 2011;10(3):522-530. Pm (s/km) = c0 + c1*exp(c2*K) + c3*P, with K the mean
+    # weekly distance (km) and P the mean training pace (s/km) over the 8 weeks
+    # before the race. 22 runners, 46 races, RMSE about 4 min.
+    tanda_c0: float = 17.1
+    tanda_c1: float = 140.0
+    tanda_c2: float = -0.0053
+    tanda_c3: float = 0.55
+    tanda_rmse_s: float = 240.0   # published RMSE, used as that member's sigma
+
+    # Taper — Bosquet et al., Med Sci Sports Exerc 39(8):1358-65, 2007. A 2-week
+    # exponential taper cutting volume 41-60% with intensity and frequency
+    # unchanged was the most efficient of the strategies reviewed; 0.50 is the
+    # midpoint of that band.
+    race_taper_weeks: int = 2
+    race_taper_volume_share: float = 0.50
+
+    # Block structure. Daniels' Running Formula for the shape; the 3:1 loading
+    # cadence and the volume ceiling are conventions, not measured optima.
+    race_peak_weeks: int = 3               # race-specific phase before the taper
+    race_base_min_weeks: int = 4           # below this, no separate base phase
+    race_down_week_every: int = 4          # recovery-week cadence in the build
+    race_down_week_share: float = 0.75     # volume retained in a down week
+    race_volume_ceiling_multiple: float = 1.6  # cap vs the current 4-week mean
+    race_return_volume_share: float = 0.60     # first week back after a layoff
+    race_long_run_cap_km: float = 32.0     # longest single run, any distance
+
+    # Impulse-response fit. The grid is centred on banister_tau_fitness /
+    # banister_tau_fatigue (Busso 2003) with one step either side. The three
+    # minimums are this spec's own identifiability guardrails, not published
+    # thresholds: the R2 bar is "better than predicting the mean", not "good".
+    race_tau_grid: tuple[tuple[float, float], ...] = (
+        (28.0, 5.0), (42.0, 7.0), (56.0, 11.0),
+    )
+    race_model_min_runs: int = 30
+    race_model_min_days: float = 84.0
+    race_model_min_r2: float = 0.10
+
+    # Uncertainty. The horizon term is sized so a 16-week projection carries
+    # roughly the spread of the observed run-to-run scatter. Heuristics.
+    race_horizon_sigma_per_week: float = 0.15   # VDOT-equivalent, per week out
+    race_spread_warn_pct: float = 5.0    # ensemble spread that tiers down
+    race_interval_pct: float = 80.0      # reported interval width; presentation
 
     # Report presentation.
     report_recent_runs: int = 15           # rows in the recent-runs table
