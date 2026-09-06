@@ -57,6 +57,10 @@ _CV_SPLITS = 3
 #: Detraining switches to its slower second phase after this long off.
 _DETRAIN_PHASE_DAYS = 14.0
 
+#: Ceiling on how much a big planned week can accelerate the trend tier. Doing
+#: half again as much as usual does not buy half again as much adaptation.
+_MAX_LOAD_RATIO = 1.5
+
 
 @dataclass(frozen=True)
 class ResponseFit:
@@ -308,6 +312,7 @@ def trend_projection(
     weeks: int,
     inactive_days_by_week: dict[int, float],
     cfg: AnalysisConfig = DEFAULTS,
+    load_ratio_by_week: dict[int, float] | None = None,
 ) -> pd.DataFrame | None:
     """Damped extrapolation of the observed trend, with explicit detraining.
 
@@ -315,11 +320,19 @@ def trend_projection(
     (Theil-Sen), clamped to a plausible ceiling, and damped onto an asymptote,
     so gains shrink week by week rather than compounding to absurdity.
 
+    ``load_ratio_by_week`` scales each week's gain by how much training that
+    week plans relative to the history the slope was measured over. Without it
+    the planned block would have no effect on this tier at all, and the report
+    would show a plan and a projection that quietly ignore each other.
+
     Args:
         series: A ``fitness.vdot_series`` frame.
         weeks: Weeks to project.
         inactive_days_by_week: 1-based week number -> days not training.
         cfg: Analysis configuration.
+        load_ratio_by_week: 1-based week number -> planned load as a multiple
+            of the recent baseline. Capped, so a big week cannot buy an
+            implausible gain.
 
     Returns:
         One row per week, or ``None`` when the series cannot support a slope.
@@ -339,6 +352,8 @@ def trend_projection(
     for week in range(1, weeks + 1):
         off = float(inactive_days_by_week.get(week, 0.0) or 0.0)
         active = max(0.0, min(7.0, 7.0 - off)) / 7.0
+        if load_ratio_by_week:
+            active *= min(_MAX_LOAD_RATIO, max(0.0, load_ratio_by_week.get(week, 1.0)))
         # marginal of slope*tau*(1 - exp(-w/tau)), so weekly gains shrink
         increment = (
             slope_per_week * tau * (np.exp(-(week - 1) / tau) - np.exp(-week / tau))

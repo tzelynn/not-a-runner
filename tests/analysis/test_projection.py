@@ -370,3 +370,29 @@ def test_the_intensity_term_is_neutral_at_the_athletes_typical_session():
     proj = projection.project(fit, daily, future, DEFAULTS)
     assert abs(proj['vdot'].iloc[0] - expected) < 15.0  # same scale, no offset term
     assert fit.hr_frac_ref == pytest.approx(float(series['hr_frac'].median()))
+
+
+def test_the_planned_load_moves_the_trend_tier_too():
+    # Otherwise the plan and the projection would ignore each other whenever
+    # the impulse-response fit is rejected, which is the common case.
+    series = _rising_series(gain_per_week=0.3)
+    normal = projection.trend_projection(series, 12, {}, DEFAULTS)
+    lighter = projection.trend_projection(
+        series, 12, {}, DEFAULTS, load_ratio_by_week=dict.fromkeys(range(1, 13), 0.5)
+    )
+    heavier = projection.trend_projection(
+        series, 12, {}, DEFAULTS, load_ratio_by_week=dict.fromkeys(range(1, 13), 1.4)
+    )
+
+    assert lighter['vdot'].iloc[-1] < normal['vdot'].iloc[-1]
+    assert heavier['vdot'].iloc[-1] > normal['vdot'].iloc[-1]
+
+
+def test_an_enormous_planned_week_cannot_buy_an_implausible_gain():
+    series = _rising_series(gain_per_week=0.4)
+    absurd = projection.trend_projection(
+        series, 8, {}, DEFAULTS, load_ratio_by_week=dict.fromkeys(range(1, 9), 20.0)
+    )
+    gained = absurd['vdot'].iloc[-1] - float(series['vdot'].iloc[-1])
+
+    assert gained <= DEFAULTS.race_max_vdot_gain_per_week * 8
