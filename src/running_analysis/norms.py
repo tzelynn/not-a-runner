@@ -418,4 +418,14 @@ def unbenchmarked_metrics() -> list[str]:
         The keys the report should show an interpretation range for instead of
         a percentile.
     """
-    return ['perf_index', 'ef', 'trimp', 'acwr', 'decoupling']
+    return [
+        'perf_index',
+        'ef',
+        'trimp',
+        'acwr',
+        'decoupling',
+        # Age-graded race tables exist, but none is shipped here, so a
+        # predicted time gets the glossary's interpretation rather than an
+        # invented placement.
+        'race_prediction',
+    ]

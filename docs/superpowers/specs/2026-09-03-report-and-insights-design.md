@@ -342,3 +342,10 @@ more series, direct labels only on the endpoint.
 Race prediction (Riegel / Cameron / VDOT tables) stays out of this layer. Best
 efforts are reported as measured efforts within 10% of a standard distance, and
 the report says so.
+
+**Superseded 2026-09-06 for the race layer only.** Race prediction and
+goal-driven training plans now have their own spec,
+`2026-09-06-race-prediction-and-training-plans-design.md`, and their own
+`race` subcommand writing `race_report.html` / `race_report.md`. This layer is
+unchanged: `analyze`'s two reports still make no prediction, and the best-effort
+wording above still holds for them.

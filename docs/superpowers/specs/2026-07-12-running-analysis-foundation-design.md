@@ -217,6 +217,10 @@ roughly halve marathon error vs plain Riegel. **Not built in this pass** — the
 math is built here (for zones) and reused later. *Riegel, American Scientist 69(3):285–290,
 1981; Vickers & Vertosick, BMC Sports Sci Med Rehabil 8:26, 2016.*
 
+**Built 2026-09-06** in `2026-09-06-race-prediction-and-training-plans-design.md`, which consumes
+`zones.velocity_at_vdot` exactly as anticipated here, and adds Tanda 2011 and a per-run
+%HRR≈%VO2R fitness estimate to reach the training-informed accuracy noted above.
+
 ### Statistical attribution (fit with caution)
 Standardized **elastic-net** (α, λ via **nested `TimeSeriesSplit` CV**; prefer `lambda.1se`) +
 **permutation importance** (10–30 repeats on held-out folds). **Cluster collinear wellness
@@ -272,8 +276,10 @@ bespoke math is hand-written only where a dependency would be overkill.
 
 - The **prediction** subsystem (race pace/time at 5/10/21.1/42 km, optimized splits, future-date
   projection, post-break effect) — separate spec/plan, reuses this foundation.
+  *Specified 2026-09-06: `2026-09-06-race-prediction-and-training-plans-design.md`. Optimized
+  splits remain out of scope there too.*
 - The **training-plan generation** subsystem (goal-driven adaptive plans, taper, checkpoints) —
-  separate spec/plan.
+  separate spec/plan. *Specified 2026-09-06, same document.*
 - Any GUI/web interface; database storage (CSV/markdown/PNG only).
 - Modifying `garmin_export/` (the export tool is a fixed upstream contract).
 

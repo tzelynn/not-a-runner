@@ -27,6 +27,15 @@ Design specs and plans:
 - `docs/superpowers/specs/2026-07-12-running-analysis-foundation-design.md`
   (also the citation source for every constant in `config.py`)
 - `docs/superpowers/plans/2026-07-12-running-analysis-foundation.md`
+- `docs/superpowers/specs/2026-09-06-personalised-race-prediction-design.md`
+  (the endurance profile, durability and readiness layer on top of the race
+  ensemble, and the citation source for the `ei_*` / `durability_*` / `ready_*`
+  constants and the duration-aware maximal-effort gate)
+- `docs/superpowers/specs/2026-09-11-prediction-reliability-design.md`
+  (why the prediction was both too wide and mis-levelled, the measured
+  contribution of every covariate that was tested, and the citation source for
+  the `fitness_covariates` block, `race_member_rho_*`,
+  `race_horizon_sigma_per_week_modelled` and `race_heterogeneity_warn`)
 
 ## Environment
 
@@ -37,6 +46,8 @@ Dependencies live in a local virtualenv at `.venv/` (not global — PEP 668).
 .venv/bin/python -m pytest -q             # run the test suite
 .venv/bin/python -m garmin_export pull    # run the export
 .venv/bin/python -m running_analysis analyze  # run the analysis
+.venv/bin/python -m running_analysis race \
+    --race-date 2026-12-13 --race-distance half --goal-time 1:35:00
 ```
 
 Setup from scratch: `uv sync` (creates `.venv/` and installs the project
@@ -128,11 +139,19 @@ orchestration, and everything between them is a pure metric module.
 | `glossary.py` | One `Term` per metric the report prints: name, unit, hover gloss, definition, `direction` (which way is better), `improve` (what actually moves it) + `improve_source`, published reference range, citation. `reference=None` means the literature has no threshold, not that one was forgotten. `direction_phrase` / `improve_label` render the two new fields. |
 | `norms.py` | The ONLY module that compares the athlete to other people: published percentile distributions by age band and sex (VO₂max/VDOT, HRmax, resting HR), `percentile_of`, `compare`, `placement_verdict` (which direction is favourable, in one sentence), `profile_comparisons`. Tables carry their own citation, cohort caveat, `modelled` and `age_banded` flags. |
 | `formatting.py` | Presentation-only value formatting: `fmt_pace` (min/km), `fmt_pace_range`, `fmt_duration`, `fmt_km`, `fmt_pct`, `fmt_ordinal`, `fmt_inline_label`. `None`/NaN → `MISSING` (an em dash). |
-| `svgcharts.py` | Hand-built inline SVG: `line_chart` (multi-series, bands, dots mode, `<title>` hover), `column_chart`, `share_bar`, `percentile_strip`, `nice_ticks`. Colours are CSS custom properties, never literals. |
-| `html_report.py` | `write_html_report(results, out_dir)` — the standalone `report.html`: inline CSS + SVG, light/dark palettes, the "Your week" plan card, insight cards, charts each paired with a table, the "How you compare" percentile strips and the glossary. `_card(..., collapsed=True)` renders a section as a folded `<details>`; everything below the zones uses it. |
+| `svgcharts.py` | Hand-built inline SVG: `line_chart` (multi-series, bands, dots mode, `<title>` hover, and an optional per-point `ribbon` for a projection's uncertainty), `column_chart` (`highlight_indices` marks the weeks an athlete is away), `share_bar`, `percentile_strip`, `nice_ticks`. Colours are CSS custom properties, never literals. |
+| `html_report.py` | `write_html_report(results, out_dir)` — the standalone `report.html`: inline CSS + SVG, light/dark palettes, the "Your week" plan card, insight cards, charts each paired with a table, the "How you compare" percentile strips and the glossary. `card(..., collapsed=True)` renders a section as a folded `<details>`; everything below the zones uses it. `CSS`, `card`, `table`, `tile` and `esc` are public because `race_html` renders with the same shell. |
 | `charts.py` | `save_line_chart` — headless matplotlib (Agg) → PNG. Used by the markdown report only. |
-| `reports.py` | `write_report(results, out_dir, cfg)` — assembles `report.md` (pipe tables, paces in min/km, same section order as the HTML twin) and writes each result frame out as a companion CSV. Long per-day/per-run frames are written and named, not dumped into the prose. |
-| `cli.py` | `run_analysis(...)` orchestration + `main()` argparse entrypoint (`analyze --data-dir --out-dir --age --sex`). `--age`/`--sex` build the `AnalysisConfig` via `dataclasses.replace`. |
+| `reports.py` | `write_report(results, out_dir, cfg)` → `report.md` and `write_race_report(bundle, out_dir, cfg)` → `race_report.md` — assembles the markdown (pipe tables, paces in min/km, same section order as the HTML twin) and writes each result frame out as a companion CSV. Long per-day/per-run frames are written and named, not dumped into the prose. |
+| `efforts.py` | `mean_maximal_curve` — the best rolling effort at each duration in `cfg.mmp_durations_s`, found *inside* the streams so a 5x1000 m session's near-maximal reps are visible, and reading only streams that have a row in the (running-filtered) activity frame; `maximal_hr_frac` / `gate_maximal` — the duration-aware "was this maximal" bar; `maximal_efforts` gates the curve on it and adds whole gated runs as candidates; `whole_run_maximal_efforts` is the same list with activity ids, which is what `fitness.calibrate` pairs on. This is what `trends.fit_critical_speed` was built for and never had. |
+| `fitness.py` | `vdot_series` — one VDOT observation per usable run, via %HRR ≈ %VO2R (Swain & Leutholtz 1997) through Daniels' own oxygen-cost curve, each row carrying the *conditions* it was observed under (`hr_frac`, `log_duration_s`, `stress_dev` from `stress_baseline`) and `COVARIATE_DIRECTIONS` saying which way each may move the estimate; `calibrate` anchors that scale onto the Daniels axis, pairing each maximal whole run with *its own* estimate and taking the median offset (falling back to peak-against-peak only when no run matches); `garmin_crosscheck` compares with the exported `vo2max` and reports the difference without ever blending it in. |
+| `projection.py` | The fitness trajectory in three tiers: `fit_response` (Banister impulse-response, 3x3 tau grid, accepted only if it beats the mean out-of-sample under `TimeSeriesSplit`) → `project`; `trend_projection` (Theil-Sen, clamped, damped onto an asymptote); `hold_projection`. `covariates` centres every `cfg.fitness_covariates` column the series supports and `Covariates.bounds` constrains each to the sign its mechanism allows. The band is `_level_sigma` — `sqrt(xᵀΣx)` off the fitted parameter covariance — plus a tier-dependent horizon term, *not* the residual sd. `detrain` and `apply_detraining` cap any tier at what a break empirically costs. |
+| `endurance.py` | The athlete's own Peronnet-Thibault curve: `fit_endurance_index` → `EnduranceProfile` (the endurance index, %MAS lost per e-fold of duration, fitted to their mean-maximal curve with `hr_frac` controlled for, shrunk toward the published −6.40 and clamped to −9.96…−4.07), `sustainable_speed`, `time_for_distance`, `daniels_endurance_index` (what the VDOT table assumes) and `endurance_verdict`. |
+| `durability.py` | The two things a pace model cannot see. `measure_durability` reads fatigue resistance off the median decoupling of the athlete's long runs; `assess_readiness` prices weekly volume and longest run against the race distance; `derate` combines them into a signed percentage of race pace, capped, with a sentence per component. The durability part is a *deviation* from typical, because the race-fitted models already contain the typical decline. |
+| `racetime.py` | `time_at_vdot` (the brentq fixed point that finally wires up `zones.velocity_at_vdot`), `riegel_exponent`, `tanda_pace`, and `predict_time` — the five-model ensemble. Members declare a `family` and are pooled within it before being pooled across (`_generalised_mean` / `_pool`), only the disagreement their own errors cannot explain is charged (`_heterogeneity`: DerSimonian-Laird `tau²`, Higgins-Thompson `I²`), each member's sigma is grown by how far it extrapolates from its anchor, Daniels is widened by endurance-index mismatch, fitness uncertainty is folded in *in quadrature*, and the `durability` derate is applied last. |
+| `raceplan.py` | `build_race_plan` → `RacePlan`: phases back-computed from the race date, weekly volume/intensity/sessions priced in *that week's projected* zones, reflowed around `Window` inactivity. `volume_to_trimp` is the loop — planned kilometres become planned load in the athlete's own units, and that drives the projection. `assess_goal` → `GoalAssessment`. |
+| `race_html.py` | `write_race_report_html` — `race_report.html`, rendered with `html_report`'s `CSS`/`card`/`table`/`tile` so the two reports cannot drift apart visually. |
+| `cli.py` | `_load_context(...)` (the shared load path), `run_analysis(...)`, `run_race(...)` + `main()` argparse entrypoint (`analyze` and `race`). `--age`/`--sex` build the `AnalysisConfig` via `dataclasses.replace`; the race inputs are function arguments, not config. |
 | `__main__.py` | `sys.exit(main())`. |
 
 `run_analysis` is the whole pipeline in order: load CSVs → `derive_profile` →
@@ -143,8 +162,18 @@ typing → factor attribution → `derive_insights` + `headline_stats` →
 `write_html_report` → `write_report`. The HTML report is written first so the
 markdown twin can link to it.
 
+`run_race` is the second pipeline: `_load_context` (shared with `run_analysis`)
+→ refusal checks → `efforts.mean_maximal_curve` + `maximal_efforts` →
+`trends.fit_critical_speed` → `raceplan.build_race_plan` (which internally runs
+`fitness.vdot_series` → `calibrate` (paired on `efforts.whole_run_maximal_efforts`)
+→ `projection` → `endurance.fit_endurance_index` + `durability.measure_durability`
++ `durability.assess_readiness` → `racetime.predict_time` per week →
+`assess_goal`) → `race_html.write_race_report_html` →
+`reports.write_race_report`. It writes only `race_report.*`; `analyze`'s output
+is untouched, and a test asserts it byte-identical.
+
 Tests mirror modules: `tests/` covers `garmin_export` (36 tests),
-`tests/analysis/` covers `running_analysis` (279). Pure logic is unit-tested
+`tests/analysis/` covers `running_analysis` (600). Pure logic is unit-tested
 against fixtures; network is exercised via injected fakes (no real API in the
 suite).
 
@@ -251,6 +280,76 @@ suite).
   Metrics with no published distribution (perf index, EF, TRIMP, ACWR,
   decoupling) get the glossary's interpretation range, never an invented
   percentile.
+
+### Race layer
+
+- **The plan and the projection are one loop.** `raceplan.volume_to_trimp`
+  turns planned kilometres into planned load in the athlete's own units, and
+  that is what `projection` rolls forward. A test holds the history identical,
+  varies only the plan, and requires the predicted time to move. If that test
+  ever passes trivially, the two have come apart and the report is showing a
+  plan and a projection that ignore each other.
+- **A covariate is a condition of the observation, and it is bounded.**
+  `fitness.vdot_series` reads fitness through heart rate, so anything else that
+  moves heart rate at a given oxygen cost — intensity, cardiac drift over a
+  long run, a high-stress day — biases the estimate and is carried as a
+  covariate centred on the athlete's own median. Each one declares the sign its
+  mechanism allows in `fitness.COVARIATE_DIRECTIONS`, and `projection._solve`
+  enforces it, for the same reason fitness is bounded non-negative and fatigue
+  non-positive. An unbounded covariate that happens to trend with a training
+  block absorbs the fitness signal instead of the bias: on a fixture whose runs
+  grow longer as the athlete gets fitter, a free duration term took +9.8, drove
+  `k1` to zero, and left a projection that ignored the plan entirely.
+- **A new covariate must earn its place out of sample.** Every wellness field
+  in the export was tested against `TimeSeriesSplit`; only `avg_stress`
+  survived, and the spec records what each one scored. An in-sample
+  correlation is not enough — resting HR had one, at p = 0.015, and its
+  coefficient flips sign in the full design.
+- **Each uncertainty is counted once, and they combine in quadrature.** The
+  members' own errors, the disagreement those errors do not explain, and the
+  uncertainty in the fitness estimate are three independent things. Adding a
+  raw spread on top of the errors that produced it charges it twice; adding
+  half-widths end to end assumes independent errors always land together.
+- **No predicted time is printed without its range and its tier.** Same
+  contract as `CriticalSpeedFit.confidence`. The tier vocabulary is
+  `modelled` / `trend` / `insufficient` for the trajectory and
+  `modelled` / `indicative` / `single-model` for the ensemble.
+- **Every ensemble member says why it could not be used.** An unavailable
+  model prints its `unavailable_reason` in the report rather than vanishing, so
+  a single-model prediction is visibly a single-model prediction.
+- **`analyze`'s output must not change.** `race` is a separate subcommand
+  writing only `race_report.*`; `test_race_cli` snapshots `report.html` and
+  `report.md` and asserts them byte-identical afterwards.
+- **Per-invocation race inputs are function arguments, not `AnalysisConfig`
+  fields.** Config holds tunable science constants with citations; a race date
+  is neither. `--age`/`--sex` stay in config as they always were.
+- **Level and shape come from different places, on purpose.** Daniels' table is
+  a one-parameter model: it is good at the level near the effort the VDOT was
+  calibrated from, and structurally blind to how fast *this* athlete fades with
+  duration. `endurance.py` measures the shape; `racetime._endurance_member`
+  re-runs only the extrapolation on it. Never re-parameterise the table itself —
+  the result is neither Daniels' answer nor anyone's.
+- **Extrapolation is priced, never free.** Every `PredictionMember` declares the
+  `anchor_s` it stands on, and `_price_extrapolation` grows its sigma with
+  `|ln(t_race / t_anchor)|`. A member with no anchor is one fitted at the race
+  distance itself (Tanda), and it is charged nothing. Adding a member means
+  giving it an anchor.
+- **A member gets its published error where one exists.** Riegel carries
+  `cfg.riegel_sigma_frac` (7.6%, from Vickers & Vertosick's MSE of 380.7 min²),
+  not the 2% nominal, because it is measured to be optimistic and would
+  otherwise dominate the inverse-variance weighting with an error bar it has not
+  earned. Same for Tanda's `tanda_rmse_s`.
+- **The durability derate is a deviation, never an absolute.** Daniels, Riegel
+  and Tanda are all fitted to race results, so the *typical* athlete's late-race
+  decline is already inside them. Subtracting the full published decline on top
+  double-counts it. Only the athlete's departure from typical is priced, it is
+  signed, and it is capped.
+- **The adjustments are reported with their components, never as a total.** The
+  "Why this is not the calculator time" card prints the endurance index against
+  the one the table assumes, the measured durability, each readiness shortfall
+  and what each cost — and says in the same breath that the coefficients turning
+  them into a percentage of race pace are this report's own model, not a fitted
+  one.
 
 ### Both
 
@@ -359,6 +458,123 @@ suite).
   D′ entry deliberately says "speed bias"/"endurance bias" rather than
   "speed-leaning"/"endurance-leaning", because `test_cli` asserts the latter
   never appear when the critical-speed fit is unclassified.
+- **An effort is a *lower bound* on fitness, so `max` is the operator, never
+  `mean` or `median`.** The mean-maximal curve contains short windows cut from
+  inside longer efforts — the first minute of a 20-minute time trial is run at
+  20-minute pace — and `vdot_from_effort` on those lands far below what the
+  athlete owns. Averaging over them dragged `fitness.calibrate` 6.9 VDOT below
+  reality; taking the best discards them. Same reason `athlete.derive_profile`
+  maximises. `efforts.maximal_efforts` deliberately returns weak candidates
+  rather than trying to filter them, because every consumer takes the best.
+- **`racetime`'s Riegel member is anchored on an HR-gated effort, not just the
+  longest one.** Riegel extrapolates *from a race*; fed an easy long run it
+  produces a confident, meaningless number that then drags the ensemble. With
+  no maximal effort the member reports itself unavailable instead. The exponent
+  is still fitted from the whole curve — that is about shape, not level.
+- **`projection.apply_detraining` exists because Banister makes time off look
+  like a taper.** Fatigue decays at tau ~ 7 d and fitness at tau ~ 42 d, so a
+  fortnight away projected the *fastest* fitness of the whole block. That is
+  the model extrapolated outside what it was fitted on; Mujika & Padilla
+  measured the opposite. Every tier is capped at the empirical decay. Don't
+  remove it because the impulse-response "already handles" inactivity.
+- **The duration confound is bigger than the intensity one, and points the
+  other way.** Heart rate drifts up through a long run at a fixed oxygen cost,
+  so a two-hour run's average overstates what its pace was bought at and the
+  inverted VDOT comes back low — Spearman −0.60 against the estimate on a real
+  history, against +0.23 for intensity. Without `log_duration_s` in the design
+  the projection scored R² = −0.10 out of sample, was correctly refused, and
+  the whole pipeline fell to the `trend` tier on a history dense enough to
+  deserve better. Don't drop it, and don't let it go unbounded.
+- **`projection._trend_inputs` must not read the level off the last run.** The
+  per-run estimate scatters by 2-3 VDOT. On a real history the last run was a
+  long easy one reading 26.7 against a fitted 31.3, and the race prediction
+  inherited the difference — about fifteen minutes of a half marathon. The
+  level is the Theil-Sen line at the last date, on the covariate-residualised
+  series, and its error is `sd/sqrt(n)`, not `sd`.
+- **`fit.sigma` is not the uncertainty in the athlete's fitness.** It is the
+  scatter of one *further* run; a hundred runs scattering ±2.7 pin the level to
+  ±0.3. Using it as a projection band, or standing in for it with a flat
+  `race_horizon_sigma_per_week`, was the single widest contributor to the
+  reported interval. `projection._level_sigma` propagates the parameter
+  covariance instead.
+- **A raw member spread is not between-model heterogeneity.** Members carrying
+  a ±14 minute sigma are *expected* to land 14 minutes apart, so
+  `(max − min)/2` charges that spread twice. `racetime._heterogeneity` gives
+  the excess their own errors do not explain, and on a real history it was
+  exactly zero while the raw rule was charging nearly nine minutes. `I²`, not
+  raw spread, is what tiers a prediction down.
+- **The ensemble members are not independent, and GLS is not the fix.** The
+  endurance-corrected member *is* the Daniels member with a shape correction,
+  so they share a `family` and are pooled into one vote. A full
+  generalised-least-squares solve over that correlation assigns one of them a
+  negative weight and returns a time faster than every model in the ensemble —
+  `test_the_combined_time_is_never_outside_what_the_models_predicted` holds the
+  line. Weights stay non-negative; the correlation is spent on the interval.
+- **`fitness.vdot_series` rises with intensity as well as with fitness** — the
+  same athlete reads ~44 off an easy run and ~48 off a threshold run. `hr_frac`
+  travels on every row and enters `projection`'s design matrix centred on the
+  athlete's own median, so a block of hard sessions is not read as a fitness
+  gain. Don't drop the covariate.
+- **`projection.fit_response` returns `None` rather than a weak fit.** It is
+  scored out-of-sample under `TimeSeriesSplit` and rejected unless it beats
+  predicting the mean. `test_projection` has a test that fits it to pure noise
+  and requires refusal — without that the `modelled` tier means nothing.
+- **`raceplan.weekly_volumes` ramps against the highest week so far, not the
+  previous week.** That is what the 10% rule governs (new highs), and it stops a
+  recovery week stalling the block or a week off resetting the progression to
+  zero — which it did, producing a return-from-layoff week of 0 km.
+- **Readiness is read per week, off the plan up to that week.** It is the
+  volume *behind* the race, so `raceplan._readiness_for` gives week `i` the
+  trailing `cfg.race_volume_window_weeks` of the plan — the same window Tanda's
+  regression reads — and the longest run the block has built to by then. Held at
+  the block's final value it leaked backwards: a race further away raised the
+  peak, which made *this* week's prediction faster on mileage nobody had run.
+  It is also why `durability.assess_readiness`' sentences say "the eight weeks
+  into the race" rather than "you are averaging" — the number is the plan's, and
+  claiming it as the athlete's current mileage is simply false.
+- **A constant `hr_frac` column makes `projection`'s design matrix singular**
+  (it duplicates the intercept). `_design` zeroes it in that case; without this
+  scipy emits a `RuntimeWarning` from inside `lsq_linear`.
+- **`loaders.iter_streams` yields every stream file, rides included.**
+  `load_activities` filters to running; `iter_streams` reads the directory. A
+  bike ride sits on the mean-maximal curve at four or five metres per second and
+  makes Riegel, critical speed and the endurance profile all answer about a
+  bike. `efforts.mean_maximal_curve` therefore skips any stream with no row in
+  the activity frame — but only when that frame is non-empty, so passing an
+  empty one still disables the filter rather than discarding everything.
+- **The maximal-effort gate has to fall with duration.** Nobody holds 90% of
+  heart-rate reserve for two and a half hours. Held flat, `race_maximal_hr_frac`
+  silently defines "maximal" as "short", so a history whose best evidence is a
+  race-pace half marathon is treated as having no maximal effort at all: Riegel
+  reports itself unavailable and `fitness.calibrate` never anchors.
+  `efforts.maximal_hr_frac` scales the bar by `zones.pct_vo2max_at_time`
+  relative to its value at `cfg.race_maximal_ref_s`, so below ten minutes the
+  bar is *exactly* the flat 0.90 it always was and only long efforts are
+  relaxed. Don't flatten it, and don't raise the short end — the %VO2max curve
+  exceeds 1.0 below about eleven minutes, and capping it at 1.0 would imply an
+  average heart rate equal to HRmax, which no real window reaches.
+- **`fitness.calibrate` maximises on the effort side and pairs on the estimate
+  side.** An effort is a lower bound, so `max` is right for it (see above). The
+  heart-rate estimate is *not* a lower bound but a noisy estimate, and the
+  maximum of a noisy estimate is its worst reading — on a real history the
+  per-run offsets clustered inside ±1 VDOT while max-against-max was 12 out,
+  which dropped a projected half marathon by an hour and a quarter. Pass
+  `efforts.whole_run_maximal_efforts` so each effort meets its own run's
+  estimate. Only *whole runs* are pairable: a window cut out of a run is faster
+  than the run it came from.
+- **Shrinking or clamping a fitted slope invalidates its intercept.**
+  `endurance.fit_endurance_index` refits the level by least squares with the
+  final index held fixed. Without that step, a curve whose raw index came back
+  at −16 gets clamped to −9.96 while keeping the intercept the steep fit
+  justified, and the resulting curve sits above every effort it was fitted to —
+  predicting a race faster than anything in the history. There is a test for
+  exactly this.
+- **The endurance index rises and falls with effort as well as with endurance.**
+  The curve's long points are usually easy long runs and its short ones hard
+  sessions, so a raw fit reads a drop in *intensity* as a collapse in endurance
+  and lands outside the published range. `hr_frac` enters the design matrix for
+  the same reason it does in `projection._design`. Don't drop the covariate, and
+  don't fit a curve with no heart rate on it at all.
 - **`pandas` must stay >= 2.3 while `requires-python` is `>=3.14`.** 2.2.3 has
   no cp314 wheel; installers build it from source and that build segfaults in
   `pd.date_range`, taking out every analysis module that touches a date index
@@ -386,9 +602,19 @@ frames left to the CSVs beside it),
 `factor_importances.csv`, `progression_<name>.csv`, `training_load_<name>.csv`,
 `run_detail.csv`, `weekly_summary.csv`, and `perf_trend.png`.
 
+The `race` subcommand writes its own pair beside them and touches nothing else:
+`race_report.html` (the race to run — predicted time with its range, why it is
+not the time a VDOT calculator gives (your endurance index against the one the
+tables assume, your measured durability, and what your volume and longest run
+support), whether the goal is on and what would change it, the week-by-week
+route there with a fan chart, and, folded away, the block week by week, the five
+models behind the prediction with how far each had to extrapolate, the glossary
+and the caveats), `race_report.md` (the plain-text
+twin), plus `race_projection.csv` and `race_block.csv`.
+
 ## Status / known follow-ups
 
-- Fully unit-tested (315 tests: 36 export + 279 analysis).
+- Fully unit-tested (636 tests: 36 export + 600 analysis).
 - **`garmin_export` has not yet been run against a real Garmin account** — the
   flattener field names are based on documented `garminconnect` shapes and
   should be validated on the first authenticated run. Candidates to confirm
@@ -397,7 +623,7 @@ frames left to the CSVs beside it),
   `temperature_c` (performance index) and `split_type`, so those three are
   provisional inputs to the report as well — the caveat list says so.
 - `running_analysis/` predates ruff being applied to it: **~76 lint violations
-  in `src/running_analysis/`, 108 repo-wide** (double quotes, missing docstrings,
+  in `src/running_analysis/`, 107 repo-wide** (double quotes, missing docstrings,
   long lines), all in the pre-ruff modules — the report/insights modules added
   since are clean. `garmin_export/` is clean. Worth a dedicated formatting pass
   — don't mix it into a feature change (and note `ruff format src/running_analysis/`
@@ -405,13 +631,15 @@ frames left to the CSVs beside it),
   side effect of touching one module).
 - Implemented and tested but **not yet wired into `run_analysis`**:
   `loaders.load_splits` / `load_stream`, `gap.gap_series`,
-  `gap.grade_adjust_factor`, `zones.velocity_at_vdot` and
+  `gap.grade_adjust_factor` and
   `performance.performance_table` (superseded by `runs.perf_table_from_details`,
   kept as public API). `efficiency.py` and `trends.pacing_strategy` are now
   wired via `runs.run_detail_table`. Splits are exported but nothing reads them
   yet — per-lap interval analysis is the obvious next feature.
-- Race prediction (Riegel / Cameron / VDOT) is deliberately out of scope for
-  this layer — see the design spec's "Out of scope".
+- Race prediction and training plans are **built** — see
+  `docs/superpowers/specs/2026-09-06-race-prediction-and-training-plans-design.md`.
+  Course profile, age-graded percentiles, pacing-split optimisation and
+  multi-race season planning stay out of scope there.
 
 ## Git
 

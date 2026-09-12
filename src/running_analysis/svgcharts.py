@@ -40,6 +40,9 @@ class Series:
         markers: Draw a marker on every point of a line.
         mode: ``line`` (default) or ``dots`` for a dense per-observation
             scatter, where the trend line is a separate series.
+        ribbon: ``(lo, hi)`` bounds drawn as a shaded band behind the line,
+            for a projection whose uncertainty must be as visible as its point
+            estimate. Both must be the same length as ``y`` or it is ignored.
     """
 
     label: str
@@ -51,6 +54,7 @@ class Series:
     end_label: str | None = None
     markers: bool = False
     mode: str = 'line'
+    ribbon: tuple[list[float], list[float]] | None = None
 
 
 @dataclass
@@ -110,6 +114,17 @@ def nice_ticks(lo: float, hi: float, count: int = 4) -> list[float]:
         ticks.append(round(value, 10))
         value += step
     return ticks or [lo, hi]
+
+
+def _ribbon(series: Series) -> tuple[list[float], list[float]] | None:
+    """A series' ribbon bounds, or ``None`` if absent or the wrong length."""
+    ribbon = getattr(series, 'ribbon', None)
+    if not ribbon:
+        return None
+    lo_bound, hi_bound = ribbon
+    if len(lo_bound) != len(series.y) or len(hi_bound) != len(series.y):
+        return None
+    return lo_bound, hi_bound
 
 
 def _scale(value: float, lo: float, hi: float, out_lo: float, out_hi: float) -> float:
@@ -183,6 +198,9 @@ def line_chart(
 
     xs = [v for s in series for v in s.x]
     ys = [v for s in series for v in s.y if math.isfinite(v)]
+    for s in series:
+        for bound in _ribbon(s) or ():
+            ys += [v for v in bound if math.isfinite(v)]
     if bands:
         ys += [b.lo for b in bands] + [b.hi for b in bands]
     x_lo, x_hi = min(xs), max(xs)
@@ -256,6 +274,28 @@ def line_chart(
         ]
         if not points:
             continue
+        ribbon = _ribbon(s)
+        if ribbon is not None:
+            lo_bound, hi_bound = ribbon
+            top = [
+                (px(x), py(v))
+                for x, v in zip(s.x, hi_bound, strict=False)
+                if math.isfinite(v)
+            ]
+            bottom = [
+                (px(x), py(v))
+                for x, v in zip(s.x, lo_bound, strict=False)
+                if math.isfinite(v)
+            ]
+            if len(top) > 1 and len(bottom) > 1:
+                area = ' '.join(
+                    f'{"M" if i == 0 else "L"}{x:.1f},{y:.1f}'
+                    for i, (x, y) in enumerate(top + bottom[::-1])
+                )
+                out.append(
+                    f'<path d="{area} Z" fill="var(--series-{s.slot})" '
+                    'fill-opacity="0.12" stroke="none" />'
+                )
         if s.mode == 'dots':
             for cx, cy in points:
                 out.append(
@@ -325,6 +365,7 @@ def column_chart(
     slot: int = 1,
     highlight_slot: int | None = None,
     highlight_index: int | None = None,
+    highlight_indices: list[int] | None = None,
     height: int = 240,
 ) -> str:
     """Render a single-series column chart as inline SVG.
@@ -338,6 +379,8 @@ def column_chart(
         slot: Categorical palette slot for the columns.
         highlight_slot: Palette slot for the highlighted column.
         highlight_index: Column to highlight (e.g. the latest week).
+        highlight_indices: Several columns to highlight (e.g. the weeks of a
+            block the athlete is away). Out-of-range entries are ignored.
         height: SVG height in user units.
 
     Returns:
@@ -376,11 +419,10 @@ def column_chart(
     for i, (label, value) in enumerate(pairs):
         cx = plot_left + slot_w * (i + 0.5)
         y = _scale(value, 0.0, hi, plot_bottom, plot_top)
-        bar_slot = (
-            highlight_slot
-            if highlight_slot is not None and i == highlight_index
-            else slot
+        marked = i == highlight_index or (
+            highlight_indices is not None and i in highlight_indices
         )
+        bar_slot = highlight_slot if highlight_slot is not None and marked else slot
         out.append(
             f'<rect x="{cx - bar_w / 2:.1f}" y="{y:.1f}" width="{bar_w:.1f}" '
             f'height="{max(0.0, plot_bottom - y):.1f}" rx="4" '

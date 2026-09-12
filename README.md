@@ -5,7 +5,7 @@ One installable distribution, two packages:
 | Package | Command | What it does |
 |---------|---------|--------------|
 | `garmin_export` | `garmin-export` | Pulls your Garmin Connect history into clean, stable-schema CSVs. Re-runnable and incremental: the first run backfills history, later runs fetch only what's new. |
-| `running_analysis` | `running-analysis` | Reads those CSVs and produces a training-analysis report that opens with the week to run — a build/hold/ease stance, volume and intensity targets, the session menu in your own pace zones and the next run — then the evidence for it: ranked insights with actions, athlete profile and zones, a calibrated per-run performance index, training load, progression, factor attribution, comparisons against published population distributions, and charts. It writes a standalone `report.html` plus a plain-text `report.md` twin. |
+| `running_analysis` | `running-analysis` | Reads those CSVs and produces a training-analysis report that opens with the week to run — a build/hold/ease stance, volume and intensity targets, the session menu in your own pace zones and the next run — then the evidence for it: ranked insights with actions, athlete profile and zones, a calibrated per-run performance index, training load, progression, factor attribution, comparisons against published population distributions, and charts. It writes a standalone `report.html` plus a plain-text `report.md` twin. A second subcommand, `race`, projects a finish time for a race you have on the calendar and builds the training block to it. |
 
 ## Setup
 
@@ -38,7 +38,10 @@ uv tool install not-a-runner      # from a built wheel or an index
 
 ```bash
 uv run garmin-export pull        # export your Garmin history to CSVs
-uv run running-analysis analyze  # build the report from those CSVs
+uv run running-analysis analyze  # build the training report from those CSVs
+
+# and, if you have a race on the calendar:
+uv run running-analysis race --race-date 2026-12-13 --race-distance half
 ```
 
 The packages also run as modules (`uv run python -m garmin_export pull`,
@@ -51,6 +54,8 @@ straight off the venv if you'd rather skip `uv run`:
   you enter the MFA code only once.
 - **Later runs:** reuse the cached session and fetch only new activities and
   wellness days.
+
+### `analyze` — the training report
 
 `analyze` accepts:
 
@@ -65,6 +70,39 @@ straight off the venv if you'd rather skip `uv run`:
 compare" section renders an empty state naming the flags, and the report adds a
 caveat saying which half is missing. `--sex` alone still gets you the resting-HR
 comparison, which is sex-specific only.
+
+### `race` — project a race and build the block to it
+
+```bash
+uv run running-analysis race \
+  --race-date 2026-12-13 --race-distance half \
+  --goal-time 1:35:00 \
+  --unavailable 2026-11-10:2026-11-24 \
+  --age 34 --sex F
+```
+
+| Flag | Default | Purpose |
+|------|---------|---------|
+| `--race-date` | *required* | Race day, `YYYY-MM-DD`. Must be at least a week out |
+| `--race-distance` | *required* | `5k`, `10k`, `half`, `marathon`, or an explicit distance like `15km` / `15000m` |
+| `--goal-time` | unset | Target finish time, `h:mm:ss` or `mm:ss` |
+| `--goal-pace` | unset | Target pace per kilometre, `m:ss`. Mutually exclusive with `--goal-time` |
+| `--unavailable` | none | `START[:END][:RETAINED]` — a stretch you won't be training normally. Repeatable. `RETAINED` is the fraction of normal volume you'll still run (`0` by default, a complete break) |
+| `--race-temp-c` | unset | Expected race-day temperature. Without it the prediction is stated as temperate |
+| `--data-dir` | `data` | Where the export CSVs live |
+| `--out-dir` | `data/analysis` | Where the race report is written |
+| `--age` / `--sex` | unset / `M` | As for `analyze` |
+
+`--unavailable` takes a single date, a range, or a range with a retained
+fraction — so `--unavailable 2026-12-24:2027-01-02:0.4` means "over Christmas
+I'll manage about 40% of normal volume". Pass it as many times as you need; the
+block reflows around every window, the weeks after one are capped rather than
+resuming at full volume, and the projection accounts for the fitness the break
+costs.
+
+`race` writes only its own four files — `race_report.html`, `race_report.md`
+and two companion CSVs. `analyze`'s output is left exactly as it was, so a
+runner with no race on the calendar sees nothing new.
 
 ## Export output (under `data/`)
 
@@ -94,6 +132,15 @@ stable across runs and loads cleanly into pandas.
 | `training_load_fitness_fatigue.csv` | Banister fitness, fatigue, and modelled performance |
 | `perf_trend.png` | Performance index over time (used by the markdown report) |
 
+Written by `race` only, alongside the above:
+
+| File | Contents |
+|------|----------|
+| `race_report.html` | **The race report.** Predicted finish time with its range, why it is not the time a VDOT calculator gives — your endurance index against the one the tables assume, your measured durability, and what your volume and longest run support — whether your goal is on and what would change it, the week-by-week route to race day with a projection fan chart — then, folded away, the block week by week with paces, the five models behind the prediction with how far each had to extrapolate, the glossary and the caveats |
+| `race_report.md` | The plain-text twin |
+| `race_projection.csv` | Per week: phase, volume, easy/quality split, planned TRIMP, projected fitness with its band, and the predicted time with its range |
+| `race_block.csv` | Per week: every session, how many, and what to run it at |
+
 `report.html` makes no external requests — the CSS and every chart are inline,
 so it opens straight off disk and can be mailed as a single file. Every chart
 has a table twin: no value is reachable only by hovering.
@@ -119,6 +166,12 @@ Every metric is a published method, and every constant is a cited default in
 | Economy | Efficiency factor (flat-equivalent m/min per bpm) | Trends better than it compares between people |
 | Pacing | Negative / even / positive splits | Per run, from the stream |
 | Population comparison | Kaminsky 2015 (FRIEND) VO₂max, Tanaka 2001 HRmax, Quer 2020 resting HR | Percentiles for your age band and sex — the only place you're compared to anyone else |
+| Best-effort curve | Fastest rolling effort at each of a set of durations, found inside the streams | A 5×1000 m session holds five near-maximal reps that vanish when the run is averaged whole |
+| Fitness trajectory | %HR-reserve ≈ %VO₂-reserve (Swain & Leutholtz 1997), through Daniels' oxygen-cost curve | Turns nearly every HR-equipped run into one VDOT observation, anchored to your best maximal effort |
+| Race projection | Banister impulse-response fitted to your own history, rolled forward over the planned block | Validated out-of-sample; falls back to a damped trend, then to holding flat |
+| Detraining | Mujika & Padilla 2000, two-phase | 4–7% of VO₂max over two to three weeks off; caps every projection tier |
+| Race time | Ensemble of Daniels–Gilbert VDOT, an individualised Riegel exponent, critical speed, and Tanda 2011 for the marathon | Combined by confidence; disagreement between them widens the reported range |
+| Taper | Bosquet 2007 meta-analysis | Two weeks, volume down 41–60%, intensity and frequency unchanged |
 
 The report leads with a plan rather than a dashboard. `plan.py` collapses the
 metrics into one decision for the coming week — whether to build, hold or ease
@@ -147,6 +200,49 @@ labelled "higher is better", and a metric that is a dose, a position or plain
 individual variation (TRIMP, percentile, max heart rate) says there is nothing
 to chase.
 
+A race projection is a projection *of a plan*, not of a vague trajectory.
+`race` builds the block first — phases counted back from race day, weekly
+volume ramping no faster than the 10% rule against the highest week so far, a
+two-week taper — then converts those planned kilometres into planned training
+load using *your own* measured cost per kilometre, and rolls the fitness model
+forward over it. Change the plan and the predicted time changes. Sessions are
+priced in the pace zones of the fitness each week is projected to have, not the
+fitness you have today.
+
+The predicted time itself comes from five published models rather than one,
+because no single one is trustworthy across the range: Daniels' VDOT tables,
+the same answer re-priced with your own fall-off with duration, a Riegel
+extrapolation off your best maximal effort with the exponent fitted to your own
+fade, a critical-speed fit where the distance is short enough for one, and —
+for the marathon — Tanda's regression on training volume and pace. They're
+combined by how confident each is, and how much they disagree widens the
+reported range. A model asked to reach a long way past the effort it stands on
+is trusted less than one that isn't, and each says how far it reached. Every
+model that couldn't be used says why, in the report, rather than quietly
+vanishing.
+
+Then the report answers the question a calculator can't: **why this is not the
+time the calculator gave you.** A VDOT table is a one-parameter model — one
+number fixes your predicted time at every distance, through a fall-off with
+duration that is a population average. The published spread in that fall-off is
+wide (−4.07 to −9.96 %MAS per e-fold of duration, mean −6.40), and over the
+distance from a seven-minute effort to a half marathon it is worth around 9% of
+race pace. So the report fits *your* fall-off to *your* best-effort curve,
+controlling for how hard each of those efforts was run, and says where it puts
+you against the table's assumption.
+
+Two more things no pace model can see are measured the same way. **Durability**
+— after two hours of running, measured VO₂peak falls about 7% and threshold
+speed about 7%, but the individual range is 0 to 16% — is read off the
+heart-rate decoupling of your own long runs, and only your *departure* from
+typical is priced in, because the race-fitted models already contain the typical
+decline. **Readiness** prices weekly volume and longest run against the
+distance, because training volume predicts race time over and above any
+pace-based model. Both are reported with their components and their arithmetic,
+never as a single unexplained adjustment, and the report says plainly that the
+coefficients converting them into race pace are its own model rather than a
+fitted one.
+
 Recent runs are read rather than tabulated. Each one is named by session type
 (easy, long easy, steady, hard), judged against what that kind of session asks
 for, placed against your own recent form for the effort it cost, and given the
@@ -155,10 +251,10 @@ decoupling, performance index and TRIMP kept one click away rather than in
 front of you. A run whose stream can't support the reading says so instead of
 receiving a verdict.
 
-Implemented and tested but not yet wired into the report: per-lap split
-analysis (`load_splits`), the per-sample grade-adjustment series
-(`gap.gap_series`, `gap.grade_adjust_factor`), and `zones.velocity_at_vdot`.
-Splits are exported but nothing reads them yet.
+Implemented and tested but not yet wired into either report: per-lap split
+analysis (`load_splits`) and the per-sample grade-adjustment series
+(`gap.gap_series`, `gap.grade_adjust_factor`). Splits are exported but nothing
+reads them yet.
 
 ### Confidence tiers — read these before acting on the numbers
 
@@ -184,8 +280,41 @@ tier alongside the data:
   not fitness, so its comparison makes no fitness claim in either direction. Metrics with no published distribution (performance index,
   efficiency factor, TRIMP, ACWR, decoupling) get the glossary's interpretation
   range instead of an invented percentile.
+- **The race projection carries its own tier.** `modelled` means the
+  impulse-response model was fitted to your history and beat predicting the
+  mean out-of-sample; `trend` means it didn't, so the projection is a damped
+  extrapolation of your recent form; `insufficient` means fitness is held flat.
+  The tier is printed with the number, and no predicted time is ever shown
+  without its range.
+- **A predicted race time gets no percentile.** Age-graded tables exist, but
+  none is shipped here, so it gets the glossary's interpretation instead of an
+  invented placement.
+- **Your endurance index carries its own tier.** `fitted` means it came from
+  your own efforts; `weak` means there were barely enough of them and it is
+  mostly the published average; `prior` means there were none long enough and
+  the published average is all you get, in which case the endurance-corrected
+  model reports itself unavailable rather than repeating Daniels' answer under a
+  different name.
+- **Durability and readiness are this report's own model.** The magnitudes they
+  are sized against are published — Zanini 2025 and Nuuttila 2024 for the
+  late-race decline, van Poppel et al. and Vickers & Vertosick 2016 for volume —
+  but the coefficients turning them into a percentage of race pace are a
+  modelling choice, not a fitted one. The report says so every time it prints
+  them, and the total is capped at 12% either way.
+- **Durability is not measured without long runs.** Fewer than three runs of an
+  hour or more with a usable decoupling reading and no durability adjustment is
+  made at all — which the caveats name, because over a long race that is the
+  adjustment that matters most.
+- **Race predictions assume a flat course in temperate conditions.** Course
+  profile isn't in the export and isn't modelled; `--race-temp-c` adjusts for
+  heat if you know it.
+- **Predictions are only as good as your hardest effort.** Every model needs
+  something maximal to anchor on. Without one the report says so explicitly and
+  the range widens — a time trial or a race makes every number here firmer.
 - `temperature_c`, `avg_stride_length_cm` and `split_type` are provisional
-  export fields, not yet validated against a real account.
+  export fields, not yet validated against a real account — and `temperature_c`
+  now feeds the fitness estimate and the race-day adjustment as well as the
+  performance index.
 
 Metrics degrade rather than guess: a treadmill run with no altitude, a run with
 no HR, or a profile with no observable HRmax yields `None` and that run is
@@ -202,8 +331,8 @@ skipped, instead of a fabricated number propagating through the report.
   `(activity_id, split_index)`, wellness on `date`, and per-activity stream files
   are skipped if already present.
 
-Analysis, by contrast, is stateless: it re-reads everything and rewrites
-`data/analysis/` on each run.
+Analysis, by contrast, is stateless: both `analyze` and `race` re-read
+everything and rewrite their own outputs on each run.
 
 ## Rate limiting & errors
 
@@ -231,7 +360,10 @@ earlier version that truncated long runs, delete the affected files under
 The analysis pipeline is resilient the same way: training load, runner typing
 and factor attribution each fail independently, are logged and counted, and the
 report is still written. `analyze` prints
-`N runs, M scored, K errors` when it finishes.
+`N runs, M scored, K errors` when it finishes; `race` prints
+`N runs read, W weeks planned, K errors`, and writes a report naming the reason
+even when it can't project at all — a race in the past, or no heart-rate
+reserve to derive fitness from.
 
 ## Layout
 
@@ -249,7 +381,7 @@ importing `garmin_export`, so the CSV schema is the only interface between them.
 ## Development
 
 ```bash
-uv run pytest -q            # test suite (236 tests: 36 export + 200 analysis)
+uv run pytest -q            # test suite (547 tests: 36 export + 511 analysis)
 uv run ruff format .        # format
 uv run ruff check .         # lint
 uv build                    # build sdist + wheel into dist/

@@ -1,7 +1,11 @@
 """Grounded, overridable default constants for the analysis layer.
 
 Every value is a published default with a citation in
-docs/superpowers/specs/2026-07-12-running-analysis-foundation-design.md.
+docs/superpowers/specs/2026-07-12-running-analysis-foundation-design.md, or, for
+the race_* / fitness_* / riegel_* / tanda_* / mmp_* block, in
+docs/superpowers/specs/2026-09-06-race-prediction-and-training-plans-design.md,
+or, for the ei_* / durability_* / ready_* block and the extrapolation sigmas, in
+docs/superpowers/specs/2026-09-06-personalised-race-prediction-design.md.
 Override with dataclasses.replace(DEFAULTS, field=value).
 """
 from __future__ import annotations
@@ -83,6 +87,217 @@ class AnalysisConfig:
     plan_quality_per_week: int = 2         # quality sessions in a normal week
     plan_quality_when_easing: int = 1      # ... when the stance is to back off
     plan_long_run_share: float = 0.30      # long run as a fraction of weekly volume
+
+    # --- Race prediction + training plans -------------------------------
+    # (spec: 2026-09-06-race-prediction-and-training-plans-design.md)
+
+    # Mean-maximal pace curve — the durations the streams are searched at.
+    # Brackets the critical-speed window (cs_min_dur_s..cs_max_dur_s) and gives
+    # the Riegel fit a spread of at least 3x. A search grid, not a published set.
+    mmp_durations_s: tuple[float, ...] = (
+        60.0, 120.0, 300.0, 600.0, 1200.0, 1800.0, 3600.0,
+    )
+    # HR-reserve fraction above which a rolling effort counts as near-maximal.
+    # The existing Z4/Z5 boundary in zones._HR_ZONE_PCT, reused rather than a
+    # second differently-placed threshold. Heuristic; the report says so. It is
+    # the fallback for efforts.maximal_hr_frac, which is the real gate.
+    race_maximal_hr_frac: float = 0.90
+    # The real gate falls with duration, because the fraction of VO2max a
+    # maximal effort holds does: Daniels' own pct_vo2max_at_time gives ~100% at
+    # six minutes and 82% at two and a half hours, and %HR reserve is
+    # equivalent to %VO2 reserve (Swain & Leutholtz, Med Sci Sports Exerc
+    # Held flat at 0.90 the gate defines "maximal" as "short" and discards
+    # every long race-pace effort in a history.
+    # 29(3):410-4, 1997). Below race_maximal_ref_s the curve is already at its
+    # ceiling, so the bar there is exactly the flat 0.90 it always was; above
+    # it the bar falls with the physiology. The reference and the floor are
+    # this report's own guardrails.
+    race_maximal_ref_s: float = 600.0  # where 0.90 is the right bar
+    race_maximal_hr_frac_floor: float = 0.70  # never maximal below this
+
+    # Per-run fitness estimate — %HRR is equivalent to %VO2 reserve, not to
+    # %VO2max (Swain & Leutholtz, Med Sci Sports Exerc 29(3):410-4, 1997).
+    # The equivalence is acceptable over a band: below it the HR-VO2 relation
+    # curves and the estimate inflates, above it HR plateaus while VO2 does not.
+    fitness_hr_frac_min: float = 0.45
+    fitness_hr_frac_max: float = 0.90
+    fitness_min_duration_s: float = 900.0   # below this avg HR has not settled
+    fitness_max_decoupling_pct: float = 10.0  # above this avg_hr overstates cost
+    # Conditions of the observation that bias the inversion and are not
+    # fitness. Each is carried on every row and centred on the athlete's own
+    # median in projection._design, so only departures from their typical
+    # session are corrected for. Measured contributions, out of sample, in
+    # 2026-09-11-prediction-reliability-design.md: duration -27% of the
+    # residual sd, stress a further -4%. Everything else in the wellness export
+    # was tested and did not survive validation.
+    fitness_covariates: tuple[str, ...] = (
+        'hr_frac',          # intensity: the estimate rises with it
+        'log_duration_s',   # cardiac drift: avg HR overstates cost on long runs
+        'stress_dev',       # autonomic load on the day, vs own trailing median
+    )
+    # Days of wellness history the stress baseline is taken over. Same window
+    # as rhr_baseline_days, so both daily-wellness baselines answer about the
+    # same month.
+    fitness_stress_baseline_days: int = 28
+    fitness_stress_min_days: int = 30  # coverage below this drops the covariate
+
+    # Detraining — Mujika & Padilla, Sports Med 2000;30(2):79-87 and 30(3):145-54.
+    # Two phases: plasma volume first, then a-vO2 difference. 2.3%/wk gives 4.6%
+    # at two weeks, inside the published 4-7% for trained athletes.
+    race_detrain_pct_per_week_short: float = 2.3   # first 14 days of cessation
+    race_detrain_pct_per_week_long: float = 1.0    # thereafter
+
+    # Ceiling on the rate of improvement: ~7% of VO2max over an 8-week block at
+    # VDOT 45, the upper end of what interval-training meta-analyses report for
+    # recreational responders (elites gain 2-3% per block). A clamp, never an
+    # expectation.
+    race_max_vdot_gain_per_week: float = 0.40
+    # Diminishing-returns damping in the fallback tier, sized to the 6-8 week
+    # plateau consistently reported for VO2max blocks. Heuristic.
+    race_trend_damp_weeks: float = 8.0
+    race_trend_window_days: float = 84.0   # window the fallback slope is fit over
+
+    # Riegel T2 = T1*(D2/D1)^k — Riegel, American Scientist 69(3):285-290, 1981.
+    # The marathon prior and the min/max spread across training levels are from
+    # Vickers & Vertosick, BMC Sports Sci Med Rehabil 8:26, 2016: Riegel is well
+    # calibrated at 10k (p=0.9) and the half (p=0.3) but significantly fast at
+    # the marathon (p<0.0001), 10+ min for about half of recreational runners.
+    riegel_k_prior: float = 1.06
+    riegel_k_marathon_prior: float = 1.07
+    riegel_k_min: float = 1.04    # elite / high-mileage
+    riegel_k_max: float = 1.12    # low-mileage
+    # Riegel's own error, rather than a nominal one. Vickers & Vertosick report
+    # MSE 380.7 min^2 for the classic formula against 227.6 for a model that
+    # also knows weekly mileage — an RMSE of 19.5 min, about 7.6% of a
+    # recreational marathon of roughly 4:15. Their penalised error, which
+    # double-weights predicting an athlete faster than they ran, is 1429.8 for
+    # Riegel against 646.1: the errors are disproportionately optimistic ones,
+    # which is precisely why this member must not carry a 2% error bar.
+    riegel_sigma_frac: float = 0.076
+
+    # Marathon pace from training indices — Tanda, J Sports Sci Med
+    # 2011;10(3):522-530. Pm (s/km) = c0 + c1*exp(c2*K) + c3*P, with K the mean
+    # weekly distance (km) and P the mean training pace (s/km) over the 8 weeks
+    # before the race. 22 runners, 46 races, RMSE about 4 min.
+    tanda_c0: float = 17.1
+    tanda_c1: float = 140.0
+    tanda_c2: float = -0.0053
+    tanda_c3: float = 0.55
+    tanda_rmse_s: float = 240.0   # published RMSE, used as that member's sigma
+    # The window that regression measures volume over. Also what race
+    # readiness is judged on, so both answer about the same eight weeks.
+    race_volume_window_weeks: int = 8
+
+    # Taper — Bosquet et al., Med Sci Sports Exerc 39(8):1358-65, 2007. A 2-week
+    # exponential taper cutting volume 41-60% with intensity and frequency
+    # unchanged was the most efficient of the strategies reviewed; 0.50 is the
+    # midpoint of that band.
+    race_taper_weeks: int = 2
+    race_taper_volume_share: float = 0.50
+
+    # Block structure. Daniels' Running Formula for the shape; the 3:1 loading
+    # cadence and the volume ceiling are conventions, not measured optima.
+    race_peak_weeks: int = 3               # race-specific phase before the taper
+    race_base_min_weeks: int = 4           # below this, no separate base phase
+    race_down_week_every: int = 4          # recovery-week cadence in the build
+    race_down_week_share: float = 0.75     # volume retained in a down week
+    race_volume_ceiling_multiple: float = 1.6  # cap vs the current 4-week mean
+    race_return_volume_share: float = 0.60     # first week back after a layoff
+    race_long_run_cap_km: float = 32.0     # longest single run, any distance
+
+    # Impulse-response fit. The grid is centred on banister_tau_fitness /
+    # banister_tau_fatigue (Busso 2003) with one step either side. The three
+    # minimums are this spec's own identifiability guardrails, not published
+    # thresholds: the R2 bar is "better than predicting the mean", not "good".
+    race_tau_grid: tuple[tuple[float, float], ...] = (
+        (28.0, 5.0), (42.0, 7.0), (56.0, 11.0),
+    )
+    race_model_min_runs: int = 30
+    race_model_min_days: float = 84.0
+    race_model_min_r2: float = 0.10
+
+    # Uncertainty. The horizon term is sized so a 16-week projection carries
+    # roughly the spread of the observed run-to-run scatter. Heuristics.
+    race_horizon_sigma_per_week: float = 0.15   # VDOT-equivalent, per week out
+    # A fit that beat the mean out of sample has demonstrated it tracks this
+    # athlete, so what is left is mostly the plan not being followed rather
+    # than the model being wrong. Half the unvalidated tier's penalty; this
+    # report's own heuristic (2026-09-11-prediction-reliability-design.md).
+    race_horizon_sigma_per_week_modelled: float = 0.08
+    race_spread_warn_pct: float = 5.0    # ensemble spread that tiers down
+    race_interval_pct: float = 80.0      # reported interval width; presentation
+
+    # --- Personalised prediction: endurance profile, durability, readiness ---
+    # (spec: 2026-09-06-personalised-race-prediction-design.md)
+
+    # Endurance index — Peronnet & Thibault, J Appl Physiol 67(1):453-465, 1989:
+    # v(t)/v_MAS = 1 + (EI/100)*ln(t/t_MAS) beyond t_MAS, the time to exhaustion
+    # at maximal aerobic speed, which that model assumes is 7 minutes. EI is
+    # negative, in % of MAS lost per e-fold of duration. The prior, its SD and
+    # the clamp are the 18 male marathon runners of Peronnet, Thibault, Rhodes &
+    # McKenzie, Med Sci Sports Exerc 19(6):610-615, 1987: -6.40 +/- 1.50,
+    # observed range -9.96 to -4.07.
+    ei_t_mas_s: float = 420.0
+    ei_prior: float = -6.40
+    ei_prior_sd: float = 1.50
+    ei_min: float = -9.96
+    ei_max: float = -4.07
+    ei_min_points: int = 3  # fit floor and shrinkage weight. Heuristic.
+    ei_min_spread: float = 3.0  # longest/shortest effort in the fit
+    ei_hr_frac_spread: float = 0.05  # HR-reserve spread needed to control for it
+    ei_max_correction_pct: float = 20.0  # cap on the shape correction. Heuristic.
+
+    # Durability — the athlete's own long-run decoupling against Friel's 5%,
+    # priced as a race-pace derate. Magnitudes and the duration scale come from
+    # Zanini, Folland & Blagrove, Scand J Med Sci Sports 35(5):e70076, 2025
+    # (after 120 min: VO2peak -7.1%, speed at lactate threshold -6.6%, economy
+    # +5.8%, individual range 0-16%) and Nuuttila et al., Eur J Appl Physiol
+    # 125(3):697-705, 2024 (-5.3 +/- 6.4% in men after 90 min of easy running).
+    # The derate is a *deviation* from typical, because the race-fitted models
+    # already contain the typical decline. Jones, J Physiol 602(17):4113-4128,
+    # 2024, is the case for treating it as an independent determinant at all.
+    durability_min_runs: int = 3  # long runs needed before it is measured
+    durability_t0_s: float = 3600.0  # no measurable decline before about an hour
+    durability_ref_s: float = 7200.0  # the 120-minute measurement point
+    durability_gain: float = 1.0  # % derate per point of excess decoupling
+    durability_max_pct: float = 8.0  # cap; half the published individual range
+
+    # Race readiness — training volume predicts race time independently of any
+    # pace model. Vickers & Vertosick, BMC Sports Sci Med Rehabil 8:26, 2016:
+    # adding weekly mileage to Riegel cut MSE from 380.7 to 227.6 min^2 over
+    # 2,303 runners. van Poppel et al. (PMC7496388): under 40 km/wk, and a
+    # longest endurance run under 25 km of a 42.2 km race (0.59 of it), each
+    # associated with a slower marathon.
+    ready_weekly_km_floor: float = 40.0
+    ready_long_run_share: float = 0.60
+    ready_min_race_s: float = 3600.0  # below an hour, volume is not the limiter
+    ready_max_penalty_pct: float = 6.0  # cap per shortfall. Heuristic.
+
+    # How far the adjustments may move a prediction, and how extrapolation is
+    # priced into each member's error. Both are this spec's own choices, not
+    # published values, and the report names them as heuristics.
+    race_derate_cap_pct: float = 12.0
+    race_extrapolation_sigma: float = 0.35  # sigma multiplier per e-fold out
+    race_daniels_ei_sigma: float = 1.0  # per SD of endurance-index mismatch
+
+    # --- Combining the ensemble --------------------------------------------
+    # (spec: 2026-09-11-prediction-reliability-design.md)
+    # Between-model heterogeneity is estimated rather than assumed, by
+    # DerSimonian & Laird, Control Clin Trials 7(3):177-188, 1986: only the
+    # spread the members' own error bars do NOT already explain is charged to
+    # the interval. Taking the raw (max-min)/2 charges it twice.
+    # I^2 (Higgins & Thompson, Stat Med 21(11):1539-58, 2002) replaces the raw
+    # spread as the tier-down rule; 0.50 is their conventional cut for
+    # substantial heterogeneity.
+    race_heterogeneity_warn: float = 0.50
+    # Inverse-variance weighting assumes independence, and the members are not
+    # independent: the endurance-corrected member IS the Daniels member with a
+    # shape correction on it. Members declare a family and are combined by
+    # generalised least squares over this correlation. Both values are this
+    # report's own heuristics, sized to keep the matrix positive definite for
+    # every subset of members that can occur.
+    race_member_rho_family: float = 0.90   # two re-pricings of one estimate
+    race_member_rho_cross: float = 0.30    # different models, same athlete
 
     # Report presentation.
     report_recent_runs: int = 15           # rows in the recent-runs table

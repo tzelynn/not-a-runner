@@ -163,3 +163,106 @@ def test_percentile_strip_needs_at_least_two_points():
     assert 'No reference distribution' in sc.percentile_strip(
         [(50, 30.0)], 30.0, value_label='you', tick_fmt=str
     )
+
+
+def _coords(svg, tag_prefix):
+    """Every (x, y) pair inside the path data of the given element."""
+    import re
+
+    out = []
+    for match in re.finditer(r'<path d="([^"]+)"', svg):
+        for x, y in re.findall(r'([-\d.]+),([-\d.]+)', match.group(1)):
+            out.append((float(x), float(y)))
+    return out
+
+
+def test_a_ribbon_renders_between_its_bounds():
+    series = sc.Series(
+        'Projected',
+        x=[0.0, 1.0, 2.0, 3.0],
+        y=[50.0, 51.0, 52.0, 53.0],
+        ribbon=([48.0, 48.5, 49.0, 49.5], [52.0, 53.5, 55.0, 56.5]),
+    )
+    svg = sc.line_chart([series], [(0.0, 'now'), (3.0, 'race')])
+
+    assert 'fill-opacity="0.12"' in svg
+    # the band must be behind the line it belongs to
+    assert svg.index('fill-opacity="0.12"') < svg.index('stroke-width="2"')
+
+
+def test_a_ribbon_stays_inside_the_viewbox():
+    # Geometry outside the viewBox does not error, it silently vanishes — the
+    # same trap the percentile strip has a bounds test for.
+    height = 260
+    series = sc.Series(
+        'Projected',
+        x=list(range(12)),
+        y=[50.0 + i * 0.3 for i in range(12)],
+        ribbon=(
+            [44.0 + i * 0.2 for i in range(12)],
+            [56.0 + i * 0.4 for i in range(12)],
+        ),
+    )
+    svg = sc.line_chart([series], [(0.0, 'now')], height=height)
+
+    for x, y in _coords(svg, 'path'):
+        assert 0.0 <= x <= sc.WIDTH
+        assert 0.0 <= y <= height
+
+
+def test_a_ribbon_widens_the_y_scale_to_contain_it():
+    narrow = sc.line_chart(
+        [sc.Series('a', [0.0, 1.0], [50.0, 51.0])], [(0.0, 'x')]
+    )
+    wide = sc.line_chart(
+        [
+            sc.Series(
+                'a', [0.0, 1.0], [50.0, 51.0], ribbon=([20.0, 20.0], [80.0, 80.0])
+            )
+        ],
+        [(0.0, 'x')],
+    )
+    # the ribbon's extremes must be inside the axis, so the tick labels differ
+    assert narrow != wide
+    assert '80' in wide or '75' in wide
+
+
+def test_a_mismatched_ribbon_is_ignored_rather_than_raising():
+    series = sc.Series(
+        'a', [0.0, 1.0, 2.0], [50.0, 51.0, 52.0], ribbon=([49.0], [53.0, 54.0])
+    )
+    svg = sc.line_chart([series], [(0.0, 'x')])
+
+    assert svg.startswith('<svg')
+    assert 'fill-opacity="0.12"' not in svg
+
+
+def test_a_chart_without_a_ribbon_is_unchanged():
+    plain = sc.Series('a', [0.0, 1.0], [50.0, 51.0])
+    assert 'fill-opacity="0.12"' not in sc.line_chart([plain], [(0.0, 'x')])
+
+
+def test_highlight_indices_colour_exactly_the_named_bars():
+    svg = sc.column_chart(
+        ['a', 'b', 'c', 'd'],
+        [1.0, 2.0, 3.0, 4.0],
+        slot=1,
+        highlight_slot=2,
+        highlight_indices=[1, 3],
+    )
+    assert svg.count('var(--series-2)') == 2
+    assert svg.count('var(--series-1)') == 2
+
+
+def test_the_original_single_highlight_still_works():
+    svg = sc.column_chart(
+        ['a', 'b', 'c'], [1.0, 2.0, 3.0], slot=1, highlight_slot=2, highlight_index=2
+    )
+    assert svg.count('var(--series-2)') == 1
+
+
+def test_highlight_indices_ignores_out_of_range_entries():
+    svg = sc.column_chart(
+        ['a', 'b'], [1.0, 2.0], slot=1, highlight_slot=2, highlight_indices=[5, -1, 0]
+    )
+    assert svg.count('var(--series-2)') == 1

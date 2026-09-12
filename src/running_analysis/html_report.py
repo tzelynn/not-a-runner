@@ -4,6 +4,11 @@ The page is one self-contained file: inline CSS, inline SVG charts, no external
 requests. Charts and tables are twins — every value plotted is also readable in
 a table below it — and every contested metric prints its confidence tier next
 to the number.
+
+``CSS``, ``card``, ``table``, ``tile`` and ``esc`` are public because
+``race_html`` renders its own page with the same shell: one stylesheet, one
+set of card and table markup, so the two reports cannot drift apart
+visually.
 """
 
 from __future__ import annotations
@@ -366,7 +371,15 @@ footer { color: var(--muted); font-size: 12px; margin-top: 28px; }
 """
 
 
-def _esc(value: object) -> str:
+def esc(value: object) -> str:
+    """HTML-escape a value for interpolation into markup.
+
+    Args:
+        value: Anything; stringified first.
+
+    Returns:
+        The escaped text, quotes included.
+    """
     return html.escape(str(value), quote=True)
 
 
@@ -374,15 +387,29 @@ def _glossed(label: str, key: str | None) -> str:
     """Wrap a label in a hover explanation from the glossary, when it has one."""
     gloss = glossary.short(key) if key else ''
     if not gloss:
-        return _esc(label)
-    return f'<span class="term" title="{_esc(gloss)}">{_esc(label)}</span>'
+        return esc(label)
+    return f'<span class="term" title="{esc(gloss)}">{esc(label)}</span>'
 
 
-def _table(
+def table(
     headers: list[str],
     rows: list[list[str]],
     header_keys: list[str | None] | None = None,
 ) -> str:
+    """A data table, horizontally scrollable when it is wider than the page.
+
+    Every chart in these reports has one of these as its twin, so no value is
+    reachable only by hovering.
+
+    Args:
+        headers: Column headings.
+        rows: Already-escaped cell markup, one list per row.
+        header_keys: Glossary key per column, for the hover gloss on the
+            heading. ``None`` in a position leaves that heading unglossed.
+
+    Returns:
+        The table markup, or an empty-state note when there are no rows.
+    """
     if not rows:
         return '<p class="empty">No data.</p>'
     keys = header_keys or [None] * len(headers)
@@ -398,7 +425,7 @@ def _table(
     )
 
 
-def _card(
+def card(
     title: str,
     blurb: str,
     body: str,
@@ -422,18 +449,29 @@ def _card(
     """
     note_html = f'<p class="blurb" style="margin-top:14px">{note}</p>' if note else ''
     if collapsed:
-        hint_html = f'<span class="pill">{_esc(hint)}</span>' if hint else ''
+        hint_html = f'<span class="pill">{esc(hint)}</span>' if hint else ''
         return (
-            f'<details class="card"><summary><h2>{_esc(title)}</h2>{hint_html}'
+            f'<details class="card"><summary><h2>{esc(title)}</h2>{hint_html}'
             f'</summary><p class="blurb">{blurb}</p>{body}{note_html}</details>'
         )
     return (
-        f'<section class="card"><h2>{_esc(title)}</h2>'
+        f'<section class="card"><h2>{esc(title)}</h2>'
         f'<p class="blurb">{blurb}</p>{body}{note_html}</section>'
     )
 
 
-def _tile(label: str, value: str, sub: str = '', key: str | None = None) -> str:
+def tile(label: str, value: str, sub: str = '', key: str | None = None) -> str:
+    """One headline statistic in the status panel.
+
+    Args:
+        label: What the number is.
+        value: The already-formatted number.
+        sub: Optional sub-line under it.
+        key: Glossary key, for the hover gloss on the label.
+
+    Returns:
+        The tile markup.
+    """
     sub_html = f'<div class="sub">{sub}</div>' if sub else ''
     return (
         f'<div class="tile"><div class="label">{_glossed(label, key)}</div>'
@@ -452,21 +490,21 @@ def _delta_html(delta_pct: float | None, unit: str = '%', digits: int = 1) -> st
 def _insight_html(insight) -> str:
     glyph, tier_label, cls = _TIER_META.get(insight.tier, _TIER_META['neutral'])
     action = (
-        f'<p class="action"><strong>Do:</strong> {_esc(insight.action)}</p>'
+        f'<p class="action"><strong>Do:</strong> {esc(insight.action)}</p>'
         if insight.action
         else ''
     )
     confidence = (
         ''
         if insight.confidence == 'observed'
-        else f'<span class="pill">{_esc(insight.confidence)}</span>'
+        else f'<span class="pill">{esc(insight.confidence)}</span>'
     )
     return (
         f'<article class="insight {cls}"><div class="head">'
         f'<span class="pill {cls}"><span class="glyph">{glyph}</span> '
         f'{tier_label}</span>'
-        f'<h3>{_esc(insight.title)}</h3>{confidence}</div>'
-        f'<p>{_esc(insight.detail)}</p>{action}</article>'
+        f'<h3>{esc(insight.title)}</h3>{confidence}</div>'
+        f'<p>{esc(insight.detail)}</p>{action}</article>'
     )
 
 
@@ -503,8 +541,8 @@ def _masthead(results: dict) -> str:
     generated = results.get('generated_at') or datetime.now().strftime('%Y-%m-%d %H:%M')
     return (
         '<header class="masthead"><h1>Running analysis</h1>'
-        f'<p>{_esc(stats.get("runs", 0))} runs with streams · {span} · '
-        f'generated {_esc(generated)}</p></header>'
+        f'<p>{esc(stats.get("runs", 0))} runs with streams · {span} · '
+        f'generated {esc(generated)}</p></header>'
     )
 
 
@@ -514,45 +552,45 @@ def _plan_section(results: dict) -> str:
     if week is None:
         return ''
     tier = week.tier if week.tier in _TIER_META else 'neutral'
-    reasons = ''.join(f'<li>{_esc(reason)}</li>' for reason in week.reasons)
+    reasons = ''.join(f'<li>{esc(reason)}</li>' for reason in week.reasons)
     why = f'<ul class="why">{reasons}</ul>' if reasons else ''
     tiles = ''
     if week.volume_km is not None:
         tiles = (
             '<div class="tiles">'
-            + _tile('This week', f'{week.volume_km:,.0f} km', 'target distance')
-            + _tile(
+            + tile('This week', f'{week.volume_km:,.0f} km', 'target distance')
+            + tile(
                 'Easy',
                 f'{week.easy_km:,.0f} km',
                 'run so it costs nothing',
                 key='easy_share',
             )
-            + _tile('Quality', f'{week.quality_km:,.0f} km', 'the work that adapts')
+            + tile('Quality', f'{week.quality_km:,.0f} km', 'the work that adapts')
             + '</div>'
         )
     sessions = ''
     if week.sessions:
         items = ''.join(
-            f'<li><div class="head"><strong>{_esc(session.name)}</strong>'
+            f'<li><div class="head"><strong>{esc(session.name)}</strong>'
             f'<span class="count">×{session.count}</span></div>'
-            f'<div class="what">{_esc(session.detail)}</div>'
-            f'<div class="why">{_esc(session.note)}</div></li>'
+            f'<div class="what">{esc(session.detail)}</div>'
+            f'<div class="why">{esc(session.note)}</div></li>'
             for session in week.sessions
         )
         sessions = f'<h3>The week\'s sessions</h3><ul class="sessions">{items}</ul>'
     body = (
         f'<div class="stance {tier}"><div class="headline">'
-        f'{_esc(week.headline)}</div>{why}</div>'
+        f'{esc(week.headline)}</div>{why}</div>'
         f'<div class="next"><div class="label">Run next</div>'
-        f'<div class="value">{_esc(week.next_run)}</div>'
-        f'<div class="sub">{_esc(week.next_run_reason)}</div></div>'
+        f'<div class="value">{esc(week.next_run)}</div>'
+        f'<div class="sub">{esc(week.next_run_reason)}</div></div>'
         f'{tiles}'
-        f'<p class="howto">{_esc(week.volume_line)}</p>'
-        f'<p class="howto">{_esc(week.intensity_line)}</p>'
+        f'<p class="howto">{esc(week.volume_line)}</p>'
+        f'<p class="howto">{esc(week.intensity_line)}</p>'
         f'{sessions}'
         f'{_todo_html(week.fixes)}'
     )
-    return _card(
+    return card(
         'Your week',
         'What the last four weeks of training say to run over the next seven '
         'days: how much, how hard, and what the next session should be. '
@@ -576,24 +614,24 @@ def _status_section(results: dict) -> str:
         sub = f'{delta_html} vs the previous 10 runs · {sub}'
     easy = stats.get('easy_share')
     tiles = [
-        _tile(
+        tile(
             'Weekly volume',
             f'{fmt.fmt_num(stats.get("weekly_km"), 1)} km',
             'mean of the last 4 complete weeks',
         ),
-        _tile(
+        tile(
             'Easy share',
             fmt.fmt_pct(easy * 100.0 if easy is not None else None, 0),
             'of the last 28 days, target 80%',
             key='easy_share',
         ),
-        _tile(
+        tile(
             'ACWR',
             fmt.fmt_num(stats.get('acwr'), 2),
             'sweet spot 0.8–1.3',
             key='acwr',
         ),
-        _tile(
+        tile(
             'Form',
             fmt.fmt_num(stats.get('form'), 0),
             f'on fitness {fmt.fmt_num(stats.get("fitness"), 0)}',
@@ -624,7 +662,7 @@ def _attention_section(results: dict) -> str:
     rest = [i for i in items if i not in urgent]
     out = ''
     if urgent:
-        out += _card(
+        out += card(
             'What needs attention',
             'The findings that argue for a change to the plan above, most '
             'pressing first. Anything model-dependent carries its confidence '
@@ -632,7 +670,7 @@ def _attention_section(results: dict) -> str:
             f'<div class="insights">{"".join(_insight_html(i) for i in urgent)}</div>',
         )
     if rest:
-        out += _card(
+        out += card(
             'Everything else the data found',
             'What is working, and the context behind the numbers. Nothing here '
             'asks for a change.',
@@ -647,7 +685,7 @@ def _performance_section(results: dict) -> str:
     prog = results.get('progression') or {}
     trend = prog.get('perf_trend')
     runner = (
-        f'<p class="notes">Runner type: {_esc(results.get("runner_type"))}.</p>'
+        f'<p class="notes">Runner type: {esc(results.get("runner_type"))}.</p>'
         if results.get('runner_type')
         else ''
     )
@@ -705,7 +743,7 @@ def _performance_section(results: dict) -> str:
             y_invert=True,
             height=220,
         )
-        body += _table(
+        body += table(
             ['Distance', 'Best pace', 'Time', 'Actual distance', 'Date'],
             [
                 [
@@ -719,7 +757,7 @@ def _performance_section(results: dict) -> str:
             ],
         )
     elif curve is not None and not curve.empty:
-        body += _table(
+        body += table(
             ['Distance', 'Best pace'],
             [
                 [
@@ -731,7 +769,7 @@ def _performance_section(results: dict) -> str:
         )
     if not body:
         return ''
-    return _card(
+    return card(
         'Performance over time',
         'The performance index divides grade- and temperature-neutralised speed '
         'by the fraction of heart-rate reserve it cost, so a hot, hilly run and '
@@ -832,7 +870,7 @@ def _load_section(results: dict) -> str:
         )
     if weekly is not None and not weekly.empty:
         body += '<h3>Recent weeks</h3>'
-        body += _table(
+        body += table(
             ['Week of', 'Runs', 'Distance', 'Time', 'TRIMP', 'Easy share'],
             [
                 [
@@ -851,7 +889,7 @@ def _load_section(results: dict) -> str:
         )
     if not body:
         return ''
-    return _card(
+    return card(
         'Training load',
         'TRIMP weights every minute by heart-rate reserve, so intensity and '
         'duration land on one scale. Acute:chronic and the Banister model are '
@@ -877,7 +915,7 @@ def _intensity_section(results: dict) -> str:
     if zone_seconds:
         total = sum(zone_seconds.values())
         hr_zones = (results.get('athlete') or {}).get('hr_zones') or {}
-        body += _table(
+        body += table(
             ['Zone', 'Heart rate', 'Time', 'Share'],
             [
                 [
@@ -891,7 +929,7 @@ def _intensity_section(results: dict) -> str:
                 for zone, seconds in zone_seconds.items()
             ],
         )
-    return _card(
+    return card(
         'Intensity distribution',
         'Time is split across %HR-reserve zones and grouped the way the '
         'polarised-training literature does: easy below Z3, the grey zone at Z3, '
@@ -917,7 +955,7 @@ def _zones_section(results: dict) -> str:
         'I': 'Interval (vVO₂max)',
         'R': 'Repetition / speed',
     }
-    pace_table = _table(
+    pace_table = table(
         ['Zone', 'Purpose', 'Pace'],
         [
             [zone, names.get(zone, ''), fmt.fmt_pace_range(lo, hi)]
@@ -925,7 +963,7 @@ def _zones_section(results: dict) -> str:
         ],
         header_keys=['pace_zones', None, None],
     )
-    hr_table = _table(
+    hr_table = table(
         ['Zone', 'Heart rate', '% HR reserve'],
         [
             [zone, f'{lo:.0f}–{hi:.0f} bpm', f'{i * 10 + 50}–{i * 10 + 60}%']
@@ -935,19 +973,19 @@ def _zones_section(results: dict) -> str:
     )
     profile_tiles = ''.join(
         [
-            _tile(
+            tile(
                 'HR max',
                 fmt.fmt_num(athlete.get('hr_max'), 0),
                 'observed maximum',
                 key='hr_max',
             ),
-            _tile(
+            tile(
                 'HR rest',
                 fmt.fmt_num(athlete.get('hr_rest'), 0),
                 '5th percentile of daily resting HR',
                 key='hr_rest',
             ),
-            _tile(
+            tile(
                 'VDOT',
                 fmt.fmt_num(athlete.get('vdot'), 1),
                 'Daniels–Gilbert',
@@ -966,7 +1004,7 @@ def _zones_section(results: dict) -> str:
         f'<div><h3 style="margin-top:0">Pace zones (min/km)</h3>{pace_table}</div>'
         f'<div><h3 style="margin-top:0">Heart-rate zones</h3>{hr_table}</div></div>'
     )
-    return _card(
+    return card(
         'Your paces and zones',
         'Pace zones come from the Daniels–Gilbert VDOT of your best effort; HR '
         'zones are percentages of heart-rate reserve. Pace zones are flat-ground '
@@ -982,8 +1020,7 @@ def _howto(key: str, lead: str = '') -> str:
         return ''
     label = glossary.improve_label(term.direction)
     return (
-        f'<p class="howto">{lead}<strong>{_esc(label)}:</strong> '
-        f'{_esc(term.improve)}</p>'
+        f'<p class="howto">{lead}<strong>{esc(label)}:</strong> {esc(term.improve)}</p>'
     )
 
 
@@ -1002,8 +1039,8 @@ def _reading_cell(read) -> str:
         return fmt.MISSING
     cls = read.tier if read.tier in _TIER_META else 'neutral'
     return (
-        f'<div class="verdict {cls}">{_esc(read.verdict)}</div>'
-        f'<div class="why">{_esc(read.detail)}</div>'
+        f'<div class="verdict {cls}">{esc(read.verdict)}</div>'
+        f'<div class="why">{esc(read.detail)}</div>'
     )
 
 
@@ -1016,9 +1053,9 @@ def _todo_html(items) -> str:
             'asks for.</p>'
         )
     rows = ''.join(
-        f'<li class="{_esc(item.tier)}"><strong>{_esc(item.verdict)}</strong> '
+        f'<li class="{esc(item.tier)}"><strong>{esc(item.verdict)}</strong> '
         f'<span class="count">· {item.runs} of these runs</span><br>'
-        f'{_esc(item.advice)}</li>'
+        f'{esc(item.advice)}</li>'
         for item in items
     )
     return f'<h3>What to change</h3><ul class="todo">{rows}</ul>'
@@ -1034,12 +1071,12 @@ def _raw_runs_table(recent) -> str:
             fmt.fmt_num(row.perf_index, 2),
             fmt.fmt_num(row.ef, 3),
             fmt.fmt_pct(row.decoupling_pct, 1),
-            _esc(row.pacing if isinstance(row.pacing, str) else fmt.MISSING),
+            esc(row.pacing if isinstance(row.pacing, str) else fmt.MISSING),
             fmt.fmt_num(row.trimp, 0),
         ]
         for row in recent.itertuples()
     ]
-    table = _table(
+    markup = table(
         ['Date', 'GAP', 'Avg HR', 'Perf index', 'EF', 'Decoupling', 'Pacing', 'TRIMP'],
         rows,
         header_keys=[
@@ -1055,7 +1092,7 @@ def _raw_runs_table(recent) -> str:
     )
     return (
         '<details class="raw"><summary>Show the underlying numbers for these '
-        f'runs</summary>{table}</details>'
+        f'runs</summary>{markup}</details>'
     )
 
 
@@ -1074,12 +1111,12 @@ def _runs_section(results: dict) -> str:
                 f'{fmt.fmt_km(row.distance_m)} km',
                 fmt.fmt_duration(row.duration_s),
                 fmt.fmt_pace(row.avg_pace_s_per_km),
-                _esc(read.session) if read else fmt.MISSING,
+                esc(read.session) if read else fmt.MISSING,
                 _form_cell(read),
                 _reading_cell(read),
             ]
         )
-    table = _table(
+    markup = table(
         [
             'Date',
             'Distance',
@@ -1092,8 +1129,8 @@ def _runs_section(results: dict) -> str:
         rows,
         header_keys=[None, None, None, None, 'easy_share', 'perf_index', None],
     )
-    body = f'<div class="runs">{table}</div>{_raw_runs_table(recent)}'
-    return _card(
+    body = f'<div class="runs">{markup}</div>{_raw_runs_table(recent)}'
+    return card(
         'What your recent runs said',
         'Each run read against the kind of session it was: whether it was '
         'executed the way that session asks for, and how it compares with your '
@@ -1107,7 +1144,7 @@ def _runs_section(results: dict) -> str:
 def _factors_section(results: dict) -> str:
     factors = results.get('factors')
     if factors is None or getattr(factors, 'importances', None) is None:
-        return _card(
+        return card(
             'Wellness factor attribution',
             'Not enough scored runs joined to wellness days to fit the model '
             '(20 minimum).',
@@ -1118,25 +1155,25 @@ def _factors_section(results: dict) -> str:
     imp = factors.importances
     rows = [
         [
-            _esc(row.feature),
+            esc(row.feature),
             fmt.fmt_num(row.coef, 3),
             fmt.fmt_num(row.perm_importance, 3),
         ]
         for row in imp.itertuples()
     ]
-    body = _table(
+    body = table(
         ['Feature', 'Elastic-net coefficient', 'Permutation importance'],
         rows,
         header_keys=[None, None, 'perm_importance'],
     )
     caveat = getattr(factors, 'caveat', None)
-    return _card(
+    return card(
         'Wellness factor attribution',
         f'Elastic net over daily wellness features, cross-validated on time-'
         f'ordered splits: R² = {factors.cv_r2_mean:.2f} (± {factors.cv_r2_std:.2f}). '
         'Predictive, not causal.',
         body,
-        note=_esc(caveat) if caveat else None,
+        note=esc(caveat) if caveat else None,
         collapsed=True,
         hint='what predicts your performance index',
     )
@@ -1160,7 +1197,7 @@ def _benchmark_html(comparison) -> str:
         else ''
     )
     direction = (
-        f'<span class="pill">{_esc(glossary.direction_phrase(norm.better))}</span>'
+        f'<span class="pill">{esc(glossary.direction_phrase(norm.better))}</span>'
     )
     strip = sc.percentile_strip(
         [(int(p), float(v)) for p, v in levels],
@@ -1174,11 +1211,11 @@ def _benchmark_html(comparison) -> str:
     ]
     rows.append(
         [
-            f'<strong>You ({_esc(fmt.fmt_ordinal(comparison.percentile))})</strong>',
+            f'<strong>You ({esc(fmt.fmt_ordinal(comparison.percentile))})</strong>',
             f'<strong>{fmt.fmt_num(comparison.value, digits)}</strong>',
         ]
     )
-    table = _table(
+    markup = table(
         ['Reference point', column],
         rows,
         header_keys=[None, comparison.metric],
@@ -1186,19 +1223,19 @@ def _benchmark_html(comparison) -> str:
     return (
         '<div class="bench"><div class="head">'
         f'<h3>{_glossed(column, comparison.metric)}</h3>{direction}{modelled}</div>'
-        f'<p class="summary">Your {_esc(fmt.fmt_inline_label(comparison.label))} '
-        f'of <strong>{_esc(value_text)}</strong> sits '
-        f'{_esc(comparison.summary)}.</p>'
-        f'<p class="verdict">{_esc(norms.placement_verdict(comparison))}</p>'
-        f'{strip}{table}{_howto(comparison.metric)}'
-        f'<p class="src">{_esc(norm.caveat)} Source: {_esc(norm.source)}</p></div>'
+        f'<p class="summary">Your {esc(fmt.fmt_inline_label(comparison.label))} '
+        f'of <strong>{esc(value_text)}</strong> sits '
+        f'{esc(comparison.summary)}.</p>'
+        f'<p class="verdict">{esc(norms.placement_verdict(comparison))}</p>'
+        f'{strip}{markup}{_howto(comparison.metric)}'
+        f'<p class="src">{esc(norm.caveat)} Source: {esc(norm.source)}</p></div>'
     )
 
 
 def _benchmarks_section(results: dict) -> str:
     comparisons = results.get('benchmarks') or []
     if not comparisons:
-        return _card(
+        return card(
             'How you compare',
             'Reference distributions are matched to an age band and sex, and '
             'neither is recorded in the Garmin export. Re-run with '
@@ -1224,7 +1261,7 @@ def _benchmarks_section(results: dict) -> str:
             '<code>--age</code> to add the age-banded ones. '
         )
     )
-    return _card(
+    return card(
         'How you compare',
         'Where your value sits in a published distribution for your age band '
         'and sex. The wide bar spans the 10th to 90th percentile of the '
@@ -1236,7 +1273,7 @@ def _benchmarks_section(results: dict) -> str:
         note=(
             hint
             + 'No published population distribution exists for '
-            + _esc(unbenchmarked)
+            + esc(unbenchmarked)
             + ', so those are reported against their interpretation range in '
             'the glossary instead of a percentile. Each cohort above is a '
             'general population, not a matched group of runners — read the '
@@ -1253,29 +1290,29 @@ def _glossary_section(results: dict) -> str:
         return ''
     parts = []
     for term in entries:
-        unit = f' <span class="pill">{_esc(term.unit)}</span>' if term.unit else ''
+        unit = f' <span class="pill">{esc(term.unit)}</span>' if term.unit else ''
         direction = (
-            f' <span class="pill">{_esc(glossary.direction_phrase(term.direction))}'
+            f' <span class="pill">{esc(glossary.direction_phrase(term.direction))}'
             '</span>'
         )
-        parts.append(f'<dt>{_esc(term.name)}{unit}{direction}</dt>')
-        parts.append(f'<dd>{_esc(term.definition)}</dd>')
+        parts.append(f'<dt>{esc(term.name)}{unit}{direction}</dt>')
+        parts.append(f'<dd>{esc(term.definition)}</dd>')
         if term.improve:
             label = glossary.improve_label(term.direction)
             parts.append(
-                f'<dd class="howto"><strong>{_esc(label)}:</strong> '
-                f'{_esc(term.improve)}</dd>'
+                f'<dd class="howto"><strong>{esc(label)}:</strong> '
+                f'{esc(term.improve)}</dd>'
             )
         if term.improve_source:
-            parts.append(f'<dd class="meta">Guidance: {_esc(term.improve_source)}</dd>')
+            parts.append(f'<dd class="meta">Guidance: {esc(term.improve_source)}</dd>')
         if term.reference:
             parts.append(
                 f'<dd class="meta"><strong>Reference:</strong> '
-                f'{_esc(term.reference)}</dd>'
+                f'{esc(term.reference)}</dd>'
             )
         if term.source:
-            parts.append(f'<dd class="meta">Source: {_esc(term.source)}</dd>')
-    return _card(
+            parts.append(f'<dd class="meta">Source: {esc(term.source)}</dd>')
+    return card(
         'What the terms mean',
         'Every metric this report prints, in plain language: what it measures, '
         'which way is the better way for it to move, and what actually moves '
@@ -1289,8 +1326,8 @@ def _glossary_section(results: dict) -> str:
 
 def _method_section(results: dict) -> str:
     caveats = results.get('caveats') or []
-    items = ''.join(f'<li>{_esc(c)}</li>' for c in caveats)
-    return _card(
+    items = ''.join(f'<li>{esc(c)}</li>' for c in caveats)
+    return card(
         'Caveats and method',
         'What this report can and cannot tell you.',
         f'<ul class="notes">{items}</ul>'
@@ -1341,7 +1378,7 @@ def render_html_report(results: dict) -> str:
     return (
         '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        f'<title>{_esc(title)}</title>\n<style>{CSS}</style>\n</head>\n<body>\n'
+        f'<title>{esc(title)}</title>\n<style>{CSS}</style>\n</head>\n<body>\n'
         f'<main class="wrap">\n{"".join(s for s in sections if s)}\n'
         '<footer>Generated by running-analysis. Charts are inline SVG; hover a '
         'point for its value. Every plotted value also appears in a table.'

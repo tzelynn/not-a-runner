@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime
+import re
+from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
 
 from . import loaders, athlete, load, trends, factors, progression, reports, charts
 from . import runs, insights, html_report, norms, readouts, plan
+from . import efforts, race_html, raceplan
 from .config import DEFAULTS, AnalysisConfig
 
 
@@ -34,6 +36,30 @@ def _build_factor_feature_table(perf_table: pd.DataFrame, wellness: pd.DataFrame
     return feat
 
 
+def _load_context(data_dir, cfg: AnalysisConfig = DEFAULTS):
+    """Load the CSVs and derive everything both subcommands need.
+
+    One load path and one pass over the streams, shared by `analyze` and
+    `race`, so the two can never disagree about the athlete.
+
+    Args:
+        data_dir: Directory holding the garmin_export CSVs.
+        cfg: Analysis configuration.
+
+    Returns:
+        `(activities, wellness, streams_by_id, profile, detail)`.
+    """
+    data_dir = Path(data_dir)
+    activities = loaders.load_activities(data_dir)
+    wellness = loaders.load_wellness(data_dir)
+    streams_by_id: dict[str, object] = {}
+    for aid, stream in loaders.iter_streams(data_dir):
+        streams_by_id[aid] = stream
+    profile = athlete.derive_profile(activities, wellness, cfg)
+    detail = runs.run_detail_table(activities, streams_by_id, profile, cfg)
+    return activities, wellness, streams_by_id, profile, detail
+
+
 def run_analysis(
     data_dir, out_dir, today: str, logger=print, cfg: AnalysisConfig = DEFAULTS
 ) -> dict:
@@ -43,16 +69,7 @@ def run_analysis(
     out_dir = Path(out_dir)
     errors = 0
 
-    activities = loaders.load_activities(data_dir)
-    wellness = loaders.load_wellness(data_dir)
-    streams_by_id: dict[str, "object"] = {}
-    for aid, stream in loaders.iter_streams(data_dir):
-        streams_by_id[aid] = stream
-
-    profile = athlete.derive_profile(activities, wellness, cfg)
-
-    # one pass over the streams feeds every per-run metric
-    detail = runs.run_detail_table(activities, streams_by_id, profile, cfg)
+    activities, wellness, streams_by_id, profile, detail = _load_context(data_dir, cfg)
     perf_table = runs.perf_table_from_details(detail)
 
     # training load (best-effort; needs HR bounds and streams)
@@ -202,6 +219,269 @@ def run_analysis(
     }
 
 
+# --- the race subcommand ---------------------------------------------------
+
+_DISTANCE_ALIASES = {
+    "5k": (5000.0, "5 km"),
+    "10k": (10000.0, "10 km"),
+    "half": (21097.5, "half marathon"),
+    "hm": (21097.5, "half marathon"),
+    "marathon": (42195.0, "marathon"),
+    "full": (42195.0, "marathon"),
+}
+
+
+def _parse_distance(text: str) -> tuple[float, str]:
+    """Parse a race distance: an alias, or an explicit `<n>km` / `<n>m`.
+
+    Args:
+        text: e.g. `half`, `10k`, `15km`, `15000m`.
+
+    Returns:
+        `(metres, display_label)`.
+
+    Raises:
+        argparse.ArgumentTypeError: If the distance cannot be read.
+    """
+    raw = (text or "").strip().lower()
+    if raw in _DISTANCE_ALIASES:
+        return _DISTANCE_ALIASES[raw]
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(km|m|k)", raw)
+    if match:
+        value = float(match.group(1))
+        metres = value if match.group(2) == "m" else value * 1000.0
+        if metres > 0:
+            return metres, f"{metres / 1000.0:g} km"
+    raise argparse.ArgumentTypeError(
+        f"Unreadable race distance {text!r}. Use 5k, 10k, half, marathon, "
+        "or an explicit distance like 15km or 15000m."
+    )
+
+
+def _parse_duration(text: str) -> float:
+    """Parse `h:mm:ss` or `mm:ss` into seconds.
+
+    Raises:
+        argparse.ArgumentTypeError: If the time cannot be read.
+    """
+    parts = (text or "").strip().split(":")
+    if len(parts) in (2, 3) and all(p.isdigit() for p in parts):
+        values = [int(p) for p in parts]
+        if len(values) == 2:
+            hours, minutes, seconds = 0, values[0], values[1]
+        else:
+            hours, minutes, seconds = values
+        if seconds < 60 and (len(values) == 2 or minutes < 60):
+            total = hours * 3600 + minutes * 60 + seconds
+            if total > 0:
+                return float(total)
+    raise argparse.ArgumentTypeError(
+        f"Unreadable time {text!r}. Use h:mm:ss (1:45:00) or mm:ss (45:00)."
+    )
+
+
+def _parse_window(text: str) -> raceplan.Window:
+    """Parse `START[:END][:retained]` into an inactivity window.
+
+    Args:
+        text: e.g. `2026-11-10`, `2026-11-10:2026-11-24`,
+            `2026-11-10:2026-11-24:0.4`.
+
+    Returns:
+        The window. `retained` defaults to 0.0, a complete break.
+
+    Raises:
+        argparse.ArgumentTypeError: If any part cannot be read.
+    """
+    parts = (text or "").strip().split(":")
+    if not 1 <= len(parts) <= 3:
+        raise argparse.ArgumentTypeError(
+            f"Unreadable unavailable window {text!r}. Use START, START:END, "
+            "or START:END:retained-fraction."
+        )
+    try:
+        start = date.fromisoformat(parts[0])
+        end = date.fromisoformat(parts[1]) if len(parts) > 1 else start
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"Unreadable date in {text!r}: {exc}. Use YYYY-MM-DD."
+        ) from exc
+    retained = 0.0
+    if len(parts) == 3:
+        try:
+            retained = float(parts[2])
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(
+                f"Unreadable retained fraction in {text!r}. Use 0.0 to 1.0."
+            ) from exc
+    if end < start:
+        raise argparse.ArgumentTypeError(
+            f"Unavailable window {text!r} ends before it starts."
+        )
+    if not 0.0 <= retained <= 1.0:
+        raise argparse.ArgumentTypeError(
+            f"Retained fraction in {text!r} must be between 0.0 and 1.0."
+        )
+    return raceplan.Window(start=start, end=end, retained=retained)
+
+
+def run_race(
+    data_dir,
+    out_dir,
+    *,
+    race_date,
+    distance_m: float,
+    distance_label: str = "",
+    goal_s: float | None = None,
+    temp_c: float | None = None,
+    windows=(),
+    today: str,
+    logger=print,
+    cfg: AnalysisConfig = DEFAULTS,
+) -> dict:
+    """Project a race, build the block to it, and write both reports.
+
+    Shares its load path with `run_analysis` and leaves that command's output
+    untouched. Every stage is best-effort: a failed ensemble member or a failed
+    plan still writes a report saying what could not be done.
+
+    Args:
+        data_dir: Directory holding the export CSVs.
+        out_dir: Directory to write the reports into.
+        race_date: Race day, as a `datetime.date`.
+        distance_m: Race distance in metres.
+        distance_label: How to print that distance.
+        goal_s: Target finish time in seconds, if any.
+        temp_c: Expected race-day temperature, if known.
+        windows: Declared periods of inactivity.
+        today: The day to plan from, `YYYY-MM-DD`.
+        logger: Where progress and errors go.
+        cfg: Analysis configuration.
+
+    Returns:
+        A summary dict; `refused` is set when no projection could be made.
+    """
+    out_dir = Path(out_dir)
+    errors = 0
+    today_date = date.fromisoformat(today)
+
+    activities, wellness, streams_by_id, profile, detail = _load_context(data_dir, cfg)
+
+    refusal = _race_refusal(profile, detail, race_date, today_date)
+    plan = None
+    curve = None
+    if refusal is None:
+        curve, cs_fit = _race_efforts(
+            streams_by_id, activities, profile, cfg, logger
+        )
+        try:
+            plan = raceplan.build_race_plan(
+                detail,
+                profile,
+                distance_m,
+                race_date,
+                today=today_date,
+                windows=list(windows),
+                goal_s=goal_s,
+                temp_c=temp_c,
+                curve=curve,
+                cs_fit=cs_fit,
+                activities=activities,
+                wellness=wellness,
+                distance_label=distance_label,
+                cfg=cfg,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger(f"ERROR race plan: {exc}")
+            errors += 1
+        if plan is None and refusal is None:
+            refusal = (
+                "There is not enough training history to project this race. "
+                "The block needs several weeks of recorded runs with heart rate."
+            )
+
+    bundle = {
+        "race": plan,
+        "refusal": refusal,
+        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "caveats": _race_caveats(curve, cfg),
+    }
+    html_path = race_html.write_race_report_html(bundle, out_dir)
+    md_path = reports.write_race_report(bundle, out_dir, cfg)
+
+    prediction = plan.prediction if plan else None
+    logger(
+        f"{len(detail)} runs read, "
+        f"{0 if plan is None else len(plan.weeks)} weeks planned, {errors} errors"
+    )
+    return {
+        "race_report": str(md_path),
+        "race_report_html": str(html_path),
+        "weeks": 0 if plan is None else len(plan.weeks),
+        "predicted_s": prediction.time_s if prediction else None,
+        "confidence": plan.confidence if plan else None,
+        "goal_verdict": plan.goal.verdict if plan and plan.goal else None,
+        "refused": refusal,
+        "errors": errors,
+    }
+
+
+def _race_refusal(profile, detail, race_date, today_date) -> str | None:
+    """Why this race cannot be projected, or `None` if it can."""
+    if race_date < today_date:
+        return (
+            f"{race_date} is in the past. Pass a race date at least a week "
+            "from today."
+        )
+    if (race_date - today_date).days < 7:
+        return (
+            f"{race_date} is less than a week away. There is no block left to "
+            "plan and no fitness change left to project."
+        )
+    if profile.hr_max is None or profile.hr_rest is None:
+        return (
+            "No maximum or resting heart rate could be derived, so there is no "
+            "heart-rate reserve, no fitness estimate and no honest projection. "
+            "Record a hard effort, or pass --age for the Tanaka fallback."
+        )
+    if profile.vdot is None:
+        return (
+            "No effort of 1500 m or more in the history, so there is no VDOT "
+            "to project from."
+        )
+    if detail is None or detail.empty:
+        return "No runs with usable streams, so nothing to plan from."
+    return None
+
+
+def _race_efforts(streams_by_id, activities, profile, cfg, logger):
+    """The mean-maximal curve and the critical-speed fit it supports."""
+    curve = None
+    cs_fit = None
+    try:
+        curve = efforts.mean_maximal_curve(streams_by_id, activities, profile, cfg)
+        maximal = efforts.maximal_efforts(curve, cfg, activities, profile)
+        if maximal:
+            cs_fit = trends.fit_critical_speed(maximal, cfg)
+    except Exception as exc:  # noqa: BLE001
+        logger(f"ERROR best-effort curve: {exc}")
+    return curve, cs_fit
+
+
+def _race_caveats(curve, cfg: AnalysisConfig) -> list:
+    """Caveats that belong to the export rather than to the plan."""
+    out = [
+        "temperature_c is a provisional export field, and it feeds both the "
+        "fitness estimate and the race-day adjustment.",
+    ]
+    if curve is None or curve.empty:
+        out.append(
+            "No best-effort curve could be built from the streams, so the "
+            "prediction rests on fewer models than it could."
+        )
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="running_analysis")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -220,15 +500,94 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULTS.sex,
         help="Sex; selects the TRIMP coefficients and the reference distributions.",
     )
+    r = sub.add_parser(
+        "race",
+        help="Project a race, build the block to it, and write race_report.*",
+    )
+    r.add_argument("--data-dir", default="data")
+    r.add_argument("--out-dir", default="data/analysis")
+    r.add_argument(
+        "--race-date",
+        required=True,
+        type=date.fromisoformat,
+        help="Race day, YYYY-MM-DD.",
+    )
+    r.add_argument(
+        "--race-distance",
+        required=True,
+        type=_parse_distance,
+        help="5k, 10k, half, marathon, or an explicit distance like 15km.",
+    )
+    goal = r.add_mutually_exclusive_group()
+    goal.add_argument(
+        "--goal-time",
+        type=_parse_duration,
+        default=None,
+        help="Target finish time, h:mm:ss or mm:ss.",
+    )
+    goal.add_argument(
+        "--goal-pace",
+        type=_parse_duration,
+        default=None,
+        help="Target pace per kilometre, m:ss.",
+    )
+    r.add_argument(
+        "--race-temp-c",
+        type=float,
+        default=None,
+        help="Expected race-day temperature; without it the prediction is "
+        "stated as temperate.",
+    )
+    r.add_argument(
+        "--unavailable",
+        action="append",
+        type=_parse_window,
+        default=None,
+        metavar="START[:END][:RETAINED]",
+        help="A period you will not be training normally. Repeatable. "
+        "RETAINED is the fraction of normal volume still run, 0 by default.",
+    )
+    r.add_argument(
+        "--age",
+        type=int,
+        default=None,
+        help="Age in years; unlocks the Tanaka HRmax fallback.",
+    )
+    r.add_argument(
+        "--sex",
+        choices=["M", "F", "m", "f"],
+        default=DEFAULTS.sex,
+        help="Sex; selects the TRIMP coefficients.",
+    )
     args = parser.parse_args(argv)
 
     from dataclasses import replace
-    from datetime import date
 
     cfg = replace(DEFAULTS, age=args.age, sex=args.sex.upper())
-    summary = run_analysis(
-        args.data_dir, args.out_dir, today=date.today().isoformat(), cfg=cfg
-    )
+    today = date.today().isoformat()
+
+    if args.command == "race":
+        goal_s = args.goal_time
+        if args.goal_pace is not None:
+            goal_s = args.goal_pace * (args.race_distance[0] / 1000.0)
+        summary = run_race(
+            args.data_dir,
+            args.out_dir,
+            race_date=args.race_date,
+            distance_m=args.race_distance[0],
+            distance_label=args.race_distance[1],
+            goal_s=goal_s,
+            temp_c=args.race_temp_c,
+            windows=args.unavailable or [],
+            today=today,
+        )
+        if summary["refused"]:
+            print(summary["refused"])
+        print(f"HTML report written to {summary['race_report_html']}")
+        print(f"Markdown report written to {summary['race_report']}")
+        return 0
+
+    summary = run_analysis(args.data_dir, args.out_dir, today=today, cfg=cfg)
     print(f"HTML report written to {summary['report_html']}")
     print(f"Markdown report written to {summary['report']}")
     return 0
