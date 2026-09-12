@@ -17,10 +17,24 @@ back to ``trend`` — a Theil-Sen slope damped onto an asymptote, because a good
 six weeks extrapolated linearly to a twenty-week horizon predicts a world
 record — and below that to ``insufficient``, which holds fitness flat.
 
-``hr_frac`` is a covariate, not decoration. ``fitness.vdot_series`` rises with
-intensity as well as with fitness, so without it a block of hard sessions reads
-as a fitness gain. Projections hold it at the athlete's own median, so what is
-projected is a change in fitness rather than an assumed change in session mix.
+The covariates are not decoration. ``fitness.vdot_series`` moves with the
+conditions of the run as well as with fitness — with intensity, with duration
+(heart rate drifts up through a long run at a fixed oxygen cost) and with the
+day's autonomic load. Without them a block of hard sessions, or a block of long
+easy ones, reads as a change in fitness. Every column named in
+``cfg.fitness_covariates`` that the series can support enters the design centred
+on the athlete's own median, and projections hold each at that median — so what
+is projected is a change in fitness rather than an assumed change in how they
+train. Duration is the largest of the three: without it this design scores
+R² = −0.10 out of sample on a real history and is correctly refused; with it,
++0.42. See docs/superpowers/specs/2026-09-11-prediction-reliability-design.md.
+
+The band around the projection is the standard error of the *fitted trajectory*,
+``sqrt(xᵀ Σ x)`` propagated from the parameter covariance, plus a horizon term.
+It is deliberately not the residual standard deviation: that is the spread of
+one more run's estimate, and a hundred runs scattering ±2.7 VDOT pin the level
+to ±0.3. Conflating the two was worth twelve minutes of a half-marathon
+interval.
 
 Sources: Banister/Calvert impulse-response; Busso 2003 for the time constants;
 Mujika & Padilla, Sports Med 2000;30(2):79-87 and 30(3):145-54 for detraining.
@@ -36,6 +50,7 @@ import pandas as pd
 from scipy.optimize import lsq_linear
 from sklearn.model_selection import TimeSeriesSplit
 
+from . import fitness as fitness_mod
 from . import load as load_mod
 from .config import DEFAULTS, AnalysisConfig
 
@@ -61,6 +76,13 @@ _DETRAIN_PHASE_DAYS = 14.0
 #: half again as much as usual does not buy half again as much adaptation.
 _MAX_LOAD_RATIO = 1.5
 
+#: Design columns that are always present: intercept, fitness, fatigue.
+_N_STRUCTURAL = 3
+
+#: Spread below which a covariate column counts as constant, and so as a
+#: duplicate of the intercept. Covariates are centred, so this is absolute.
+_CONSTANT_TOL = 1e-9
+
 
 @dataclass(frozen=True)
 class ResponseFit:
@@ -70,16 +92,31 @@ class ResponseFit:
         p0: Baseline VDOT with no training in the system.
         k1: Weight on the fitness term (non-negative).
         k2: Weight on the fatigue term (non-negative; it is subtracted).
-        hr_coef: Weight on the intensity covariate.
+        hr_coef: Weight on the intensity covariate, or 0.0 where the series
+            could not support one. Kept as its own field because intensity is
+            the covariate the parent spec named; the full set is in
+            ``covariates``.
         hr_frac_ref: The athlete's median HR-reserve fraction, held constant
             when projecting so intensity does not masquerade as fitness.
         tau_fitness: Fitness time constant, in days.
         tau_fatigue: Fatigue time constant, in days.
         r2: Mean out-of-sample R-squared under ``TimeSeriesSplit``.
-        sigma: Out-of-sample residual standard deviation, in VDOT.
+        sigma: Out-of-sample residual standard deviation, in VDOT. The spread
+            of one *further observation* — not the uncertainty in the level,
+            which is ``cov``, and is far smaller once there are many runs.
         n: Observations the fit was made from.
         confidence: Always ``'modelled'`` — a fit that did not qualify is
             ``None``, never a softened one.
+        covariates: Names of the observation-condition columns that entered the
+            design, in order. A subset of ``cfg.fitness_covariates``: one the
+            series cannot support — missing, all-NaN, or constant, which would
+            duplicate the intercept — is dropped rather than zeroed.
+        covariate_refs: The median each was centred on, and the value each is
+            held at when projecting.
+        covariate_coefs: The fitted weight on each, in the same order.
+        cov: Parameter covariance of the whole design, scaled by the
+            out-of-sample residual variance. What the projection's band is
+            propagated through.
     """
 
     p0: float
@@ -93,6 +130,10 @@ class ResponseFit:
     sigma: float
     n: int
     confidence: str = 'modelled'
+    covariates: tuple[str, ...] = ()
+    covariate_refs: tuple[float, ...] = ()
+    covariate_coefs: tuple[float, ...] = ()
+    cov: np.ndarray | None = None
 
 
 def fit_response(
@@ -112,12 +153,12 @@ def fit_response(
     prepared = _prepare(series, daily_load, cfg)
     if prepared is None:
         return None
-    dates, y, hr_frac = prepared
+    dates, y, covariates = prepared
 
     best: ResponseFit | None = None
     for tau_fitness, tau_fatigue in cfg.race_tau_grid:
         candidate = _fit_one(
-            dates, y, hr_frac, daily_load, float(tau_fitness), float(tau_fatigue)
+            dates, y, covariates, daily_load, float(tau_fitness), float(tau_fatigue)
         )
         if candidate is None:
             continue
@@ -131,8 +172,8 @@ def fit_response(
 
 def _prepare(
     series: pd.DataFrame, daily_load: pd.Series, cfg: AnalysisConfig
-) -> tuple[pd.DatetimeIndex, np.ndarray, np.ndarray] | None:
-    """Aligned run dates, VDOTs and intensities, or ``None`` if unusable."""
+) -> tuple[pd.DatetimeIndex, np.ndarray, Covariates] | None:
+    """Aligned run dates, VDOTs and centred covariates, or ``None``."""
     if series is None or series.empty or daily_load is None or daily_load.empty:
         return None
     if not {'start_time_local', 'vdot'} <= set(series.columns):
@@ -152,16 +193,102 @@ def _prepare(
     if span_days < cfg.race_model_min_days:
         return None
 
-    hr_frac = pd.to_numeric(frame.get('hr_frac'), errors='coerce')
-    hr_frac = hr_frac.fillna(hr_frac.median()) if hr_frac is not None else None
-    if hr_frac is None or not np.isfinite(hr_frac).all():
-        hr_frac = pd.Series(0.0, index=frame.index)
-
-    return (
-        pd.DatetimeIndex(dates),
-        frame['vdot'].to_numpy(dtype=float),
-        hr_frac.to_numpy(dtype=float),
+    return pd.DatetimeIndex(dates), frame['vdot'].to_numpy(dtype=float), covariates(
+        frame, cfg
     )
+
+
+@dataclass(frozen=True)
+class Covariates:
+    """The observation-condition columns a series can actually support.
+
+    Attributes:
+        names: Column names, in design order.
+        refs: The median each was centred on. Projections hold each here, so a
+            projected week contributes nothing from any of them.
+        values: ``(n_runs, n_covariates)`` of already-centred values.
+    """
+
+    names: tuple[str, ...]
+    refs: tuple[float, ...]
+    values: np.ndarray
+
+    def __len__(self) -> int:
+        """How many covariates survived."""
+        return len(self.names)
+
+    def bounds(self) -> tuple[list[float], list[float]]:
+        """Lower and upper bound per covariate, from its known mechanism.
+
+        See ``fitness.COVARIATE_DIRECTIONS``: cardiac drift can only bias the
+        estimate low, intensity can only bias it high, and a covariate left
+        free to do either will happily absorb the fitness signal instead of
+        the bias it was added for.
+        """
+        lower, upper = [], []
+        for name in self.names:
+            direction = fitness_mod.COVARIATE_DIRECTIONS.get(name, 0)
+            lower.append(0.0 if direction > 0 else -np.inf)
+            upper.append(0.0 if direction < 0 else np.inf)
+        return lower, upper
+
+    def coef(self, name: str, fitted: np.ndarray) -> float:
+        """The fitted weight on one named covariate, or 0.0 if it was dropped.
+
+        ``fitted`` is the covariate block of a solve, in ``names`` order.
+        """
+        if name not in self.names:
+            return 0.0
+        return float(fitted[self.names.index(name)])
+
+    def ref(self, name: str, default: float = 0.0) -> float:
+        """The median one named covariate was centred on, or ``default``."""
+        if name not in self.names:
+            return default
+        return float(self.refs[self.names.index(name)])
+
+
+def covariates(frame: pd.DataFrame, cfg: AnalysisConfig = DEFAULTS) -> Covariates:
+    """Centre every ``cfg.fitness_covariates`` column the frame can support.
+
+    A column is dropped rather than zeroed when it is absent, all-NaN, or
+    constant. Constant matters: a constant column duplicates the intercept and
+    makes the design singular, which is what ``scipy`` complains about from
+    inside ``lsq_linear``. Missing values inside an otherwise usable column are
+    filled with that column's median, so the run contributes nothing from that
+    covariate rather than being dropped from the fit entirely — a single day
+    with no wellness reading should not cost a whole run.
+
+    Args:
+        frame: A ``fitness.vdot_series`` frame.
+        cfg: Analysis configuration; ``fitness_covariates`` names the columns.
+
+    Returns:
+        A ``Covariates``, possibly empty.
+    """
+    names: list[str] = []
+    refs: list[float] = []
+    columns: list[np.ndarray] = []
+    for name in cfg.fitness_covariates:
+        if name not in frame.columns:
+            continue
+        values = pd.to_numeric(frame[name], errors='coerce')
+        if not np.isfinite(values).any():
+            continue
+        reference = float(values.median())
+        centred = values.fillna(reference).to_numpy(dtype=float) - reference
+        if not np.isfinite(centred).all():
+            continue
+        if not np.any(np.abs(centred) > _CONSTANT_TOL):
+            continue
+        names.append(name)
+        refs.append(reference)
+        columns.append(centred)
+
+    stacked = (
+        np.column_stack(columns) if columns else np.empty((len(frame), 0), dtype=float)
+    )
+    return Covariates(tuple(names), tuple(refs), stacked)
 
 
 def _basis(
@@ -175,45 +302,55 @@ def _basis(
 
 
 def _design(
-    basis: pd.DataFrame, dates: pd.DatetimeIndex, hr_frac: np.ndarray
+    basis: pd.DataFrame, dates: pd.DatetimeIndex, covariates: Covariates
 ) -> np.ndarray:
-    """``[1, fitness, fatigue, hr_frac]`` sampled at the run dates.
+    """``[1, fitness, fatigue, *covariates]`` sampled at the run dates.
 
-    Intensity is centred on the athlete's own median, which is the value
-    projections hold it at — so at their typical session mix the term
-    contributes nothing, and only departures from it are corrected for.
-
-    An athlete whose sessions were all the same intensity gives a constant
-    ``hr_frac`` column, which duplicates the intercept and makes the design
-    singular. There is nothing to control for in that case, so the column is
-    replaced by zeros and its coefficient comes back as zero.
+    The covariates arrive already centred on the athlete's own medians, which
+    are the values projections hold them at — so at their typical session the
+    terms contribute nothing, and only departures from it are corrected for.
+    ``covariates`` has already dropped anything constant, so the design cannot
+    be made singular by a column that duplicates the intercept.
     """
     sampled = basis.loc[dates]
-    intensity = hr_frac - float(np.median(hr_frac))
-    if not np.any(np.abs(intensity) > 1e-9):
-        intensity = np.zeros(len(dates))
     return np.column_stack(
         [
             np.ones(len(dates)),
             sampled['fitness'].to_numpy(dtype=float),
             sampled['fatigue'].to_numpy(dtype=float),
-            intensity,
+            covariates.values,
         ]
     )
 
 
-def _solve(x: np.ndarray, y: np.ndarray) -> np.ndarray | None:
+def _solve(
+    x: np.ndarray, y: np.ndarray, covariates: Covariates | None = None
+) -> np.ndarray | None:
     """Bounded least squares: fitness may only help, fatigue may only hurt.
 
     The columns are scaled to unit magnitude before solving — fitness and
     fatigue are sums of TRIMP and run into the thousands, which conditions the
     problem badly — and unscaled afterwards. The scales are positive, so the
     sign constraints survive.
+
+    Each covariate is bounded the same way and for the same reason, by the
+    direction its mechanism allows (``fitness.COVARIATE_DIRECTIONS``). Left
+    free, a covariate that trends with the training block absorbs the fitness
+    signal rather than the bias it was added for: on a fixture whose runs grow
+    longer as the athlete gets fitter, an unbounded duration term took a
+    coefficient of +9.8, drove ``k1`` to zero, and left a projection that
+    ignored the plan.
     """
     scale = np.max(np.abs(x), axis=0)
     scale[scale == 0] = 1.0
-    lower = np.array([-np.inf, 0.0, -np.inf, -np.inf])
-    upper = np.array([np.inf, np.inf, 0.0, np.inf])
+    n_covariates = x.shape[1] - _N_STRUCTURAL
+    if covariates is not None and len(covariates) == n_covariates:
+        cov_lower, cov_upper = covariates.bounds()
+    else:
+        cov_lower = [-np.inf] * n_covariates
+        cov_upper = [np.inf] * n_covariates
+    lower = np.array([-np.inf, 0.0, -np.inf] + cov_lower)
+    upper = np.array([np.inf, np.inf, 0.0] + cov_upper)
     try:
         result = lsq_linear(x / scale, y, bounds=(lower, upper))
     except ValueError, np.linalg.LinAlgError:
@@ -226,19 +363,19 @@ def _solve(x: np.ndarray, y: np.ndarray) -> np.ndarray | None:
 def _fit_one(
     dates: pd.DatetimeIndex,
     y: np.ndarray,
-    hr_frac: np.ndarray,
+    covariates: Covariates,
     daily_load: pd.Series,
     tau_fitness: float,
     tau_fatigue: float,
 ) -> ResponseFit | None:
     """One tau pair: cross-validate, then refit on everything."""
     basis = _basis(daily_load, tau_fitness, tau_fatigue)
-    x = _design(basis, dates, hr_frac)
+    x = _design(basis, dates, covariates)
 
     scores, residuals = [], []
     splitter = TimeSeriesSplit(n_splits=_CV_SPLITS)
     for train_idx, test_idx in splitter.split(x):
-        coef = _solve(x[train_idx], y[train_idx])
+        coef = _solve(x[train_idx], y[train_idx], covariates)
         if coef is None:
             return None
         predicted = x[test_idx] @ coef
@@ -251,21 +388,49 @@ def _fit_one(
     if not scores:
         return None
 
-    coef = _solve(x, y)
+    coef = _solve(x, y, covariates)
     if coef is None:
         return None
+    sigma = float(np.std(residuals)) if residuals else 0.0
+    fitted = coef[_N_STRUCTURAL:]
     return ResponseFit(
         p0=float(coef[0]),
         k1=float(coef[1]),
         k2=float(-coef[2]),
-        hr_coef=float(coef[3]),
-        hr_frac_ref=float(np.median(hr_frac)),
+        hr_coef=covariates.coef('hr_frac', fitted),
+        hr_frac_ref=covariates.ref('hr_frac'),
         tau_fitness=tau_fitness,
         tau_fatigue=tau_fatigue,
         r2=float(np.mean(scores)),
-        sigma=float(np.std(residuals)) if residuals else 0.0,
+        sigma=sigma,
         n=len(y),
+        covariates=covariates.names,
+        covariate_refs=covariates.refs,
+        covariate_coefs=tuple(float(v) for v in fitted),
+        cov=_parameter_covariance(x, sigma),
     )
+
+
+def _parameter_covariance(x: np.ndarray, sigma: float) -> np.ndarray | None:
+    """``sigma^2 (XᵀX)⁻¹`` — how well the design pins each coefficient down.
+
+    Scaled by the *out-of-sample* residual variance rather than the in-sample
+    one, so a design that fitted its own data and nothing else does not also
+    get to claim a tight band.
+
+    ``pinv`` rather than ``inv``: a rank-deficient design should give a wide
+    band, not raise. A non-positive sigma means the residuals were degenerate,
+    which is not evidence of certainty, so it returns ``None`` and the caller
+    falls back to the horizon term alone.
+    """
+    if sigma <= 0 or not np.isfinite(sigma):
+        return None
+    try:
+        gram = np.linalg.pinv(x.T @ x)
+    except np.linalg.LinAlgError:
+        return None
+    cov = sigma**2 * gram
+    return cov if np.isfinite(cov).all() else None
 
 
 def project(
@@ -292,19 +457,50 @@ def project(
     combined = combined[~combined.index.duplicated(keep='last')].sort_index()
 
     basis = _basis(combined, fit.tau_fitness, fit.tau_fatigue)
-    # Intensity is centred in the design, so holding it at the athlete's own
-    # median contributes nothing here: what is projected is a change in
-    # fitness, never an assumed change in session mix.
+    # Every covariate is centred in the design, so holding each at the
+    # athlete's own median contributes nothing here: what is projected is a
+    # change in fitness, never an assumed change in how they train.
     trajectory = fit.p0 + fit.k1 * basis['fitness'] - fit.k2 * basis['fatigue']
 
     rows = []
     for week, (week_start, days) in enumerate(_weeks(future_load), start=1):
+        end = days[-1]
+        design_row = np.array(
+            [1.0, float(basis['fitness'].loc[end]), float(basis['fatigue'].loc[end])]
+            + [0.0] * len(fit.covariates)
+        )
         rows.append(
-            _row(week_start, week, float(trajectory.loc[days[-1]]), fit.sigma, cfg)
+            _row(
+                week_start,
+                week,
+                float(trajectory.loc[end]),
+                _level_sigma(fit.cov, design_row, fit.sigma),
+                cfg,
+                cfg.race_horizon_sigma_per_week_modelled,
+            )
         )
     if not rows:
         return None
     return _frame(rows, 'modelled')
+
+
+def _level_sigma(
+    cov: np.ndarray | None, design_row: np.ndarray, fallback: float
+) -> float:
+    """``sqrt(xᵀ Σ x)`` — the standard error of the fitted level at this week.
+
+    This is the uncertainty in *where the trajectory is*, which is what a
+    projection band should show. It is much smaller than the residual standard
+    deviation, and correctly so: the residual is the scatter of one further
+    run, and many scattered runs still pin a level tightly. Where the
+    covariance could not be formed the residual is the conservative fallback.
+    """
+    if cov is None or cov.shape[0] != len(design_row):
+        return float(fallback)
+    variance = float(design_row @ cov @ design_row)
+    if not np.isfinite(variance) or variance < 0:
+        return float(fallback)
+    return float(np.sqrt(variance))
 
 
 def trend_projection(
@@ -340,7 +536,7 @@ def trend_projection(
     prepared = _trend_inputs(series, cfg)
     if prepared is None or weeks < 1:
         return None
-    current, slope_per_week = prepared
+    current, slope_per_week, sigma_level = prepared
 
     tau = max(cfg.race_trend_damp_weeks, 1e-6)
     vdot = current
@@ -374,7 +570,7 @@ def trend_projection(
                 week_start + pd.Timedelta(7 * (week - 1), unit='D'),
                 week,
                 vdot,
-                0.0,
+                sigma_level,
                 cfg,
             )
         )
@@ -383,8 +579,22 @@ def trend_projection(
 
 def _trend_inputs(
     series: pd.DataFrame, cfg: AnalysisConfig
-) -> tuple[float, float] | None:
-    """Current VDOT and a clamped weekly slope, or ``None``."""
+) -> tuple[float, float, float] | None:
+    """Current VDOT, a clamped weekly slope, and the level's own error.
+
+    The level is read off the fitted line at the last run's date, not off the
+    last run. One observation of a quantity whose run-to-run scatter is two to
+    three VDOT is not a fitness reading: on a real history the last run was a
+    long easy one, it read 26.7 against a fitted 31.3, and the whole race
+    prediction inherited the difference — about fifteen minutes of a half
+    marathon. The line is Theil-Sen, and its intercept is taken the same
+    robust way, as the median of ``y - slope*x``.
+
+    The covariates are residualised out first, for the same reason the
+    modelled tier centres them: otherwise a window that happened to end on
+    long easy runs reads as a fitness decline. What comes back is the level at
+    the athlete's own typical session.
+    """
     if series is None or series.empty:
         return None
     if not {'start_time_local', 'vdot'} <= set(series.columns):
@@ -400,14 +610,43 @@ def _trend_inputs(
     if window.empty:
         return None
 
-    current = float(window['vdot'].iloc[-1])
+    values = _residualise(window, cfg)
     if len(window) < 3:
-        return current, 0.0
+        return float(values[-1]), 0.0, 0.0
 
     weeks = (times - times.iloc[0]).dt.total_seconds().to_numpy() / (7 * 86400.0)
-    slope = _theil_sen(weeks, window['vdot'].to_numpy(dtype=float))
     clamp = cfg.race_max_vdot_gain_per_week
-    return current, float(np.clip(slope, -clamp, clamp))
+    slope = float(np.clip(_theil_sen(weeks, values), -clamp, clamp))
+    intercept = float(np.median(values - slope * weeks))
+    current = intercept + slope * float(weeks[-1])
+    # The error on a level fitted from n points, not the scatter of one point.
+    residuals = values - (intercept + slope * weeks)
+    sigma = float(np.std(residuals) / np.sqrt(len(values)))
+    return current, slope, sigma
+
+
+def _residualise(window: pd.DataFrame, cfg: AnalysisConfig) -> np.ndarray:
+    """VDOTs with the covariate effects removed, at the athlete's own median.
+
+    Least squares rather than the bounded solve: there is no fitness or
+    fatigue term here whose sign needs constraining, only the conditions of
+    each run. A design that will not solve leaves the values untouched, which
+    is what this tier did before covariates existed.
+    """
+    values = window['vdot'].to_numpy(dtype=float)
+    conditions = covariates(window, cfg)
+    if not len(conditions) or len(window) <= len(conditions) + 1:
+        return values
+    design = np.column_stack([np.ones(len(window)), conditions.values])
+    try:
+        coef, *_ = np.linalg.lstsq(design, values, rcond=None)
+    except np.linalg.LinAlgError:
+        return values
+    if not np.isfinite(coef).all():
+        return values
+    # Add the intercept back: the covariates are centred, so this is the level
+    # at the athlete's typical session rather than a series of residuals.
+    return values - conditions.values @ coef[1:]
 
 
 def _theil_sen(x: np.ndarray, y: np.ndarray) -> float:
@@ -484,9 +723,18 @@ def _row(
     vdot: float,
     sigma_model: float,
     cfg: AnalysisConfig,
+    horizon_sigma_per_week: float | None = None,
 ) -> dict:
-    """One projected week, with the band the horizon earns it."""
-    sigma = float(np.hypot(sigma_model, cfg.race_horizon_sigma_per_week * weeks_out))
+    """One projected week, with the band the model and the horizon earn it.
+
+    ``horizon_sigma_per_week`` lets a tier buy a smaller horizon penalty than
+    the default: a fit that beat the mean out of sample has demonstrated it
+    tracks this athlete, so what is left is mostly the plan not being followed.
+    An unvalidated extrapolation gets no such discount.
+    """
+    if horizon_sigma_per_week is None:
+        horizon_sigma_per_week = cfg.race_horizon_sigma_per_week
+    sigma = float(np.hypot(sigma_model, horizon_sigma_per_week * weeks_out))
     z = _Z.get(cfg.race_interval_pct, 1.2816)
     return {
         'week_start': week_start,

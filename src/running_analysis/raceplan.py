@@ -27,7 +27,9 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from . import durability as durability_mod
 from . import efforts as efforts_mod
+from . import endurance as endurance_mod
 from . import fitness as fitness_mod
 from . import formatting as fmt
 from . import insights as insights_mod
@@ -162,6 +164,9 @@ class RacePlan:
         goal: The goal assessment, or ``None`` when no goal was given.
         confidence: ``modelled`` / ``trend`` / ``insufficient``.
         caveats: What weakens this plan.
+        endurance: The athlete's own fitted endurance profile.
+        durability: Their measured fatigue resistance on long runs.
+        readiness: Whether the training volume supports the distance.
     """
 
     race_date: dt.date
@@ -172,6 +177,9 @@ class RacePlan:
     goal: GoalAssessment | None
     confidence: str
     caveats: list[str]
+    endurance: endurance_mod.EnduranceProfile | None = None
+    durability: durability_mod.Durability | None = None
+    readiness: durability_mod.Readiness | None = None
 
 
 # --- phases ----------------------------------------------------------------
@@ -331,6 +339,7 @@ def build_race_plan(
     curve: pd.DataFrame | None = None,
     cs_fit=None,
     activities: pd.DataFrame | None = None,
+    wellness: pd.DataFrame | None = None,
     distance_label: str | None = None,
     cfg: AnalysisConfig = DEFAULTS,
 ) -> RacePlan | None:
@@ -349,6 +358,9 @@ def build_race_plan(
         cs_fit: A ``trends.CriticalSpeedFit``, for the critical-speed member.
         activities: Activity frame, so whole runs can also be candidates for
             the maximal effort the fitness scale is anchored to.
+        wellness: Daily wellness frame. Read only for ``avg_stress``, which
+            conditions each run's fitness estimate on how loaded the athlete
+            was that day. Without it that covariate is simply dropped.
         distance_label: Display name for the distance.
         cfg: Analysis configuration.
 
@@ -379,11 +391,38 @@ def build_race_plan(
     trimps = [_week_trimp(volumes[i], shares[i], rates) for i in range(total_weeks)]
 
     maximal = efforts_mod.maximal_efforts(curve, cfg, activities, profile)
+    # Whole runs carry their id, so the heart-rate scale can be anchored run by
+    # run rather than peak against peak. See ``fitness.calibrate``.
+    paired = efforts_mod.whole_run_maximal_efforts(activities, profile, cfg)
     trajectory, confidence = _project(
-        detail, profile, volumes, trimps, inactive, today, maximal, cfg
+        detail,
+        profile,
+        volumes,
+        trimps,
+        inactive,
+        today,
+        maximal,
+        paired,
+        wellness,
+        cfg,
     )
     if trajectory is None:
         return None
+
+    # The three things a pace model cannot see, all measured once from the
+    # history and then held fixed across the block: the shape of this athlete's
+    # own effort curve, how well they hold together over a long one, and
+    # whether the volume the plan builds to supports the distance.
+    endurance = endurance_mod.fit_endurance_index(curve, profile.vdot, cfg)
+    durability = durability_mod.measure_durability(detail, cfg)
+    # Readiness is the exception: it is the volume behind the race, so it is
+    # re-read at every week off the plan up to that point. Held at the block's
+    # final value it would price week one's prediction with mileage the athlete
+    # has not run yet.
+    readiness = [
+        _readiness_for(i, volumes, detail, distance_m, cfg) for i in range(total_weeks)
+    ]
+    anchor_s = _vdot_anchor_s(maximal)
 
     weeks = _assemble(
         week_starts,
@@ -398,10 +437,26 @@ def build_race_plan(
         curve,
         cs_fit,
         temp_c,
+        endurance,
+        durability,
+        readiness,
+        anchor_s,
         cfg,
     )
     prediction = _race_week_prediction(
-        weeks, trajectory, distance_m, curve, cs_fit, volumes, shares, temp_c, cfg
+        weeks,
+        trajectory,
+        distance_m,
+        curve,
+        cs_fit,
+        volumes,
+        shares,
+        temp_c,
+        endurance,
+        durability,
+        readiness[-1] if readiness else None,
+        anchor_s,
+        cfg,
     )
     goal = (
         assess_goal(weeks, prediction, goal_s, race_date, today, profile, windows, cfg)
@@ -416,7 +471,12 @@ def build_race_plan(
         prediction=prediction,
         goal=goal,
         confidence=confidence,
-        caveats=_caveats(total_weeks, confidence, temp_c, rates, maximal, cfg),
+        caveats=_caveats(
+            total_weeks, confidence, temp_c, rates, maximal, endurance, durability, cfg
+        ),
+        endurance=endurance,
+        durability=durability,
+        readiness=readiness[-1] if readiness else None,
     )
 
 
@@ -476,14 +536,16 @@ def _project(
     inactive: list[bool],
     today: dt.date,
     maximal: list[tuple[float, float]],
+    paired: pd.DataFrame | None,
+    wellness: pd.DataFrame | None,
     cfg: AnalysisConfig,
 ) -> tuple[pd.DataFrame | None, str]:
     """The best trajectory the data supports, and the tier it earned."""
-    series = fitness_mod.vdot_series(detail, profile, cfg)
+    series = fitness_mod.vdot_series(detail, profile, cfg, wellness)
     # The heart-rate estimate is on its own scale, biased low; a genuinely
     # maximal effort has a VDOT Daniels' tables define exactly. Anchor to it
     # where there is one, and say so where there is not.
-    series, _delta = fitness_mod.calibrate(series, maximal, cfg)
+    series, _delta = fitness_mod.calibrate(series, maximal, cfg, paired)
     daily = _daily_load(detail)
     weeks = len(volumes)
 
@@ -563,6 +625,10 @@ def _assemble(
     curve,
     cs_fit,
     temp_c: float | None,
+    endurance,
+    durability,
+    readiness: list,
+    anchor_s: float | None,
     cfg: AnalysisConfig,
 ) -> list[WeekProjection]:
     weeks: list[WeekProjection] = []
@@ -578,10 +644,14 @@ def _assemble(
             distance_m,
             curve=curve,
             cs_fit=cs_fit,
-            weekly_km=float(np.mean(volumes[max(0, index - 7) : index + 1])),
+            weekly_km=_window_volume(index, volumes, cfg),
             train_pace=_train_pace(vdot),
             sigma_vdot=float(row['sigma']),
             temp_c=temp_c,
+            endurance=endurance,
+            durability=durability,
+            readiness=readiness[index],
+            vdot_anchor_s=anchor_s,
             cfg=cfg,
         )
         weeks.append(
@@ -750,6 +820,10 @@ def _race_week_prediction(
     volumes: list[float],
     shares: list[float],
     temp_c: float | None,
+    endurance,
+    durability,
+    readiness,
+    anchor_s: float | None,
     cfg: AnalysisConfig,
 ) -> racetime.RacePrediction | None:
     """The prediction for race week, with Tanda fed the block's own numbers."""
@@ -762,10 +836,14 @@ def _race_week_prediction(
         distance_m,
         curve=curve,
         cs_fit=cs_fit,
-        weekly_km=float(np.mean(volumes[-8:])),
+        weekly_km=_window_volume(len(volumes) - 1, volumes, cfg),
         train_pace=_train_pace(final.vdot),
         sigma_vdot=float(row['sigma']),
         temp_c=temp_c,
+        endurance=endurance,
+        durability=durability,
+        readiness=readiness,
+        vdot_anchor_s=anchor_s,
         cfg=cfg,
     )
 
@@ -779,12 +857,82 @@ def _label(distance_m: float) -> str:
     return f'{distance_m / 1000.0:g} km'
 
 
+def _vdot_anchor_s(maximal: list[tuple[float, float]]) -> float | None:
+    """Duration of the effort the fitness scale was anchored to, in seconds.
+
+    ``fitness.calibrate`` shifts the whole VDOT series onto the *best* maximal
+    effort, so that effort is what Daniels is standing on. Its duration is what
+    prices how far Daniels has to reach to reach race day.
+    """
+    if not maximal:
+        return None
+    best = max(
+        ((d, t) for d, t in maximal if d > 0 and t > 0),
+        key=lambda e: zones_mod.vdot_from_effort(e[0], e[1]),
+        default=None,
+    )
+    return float(best[1]) if best else None
+
+
+def _readiness_for(
+    index: int,
+    volumes: list[float],
+    detail: pd.DataFrame,
+    distance_m: float,
+    cfg: AnalysisConfig,
+) -> durability_mod.Readiness:
+    """Readiness as it stands in week ``index``, off the plan up to there.
+
+    The volume behind a race run in week ``index`` is the plan's own trailing
+    ``cfg.race_volume_window_weeks``, the same window Tanda's regression reads.
+    Nothing beyond week ``index`` counts: a prediction for this week may not
+    borrow mileage from a peak the athlete has not reached.
+    """
+    return durability_mod.assess_readiness(
+        distance_m,
+        _window_volume(index, volumes, cfg),
+        _planned_longest_run_km(volumes[: index + 1], detail, cfg),
+        cfg,
+    )
+
+
+def _window_volume(
+    index: int, volumes: list[float], cfg: AnalysisConfig
+) -> float | None:
+    """Mean weekly distance over the window of weeks ending at ``index``."""
+    if not volumes:
+        return None
+    start = max(0, index - cfg.race_volume_window_weeks + 1)
+    return float(np.mean(volumes[start : index + 1]))
+
+
+def _planned_longest_run_km(
+    volumes: list[float], detail: pd.DataFrame, cfg: AnalysisConfig
+) -> float | None:
+    """The longest run the athlete will have done by the end of ``volumes``.
+
+    Readiness is about the block as well as the history, so the answer is the
+    longer of what they have already run and what the plan's biggest week so
+    far builds to — capped, like every long run in this module, at
+    ``cfg.race_long_run_cap_km``. Predicting a marathon off a history with no
+    long runs, for a plan that contains twelve of them, would be pricing a
+    shortfall the block is about to fix.
+    """
+    run = durability_mod.longest_run_km(detail)
+    if volumes:
+        planned = min(cfg.race_long_run_cap_km, max(volumes) * cfg.plan_long_run_share)
+        run = planned if run is None else max(run, planned)
+    return run
+
+
 def _caveats(
     total_weeks: int,
     confidence: str,
     temp_c: float | None,
     rates: tuple[float, float] | None,
     maximal: list[tuple[float, float]],
+    endurance,
+    durability,
     cfg: AnalysisConfig,
 ) -> list[str]:
     out = []
@@ -821,6 +969,26 @@ def _caveats(
             'Predicted on a flat course in temperate conditions. Hills and heat '
             'both cost time and neither is modelled here.'
         )
+    if endurance is not None and endurance.confidence != 'fitted':
+        out.append(
+            'Your endurance profile — how much speed you lose per e-fold of '
+            'duration — is partly the published average rather than yours. '
+            f'{endurance.caveat}'
+        )
+    if durability is not None and durability.confidence != 'measured':
+        out.append(
+            f'Fewer than {cfg.durability_min_runs} runs of an hour or more with '
+            'a usable decoupling reading, so your durability could not be '
+            'measured and no durability adjustment was made. That is the '
+            'adjustment that matters most over a long race.'
+        )
+    out.append(
+        "The durability and readiness adjustments are this report's own "
+        'model. The magnitudes they are sized against are published (Zanini '
+        '2025; Nuuttila 2024; van Poppel et al.), but the coefficients turning '
+        'them into a percentage of race pace are a modelling choice, not a '
+        'fitted one.'
+    )
     return out
 
 

@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from . import endurance as endurance_mod
 from . import formatting as fmt
 from . import glossary, norms
 from . import readouts as readouts_mod
@@ -727,6 +728,95 @@ def _race_block_lines(plan, out_dir: Path) -> list[str]:
     return lines
 
 
+def _race_profile_lines(plan) -> list[str]:
+    """The three personalised adjustments, and what each one moved.
+
+    The markdown twin of ``race_html._why_not_calculator``, in the same place
+    in the order: directly after the headline, because it is what changes the
+    decision.
+    """
+    prediction = plan.prediction
+    if prediction is None:
+        return []
+    derate = prediction.derate
+    endurance = plan.endurance
+    moved_s = (
+        prediction.time_s - prediction.raw_time_s
+        if prediction.raw_time_s is not None
+        else None
+    )
+
+    rows = [
+        [
+            'Your endurance index',
+            fmt.fmt_num(endurance.ei, 1) if endurance else fmt.MISSING,
+            f'the tables assume {fmt.fmt_num(prediction.daniels_ei, 1)}',
+        ],
+        [
+            'Long-run durability',
+            fmt.fmt_pct(plan.durability.decoupling_pct, 1)
+            if plan.durability and plan.durability.decoupling_pct is not None
+            else fmt.MISSING,
+            'decoupling; under 5% is good',
+        ],
+        [
+            'Durability adjustment',
+            f'{derate.durability_pct:+.1f}%' if derate else fmt.MISSING,
+            'deviation from typical, not the whole decline',
+        ],
+        [
+            'Readiness adjustment',
+            f'{derate.readiness_pct:+.1f}%' if derate else fmt.MISSING,
+            'from weekly volume and longest run',
+        ],
+        [
+            'Total adjustment',
+            fmt.fmt_duration(abs(moved_s)) if moved_s is not None else fmt.MISSING,
+            _moved_word(moved_s),
+        ],
+    ]
+
+    lines = [
+        '## Why This Is Not The Calculator Time',
+        '',
+        'What your own data says that a one-number model cannot.',
+        '',
+        *_md_table(['What was measured', 'Value', 'Against what'], rows),
+        '',
+    ]
+    if endurance is not None:
+        lines += [
+            endurance_mod.endurance_verdict(endurance, prediction.daniels_ei),
+            '',
+        ]
+    if derate is not None and derate.reasons:
+        lines += [f'- {r}' for r in derate.reasons]
+        lines.append('')
+    lines += [
+        "The magnitudes these are sized against are published; the "
+        "coefficients turning them into a percentage of race pace are this "
+        "report's own model, not a fitted one.",
+        '',
+    ]
+    return lines
+
+
+def _moved_word(moved_s: float | None) -> str:
+    if moved_s is None or abs(moved_s) < 1.0:
+        return 'nothing to adjust'
+    return 'added to the prediction' if moved_s > 0 else 'taken off the prediction'
+
+
+def _member_reach(member) -> str:
+    """How far a member had to extrapolate, in words."""
+    if not member.anchor_s:
+        return 'fitted at this distance'
+    anchor = fmt.fmt_duration(member.anchor_s)
+    if member.extrapolation is None:
+        return anchor
+    return f'{anchor} ({member.extrapolation:.1f}x out, log scale)'
+
+
 def _race_model_lines(plan) -> list[str]:
     """Every ensemble member, used or not, with its citation."""
     prediction = plan.prediction
@@ -740,6 +830,7 @@ def _race_model_lines(plan) -> list[str]:
                     member.name,
                     f'_{member.unavailable_reason}_',
                     fmt.MISSING,
+                    fmt.MISSING,
                     member.source,
                 ]
             )
@@ -749,17 +840,25 @@ def _race_model_lines(plan) -> list[str]:
                     member.name,
                     fmt.fmt_duration(member.time_s),
                     f'±{fmt.fmt_duration(member.sigma_s)}',
+                    _member_reach(member),
                     member.source,
                 ]
             )
     return [
         '## How This Was Predicted',
         '',
-        'Four published models, each computed where it applies. They are '
-        'combined by how confident each one is, and how much they disagree '
-        'widens the range.',
+        'Five published models, each computed where it applies. They are '
+        'combined by how confident each one is, and a model asked to reach a '
+        'long way past the effort it stands on is trusted less than one that '
+        'is not. Two of them re-price the same estimate rather than offering a '
+        'second opinion, so they are pooled into one vote first. Only the '
+        'disagreement their own error bars do not already account for widens '
+        'the range.',
         '',
-        *_md_table(['Model', 'Predicts', 'Its own error', 'Source'], rows),
+        *_md_table(
+            ['Model', 'Predicts', 'Its own error', 'Extrapolates from', 'Source'],
+            rows,
+        ),
         '',
     ]
 
@@ -793,6 +892,7 @@ def write_race_report(
         lines = ['# Your Race', '', reason, '']
     else:
         lines = _race_headline_lines(plan)
+        lines += _race_profile_lines(plan)
         lines += _race_goal_lines(plan)
         lines += _race_week_lines(plan, out_dir)
         lines += _race_block_lines(plan, out_dir)

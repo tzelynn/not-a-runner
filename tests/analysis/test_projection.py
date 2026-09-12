@@ -396,3 +396,230 @@ def test_an_enormous_planned_week_cannot_buy_an_implausible_gain():
     gained = absurd['vdot'].iloc[-1] - float(series['vdot'].iloc[-1])
 
     assert gained <= DEFAULTS.race_max_vdot_gain_per_week * 8
+
+
+# --- the observation-condition covariates ----------------------------------
+
+
+def _series_with(daily, ff, dur_coef=0.0, stress_coef=0.0, seed=3, every=3):
+    """A series whose VDOT is biased by the *conditions* of each run.
+
+    Long runs read low and stressed days read low, which is what cardiac
+    drift and autonomic load actually do to a heart-rate-derived estimate.
+    """
+    rng = np.random.default_rng(seed)
+    dates = daily.index[::every]
+    rows = []
+    for i, date in enumerate(dates):
+        duration = float(rng.choice([1800.0, 3600.0, 7200.0]))
+        stress = float(rng.normal(0.0, 10.0))
+        vdot = (
+            40.0
+            + 0.02 * ff.loc[date, 'fitness']
+            - 0.03 * ff.loc[date, 'fatigue']
+            + dur_coef * np.log(duration)
+            + stress_coef * stress
+        )
+        rows.append(
+            {
+                'activity_id': str(i),
+                'start_time_local': date + pd.Timedelta(7, unit='h'),
+                'vdot': float(vdot),
+                'hr_frac': 0.70,
+                'duration_s': duration,
+                'log_duration_s': float(np.log(duration)),
+                'stress_dev': stress,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def test_covariates_are_centred_on_the_athletes_own_median():
+    frame = pd.DataFrame(
+        {
+            'hr_frac': [0.5, 0.7, 0.9],
+            'log_duration_s': [7.0, 8.0, 9.0],
+            'stress_dev': [-5.0, 0.0, 5.0],
+        }
+    )
+    found = projection.covariates(frame, DEFAULTS)
+
+    assert found.names == ('hr_frac', 'log_duration_s', 'stress_dev')
+    assert found.refs == pytest.approx((0.7, 8.0, 0.0))
+    # centred: the athlete's typical session contributes nothing
+    assert found.values[1] == pytest.approx([0.0, 0.0, 0.0])
+
+
+def test_a_constant_covariate_is_dropped_rather_than_making_the_design_singular():
+    frame = pd.DataFrame(
+        {'hr_frac': [0.7, 0.7, 0.7], 'log_duration_s': [7.0, 8.0, 9.0]}
+    )
+    found = projection.covariates(frame, DEFAULTS)
+
+    assert found.names == ('log_duration_s',)
+
+
+def test_a_missing_covariate_column_is_simply_absent():
+    frame = pd.DataFrame({'hr_frac': [0.5, 0.7, 0.9]})
+    assert projection.covariates(frame, DEFAULTS).names == ('hr_frac',)
+
+
+def test_an_all_nan_covariate_is_dropped():
+    frame = pd.DataFrame(
+        {'hr_frac': [0.5, 0.7, 0.9], 'stress_dev': [np.nan, np.nan, np.nan]}
+    )
+    assert projection.covariates(frame, DEFAULTS).names == ('hr_frac',)
+
+
+def test_a_single_missing_reading_does_not_discard_the_whole_run():
+    frame = pd.DataFrame(
+        {'hr_frac': [0.5, 0.7, 0.9], 'stress_dev': [-5.0, np.nan, 5.0]}
+    )
+    found = projection.covariates(frame, DEFAULTS)
+
+    assert len(found.values) == 3
+    assert found.values[1][found.names.index('stress_dev')] == pytest.approx(0.0)
+
+
+def test_duration_bias_is_recovered_rather_than_read_as_fitness():
+    daily = _daily_load(trend=0.5)
+    ff = _ff(daily)
+    series = _series_with(daily, ff, dur_coef=-1.5)
+
+    fit = projection.fit_response(series, daily)
+
+    assert fit is not None
+    assert 'log_duration_s' in fit.covariates
+    recovered = fit.covariate_coefs[fit.covariates.index('log_duration_s')]
+    assert recovered == pytest.approx(-1.5, abs=0.2)
+    assert fit.k1 > 0  # and the fitness term survived
+
+
+def test_stress_bias_is_recovered_too():
+    daily = _daily_load(trend=0.5)
+    ff = _ff(daily)
+    series = _series_with(daily, ff, stress_coef=-0.05)
+
+    fit = projection.fit_response(series, daily)
+
+    assert fit is not None
+    recovered = fit.covariate_coefs[fit.covariates.index('stress_dev')]
+    assert recovered == pytest.approx(-0.05, abs=0.02)
+
+
+def test_a_covariate_may_not_take_the_sign_its_mechanism_forbids():
+    # Runs that grow longer as the athlete gets fitter make duration a proxy
+    # for the training block. Left free, the duration term takes a large
+    # POSITIVE coefficient, drives k1 to zero and leaves a projection that
+    # ignores the plan entirely. Its mechanism only ever biases low.
+    daily = _daily_load(trend=0.6)
+    rows = []
+    for i, date in enumerate(daily.index[::3]):
+        progress = i / (len(daily) // 3)
+        rows.append(
+            {
+                'activity_id': str(i),
+                'start_time_local': date + pd.Timedelta(7, unit='h'),
+                # fitness and duration rise together
+                'vdot': 40.0 + 6.0 * progress,
+                'hr_frac': 0.70 + 0.05 * progress,
+                'duration_s': 1800.0 + 3600.0 * progress,
+                'log_duration_s': float(np.log(1800.0 + 3600.0 * progress)),
+                'stress_dev': 0.0,
+            }
+        )
+    fit = projection.fit_response(pd.DataFrame(rows), daily)
+
+    assert fit is not None
+    for name, coef in zip(fit.covariates, fit.covariate_coefs, strict=True):
+        if name == 'log_duration_s':
+            assert coef <= 1e-9
+        if name == 'hr_frac':
+            assert coef >= -1e-9
+
+
+# --- the band is the error on the level, not the scatter of one run --------
+
+
+def test_the_band_is_much_tighter_than_the_run_to_run_scatter():
+    daily = _daily_load()
+    ff = _ff(daily)
+    series = _series_from(daily, ff, seed=7)
+    series['vdot'] += np.random.default_rng(0).normal(0.0, 2.5, len(series))
+
+    fit = projection.fit_response(series, daily)
+    assert fit is not None
+    assert fit.sigma > 1.5  # one more run really does scatter this much
+
+    future = pd.Series(
+        80.0,
+        index=pd.date_range(daily.index[-1] + pd.Timedelta(1, unit='D'), periods=28),
+    )
+    projected = projection.project(fit, daily, future)
+
+    # ... but many scattered runs still pin the level far more tightly
+    assert projected['sigma'].iloc[0] < fit.sigma / 2.0
+
+
+def test_a_validated_fit_buys_a_smaller_horizon_penalty_than_an_extrapolation():
+    daily = _daily_load()
+    ff = _ff(daily)
+    series = _series_from(daily, ff, seed=8)
+
+    fit = projection.fit_response(series, daily)
+    assert fit is not None
+    future = pd.Series(
+        80.0,
+        index=pd.date_range(daily.index[-1] + pd.Timedelta(1, unit='D'), periods=84),
+    )
+    modelled = projection.project(fit, daily, future)
+    trend = projection.trend_projection(series, len(modelled), {})
+
+    # far enough out that the horizon term dominates both
+    assert modelled['sigma'].iloc[-1] < trend['sigma'].iloc[-1]
+
+
+# --- the level is the fitted line, not the last run ------------------------
+
+
+def test_the_trend_level_is_not_hostage_to_the_last_run():
+    daily = _daily_load()
+    ff = _ff(daily)
+    series = _series_from(daily, ff, k1=0.0, k2=0.0, seed=9)
+    series['vdot'] = 45.0
+    # one freak reading at the end, of the size the estimate really scatters by
+    series.loc[series.index[-1], 'vdot'] = 35.0
+
+    projected = projection.trend_projection(series, 4, {})
+
+    assert projected is not None
+    assert projected['vdot'].iloc[0] > 43.0
+
+
+def test_the_trend_level_is_read_at_the_athletes_typical_session():
+    # A window that happens to end on long easy runs is not a window in which
+    # the athlete got slower.
+    daily = _daily_load()
+    rows = []
+    for i, date in enumerate(daily.index[::3]):
+        long_run = i >= (len(daily) // 3) - 5
+        duration = 7200.0 if long_run else 2400.0
+        rows.append(
+            {
+                'activity_id': str(i),
+                'start_time_local': date + pd.Timedelta(7, unit='h'),
+                # fitness is flat; only the reading is biased by duration
+                'vdot': 45.0 - 1.5 * np.log(duration / 2400.0),
+                'hr_frac': 0.70,
+                'duration_s': duration,
+                'log_duration_s': float(np.log(duration)),
+                'stress_dev': 0.0,
+            }
+        )
+    series = pd.DataFrame(rows)
+
+    projected = projection.trend_projection(series, 4, {})
+
+    assert projected is not None
+    # the last raw readings are near 43.4; the level at a typical session is 45
+    assert projected['vdot'].iloc[0] > 44.0

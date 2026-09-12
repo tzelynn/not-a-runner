@@ -18,11 +18,27 @@ Two known properties, both handled downstream rather than hidden here:
   method, because %HRR only approximates %VO2R. ``calibrate`` shifts the series
   onto the Daniels axis using the athlete's own maximal efforts; without one,
   the series is explicitly ``uncalibrated`` and says so.
-* **The estimate rises with intensity.** The same athlete reads ~44 off an easy
-  run and ~48 off a threshold run. So a change in *session mix* would otherwise
-  look like a change in fitness. ``hr_frac`` is carried on every row precisely
-  so the projection can control for it, rather than reading a hard training
-  block as a fitness gain.
+* **The estimate moves with the conditions of the run, not only with fitness.**
+  Three of those conditions are measurable, so each is carried on every row and
+  the projection centres it on the athlete's own median — what is projected is
+  then a change in fitness rather than a change in how they happened to train.
+  They are named in ``cfg.fitness_covariates``:
+
+  - ``hr_frac`` — the same athlete reads ~44 off an easy run and ~48 off a
+    threshold run, so a block of hard sessions would otherwise read as a gain.
+  - ``log_duration_s`` — heart rate drifts up through a long run at a fixed
+    oxygen cost, so the average overstates what the pace was bought at and the
+    inversion comes back low. Measured at Spearman -0.60 against the estimate,
+    against +0.23 for intensity: this is the *larger* confound of the two, and
+    controlling for it is what takes the out-of-sample R2 of the projection's
+    own design from -0.10 to +0.42.
+  - ``stress_dev`` — the day's average stress against the athlete's own
+    trailing median. A day of elevated autonomic load raises heart rate at a
+    given oxygen cost, biasing the estimate low by the same mechanism. Worth a
+    further 4% of the residual. It is the *only* wellness field that survived
+    out-of-sample validation; resting HR, HRV, sleep and body battery were all
+    tested and are not carried. See
+    docs/superpowers/specs/2026-09-11-prediction-reliability-design.md.
 """
 
 from __future__ import annotations
@@ -41,7 +57,33 @@ VDOT_SERIES_COLUMNS = [
     'vdot',
     'hr_frac',
     'duration_s',
+    'log_duration_s',
+    'stress_dev',
 ]
+
+#: Which way each covariate is allowed to move the estimate: ``+1`` for one
+#: that can only raise it, ``-1`` for one that can only lower it, ``0`` for a
+#: covariate whose direction is a matter for the data.
+#:
+#: These are mechanisms, not preferences, and they are constrained for the same
+#: reason ``projection`` constrains fitness to help and fatigue to hurt. An
+#: unconstrained covariate that happens to trend with a training block will
+#: absorb the fitness signal instead of the bias it was added for, and come
+#: back with the wrong sign to prove it: on a fixture whose run durations rise
+#: week by week alongside real fitness, an unbounded duration term took a
+#: coefficient of +9.8 and drove the fitness term to zero, leaving a projection
+#: that ignored the training plan entirely.
+COVARIATE_DIRECTIONS: dict[str, int] = {
+    # The estimate rises with intensity: the same athlete reads ~44 off an easy
+    # run and ~48 off a threshold one.
+    'hr_frac': +1,
+    # Cardiac drift only ever makes a long run's average heart rate overstate
+    # the oxygen cost it was bought at, so the estimate can only come back low.
+    'log_duration_s': -1,
+    # A day of elevated autonomic load raises heart rate at a given oxygen
+    # cost, by the same mechanism and in the same direction.
+    'stress_dev': -1,
+}
 
 #: Resting oxygen uptake, one metabolic equivalent (ml/kg/min). The floor the
 #: VO2 *reserve* is measured from, which is what %HRR maps onto.
@@ -60,7 +102,10 @@ _CALIBRATED_NOTE = 'Anchored to the best maximal efforts found in the streams.'
 
 
 def vdot_series(
-    detail: pd.DataFrame, profile: AthleteProfile, cfg: AnalysisConfig = DEFAULTS
+    detail: pd.DataFrame,
+    profile: AthleteProfile,
+    cfg: AnalysisConfig = DEFAULTS,
+    wellness: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """One VDOT observation per run that can support one.
 
@@ -68,6 +113,10 @@ def vdot_series(
         detail: A ``runs.run_detail_table`` frame.
         profile: Athlete profile; supplies the heart-rate reserve.
         cfg: Analysis configuration.
+        wellness: Optional daily wellness frame, read only for ``avg_stress``.
+            Without it ``stress_dev`` is all-NaN and the projection drops that
+            covariate, which is the same behaviour as an export that has no
+            stress readings.
 
     Returns:
         A frame of ``VDOT_SERIES_COLUMNS`` sorted by ``start_time_local``, with
@@ -89,9 +138,63 @@ def vdot_series(
     series = pd.DataFrame(rows, columns=VDOT_SERIES_COLUMNS)
     if not series.empty:
         series = series.sort_values('start_time_local').reset_index(drop=True)
+        series['stress_dev'] = _stress_deviation(series, wellness, cfg)
     series.attrs['confidence'] = 'uncalibrated'
     series.attrs['caveat'] = _UNCALIBRATED_CAVEAT
     return series
+
+
+def stress_baseline(
+    wellness: pd.DataFrame | None, cfg: AnalysisConfig = DEFAULTS
+) -> pd.Series | None:
+    """Daily average stress as a deviation from its own trailing median.
+
+    The absolute level of a proprietary stress score means nothing across
+    athletes, and little across seasons. What is readable is *this* athlete
+    being more loaded than they usually are, so the covariate is the day's
+    reading against the trailing ``cfg.fitness_stress_baseline_days`` median of
+    their own.
+
+    Args:
+        wellness: A ``loaders.load_wellness`` frame.
+        cfg: Analysis configuration.
+
+    Returns:
+        A date-indexed series of deviations, or ``None`` when the export has
+        too few days of stress readings to establish a baseline at all.
+    """
+    if wellness is None or wellness.empty:
+        return None
+    if not {'date', 'avg_stress'} <= set(wellness.columns):
+        return None
+    frame = wellness[['date', 'avg_stress']].copy()
+    frame['date'] = pd.to_datetime(frame['date'], errors='coerce')
+    frame['avg_stress'] = pd.to_numeric(frame['avg_stress'], errors='coerce')
+    frame = frame.dropna().sort_values('date')
+    if len(frame) < cfg.fitness_stress_min_days:
+        return None
+
+    stress = frame.set_index('date')['avg_stress']
+    # min_periods is a quarter of the window so the first weeks of an export
+    # still produce a baseline, rather than discarding them entirely.
+    baseline = stress.rolling(
+        f'{cfg.fitness_stress_baseline_days}D',
+        min_periods=max(1, cfg.fitness_stress_baseline_days // 4),
+    ).median()
+    return (stress - baseline).dropna()
+
+
+def _stress_deviation(
+    series: pd.DataFrame, wellness: pd.DataFrame | None, cfg: AnalysisConfig
+) -> pd.Series:
+    """Each run's day of ``stress_baseline``, aligned onto the series index."""
+    blank = pd.Series(np.nan, index=series.index, dtype=float)
+    deviations = stress_baseline(wellness, cfg)
+    if deviations is None or deviations.empty:
+        return blank
+    days = pd.to_datetime(series['start_time_local'], errors='coerce').dt.normalize()
+    lookup = deviations.groupby(deviations.index.normalize()).median()
+    return days.map(lookup).astype(float)
 
 
 def _observe(
@@ -138,6 +241,8 @@ def _observe(
         'vdot': float(vdot),
         'hr_frac': float(hr_frac),
         'duration_s': float(duration),
+        'log_duration_s': float(np.log(duration)),
+        'stress_dev': np.nan,  # filled once the whole series is assembled
     }
 
 
@@ -145,6 +250,7 @@ def calibrate(
     series: pd.DataFrame,
     efforts: list[tuple[float, float]],
     cfg: AnalysisConfig = DEFAULTS,
+    paired: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, float | None]:
     """Shift the heart-rate-derived series onto the Daniels axis.
 
@@ -155,19 +261,31 @@ def calibrate(
     shape of the trajectory is what the projection reads, and one anchor point
     cannot justify changing it.
 
-    Both sides are taken at their maximum, because an effort is a *lower bound*
-    on fitness rather than a measurement of it. The best-effort curve contains
-    short windows cut from inside longer efforts — the first minute of a
-    twenty-minute time trial is run at twenty-minute pace — and those imply a
-    far lower VDOT than the athlete owns. Averaging over them drags the whole
-    scale down; taking the best discards them, which is the same reason
-    ``athlete.derive_profile`` maximises rather than averages.
+    **Pair the two sides run by run where the runs are known.** ``paired``
+    carries the whole runs that cleared the maximal gate, with their ids, so
+    each one contributes ``truth - estimate`` for the *same* effort, and the
+    median of those offsets is the shift. This is the honest comparison and it
+    is robust: on a real history the per-run offsets cluster inside about a
+    point of each other, while the two sides' maxima can be fifteen apart
+    because they describe different runs.
+
+    Without ``paired`` the fallback is maximum against maximum, which is what
+    this function did before ids were available. It is only safe on the effort
+    side. An effort is a *lower bound* on fitness rather than a measurement of
+    it — the best-effort curve contains short windows cut from inside longer
+    efforts, and those imply a far lower VDOT than the athlete owns, so taking
+    the best discards them, the same reason ``athlete.derive_profile``
+    maximises. The heart-rate estimate is not a lower bound but a noisy
+    estimate, and the maximum of a noisy estimate is its worst reading, not its
+    best. Pair where you can.
 
     Args:
         series: A ``vdot_series`` frame.
         efforts: ``(distance_m, time_s)`` maximal efforts, from
             ``efforts.maximal_efforts``.
         cfg: Analysis configuration (unused; keeps the metric-module signature).
+        paired: Optional ``efforts.whole_run_maximal_efforts`` frame, whose
+            ``activity_id`` lets each effort be matched to its own estimate.
 
     Returns:
         The shifted series and the offset applied, or the series unchanged and
@@ -184,20 +302,49 @@ def calibrate(
         out.attrs['caveat'] = _UNCALIBRATED_CAVEAT
         return out, None
 
-    observed = float(np.max(series['vdot'].to_numpy(dtype=float)))
-    truths = [zones.vdot_from_effort(d, t) for d, t in efforts if d > 0 and t > 0]
-    if not truths:
-        out = series.copy()
-        out.attrs['confidence'] = 'uncalibrated'
-        out.attrs['caveat'] = _UNCALIBRATED_CAVEAT
-        return out, None
+    delta = _paired_offset(series, paired)
+    if delta is None:
+        observed = float(np.max(series['vdot'].to_numpy(dtype=float)))
+        truths = [zones.vdot_from_effort(d, t) for d, t in efforts if d > 0 and t > 0]
+        if not truths:
+            out = series.copy()
+            out.attrs['confidence'] = 'uncalibrated'
+            out.attrs['caveat'] = _UNCALIBRATED_CAVEAT
+            return out, None
+        delta = float(np.max(truths)) - observed
 
-    delta = float(np.max(truths)) - observed
     out = series.copy()
     out['vdot'] = out['vdot'] + delta
     out.attrs['confidence'] = 'calibrated'
     out.attrs['caveat'] = _CALIBRATED_NOTE
     return out, delta
+
+
+def _paired_offset(
+    series: pd.DataFrame, paired: pd.DataFrame | None
+) -> float | None:
+    """Median ``truth - estimate`` over runs present on both sides, or ``None``."""
+    if paired is None or paired.empty or 'activity_id' not in series.columns:
+        return None
+    needed = {'activity_id', 'distance_m', 'duration_s'}
+    if not needed <= set(paired.columns):
+        return None
+    estimates = (
+        series.assign(activity_id=series['activity_id'].astype(str))
+        .set_index('activity_id')['vdot']
+        .to_dict()
+    )
+    offsets = []
+    for row in paired.itertuples():
+        estimate = estimates.get(str(row.activity_id))
+        if estimate is None or not np.isfinite(estimate):
+            continue
+        if row.distance_m <= 0 or row.duration_s <= 0:
+            continue
+        truth = zones.vdot_from_effort(float(row.distance_m), float(row.duration_s))
+        if np.isfinite(truth):
+            offsets.append(truth - float(estimate))
+    return float(np.median(offsets)) if offsets else None
 
 
 def garmin_crosscheck(

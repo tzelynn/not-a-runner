@@ -462,3 +462,107 @@ def test_a_two_week_break_costs_what_the_literature_says_it_costs():
 
     # Mujika & Padilla: 4-7% of VO2max over two to three weeks off
     assert 3.0 <= lost_pct <= 8.0
+
+
+# --- the personalised layer, end to end -------------------------------------
+
+
+def _curve(ei, v_ref=4.0, durations=(600.0, 1200.0, 1800.0, 3600.0)):
+    """A mean-maximal curve obeying a chosen endurance index exactly."""
+    rows = []
+    for d in durations:
+        speed = v_ref * (1.0 + ei / 100.0 * np.log(d / DEFAULTS.ei_t_mas_s))
+        rows.append(
+            {
+                'duration_s': d,
+                'distance_m': d * speed,
+                'speed_mps': speed,
+                'activity_id': '1',
+                'start_time_local': pd.Timestamp(TODAY),
+                'avg_hr': 185.0,
+                'hr_frac': 0.95,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def test_the_plan_carries_the_three_measurements_the_prediction_rests_on():
+    plan = _plan(curve=_curve(-8.0))
+
+    assert plan.endurance is not None
+    assert plan.durability is not None
+    assert plan.readiness is not None
+    assert plan.prediction.derate is not None
+    assert plan.prediction.raw_time_s is not None
+
+
+def test_an_athlete_who_fades_is_predicted_slower_than_one_who_does_not():
+    # Same history, same fitness, same plan: only the shape of the effort
+    # curve differs. This is the whole point of the endurance profile.
+    fades = _plan(curve=_curve(-9.5))
+    holds = _plan(curve=_curve(-4.5))
+
+    assert fades.prediction.time_s > holds.prediction.time_s
+
+
+def test_the_endurance_index_reaches_the_prediction_and_the_report_fields():
+    plan = _plan(curve=_curve(-9.0))
+
+    assert plan.prediction.endurance is plan.endurance
+    assert plan.prediction.daniels_ei is not None
+    assert plan.endurance.confidence == 'fitted'
+
+
+def test_a_history_of_short_runs_is_penalised_for_a_marathon_not_a_ten_k():
+    short_history = _detail(km=6.0)
+    marathon = _plan(
+        detail=short_history, distance_m=racetime.STANDARD_DISTANCES['marathon']
+    )
+    ten_k = _plan(detail=short_history, distance_m=racetime.STANDARD_DISTANCES['10k'])
+
+    assert marathon.readiness.penalty_pct > 0.0
+    assert ten_k.readiness.penalty_pct == 0.0
+    assert marathon.prediction.derate.readiness_pct > 0.0
+
+
+def test_the_caveats_name_the_measurements_that_could_not_be_made():
+    # No curve at all, so no endurance profile; a history of steady runs with
+    # decoupling, so durability *is* measurable.
+    plan = _plan()
+    joined = ' '.join(plan.caveats)
+
+    assert 'endurance profile' in joined
+    assert "report's own model" in joined
+
+
+def test_readiness_is_the_volume_behind_that_week_not_the_end_of_the_block():
+    # Week one is the same week whatever the race date: the athlete has run
+    # what they have run. A longer block builds to more volume, and if that
+    # volume is what readiness is judged on, a race further away silently makes
+    # today's prediction faster — crediting mileage nobody has run.
+    short_history = _detail(km=6.0)
+    marathon = racetime.STANDARD_DISTANCES['marathon']
+    near = _plan(detail=short_history, distance_m=marathon, race_in_weeks=6)
+    far = _plan(detail=short_history, distance_m=marathon, race_in_weeks=16)
+
+    assert near.weeks[0].volume_km == pytest.approx(far.weeks[0].volume_km)
+    assert near.weeks[0].predicted_s == pytest.approx(
+        far.weeks[0].predicted_s, rel=1e-3
+    )
+
+
+def test_race_week_readiness_reads_the_plans_own_final_weeks():
+    plan = _plan(
+        detail=_detail(km=4.0),
+        distance_m=racetime.STANDARD_DISTANCES['marathon'],
+        race_in_weeks=12,
+    )
+    window = _volumes(plan)[-DEFAULTS.race_volume_window_weeks :]
+
+    assert plan.readiness.weekly_km == pytest.approx(float(np.mean(window)))
+    # And it is the plan's, not the athlete's current mileage — so the report
+    # must not describe it as what they are running now.
+    assert plan.readiness.weekly_km > _volumes(plan)[0]
+    joined = ' '.join(plan.readiness.shortfalls)
+    assert 'You are averaging' not in joined
+    assert 'eight weeks into the race' in joined

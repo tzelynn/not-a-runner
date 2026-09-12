@@ -248,3 +248,131 @@ def test_calibration_ignores_sub_maximal_windows_cut_from_longer_efforts():
 
     assert delta_junk == pytest.approx(delta_clean)
     assert with_junk['vdot'].iloc[0] == pytest.approx(clean['vdot'].iloc[0])
+
+
+def test_pairing_by_run_survives_one_wild_reading_that_max_to_max_does_not():
+    # The heart-rate estimate is a noisy estimate, not a lower bound, so its
+    # maximum is its worst reading. Pairing each effort with its own run's
+    # estimate is immune to that; peak-against-peak is not.
+    runs = [_run(activity_id=str(i), gap_pace_s_per_km=300.0) for i in range(1, 5)]
+    series = fitness.vdot_series(_detail(*runs), PROFILE)
+    typical = float(series['vdot'].median())
+    # one run reads absurdly high, as a real history's does
+    series.loc[series.index[-1], 'vdot'] = typical + 15.0
+
+    paired = pd.DataFrame(
+        {
+            'activity_id': [str(i) for i in range(1, 4)],
+            'distance_m': [10000.0, 10000.0, 10000.0],
+            'duration_s': [2700.0, 2700.0, 2700.0],
+        }
+    )
+    truth = zones.vdot_from_effort(10000.0, 2700.0)
+
+    with_pairs, delta = fitness.calibrate(series, [(10000.0, 2700.0)], DEFAULTS, paired)
+    without, wild_delta = fitness.calibrate(series, [(10000.0, 2700.0)])
+
+    assert delta == pytest.approx(truth - typical, abs=1e-6)
+    assert wild_delta < delta - 10.0
+    assert with_pairs.attrs['confidence'] == 'calibrated'
+    assert float(without['vdot'].median()) < float(with_pairs['vdot'].median()) - 10.0
+
+
+def test_pairing_falls_back_to_the_old_anchor_when_no_run_matches():
+    series = fitness.vdot_series(_detail(), PROFILE)
+    unmatched = pd.DataFrame(
+        {
+            'activity_id': ['not-a-run-in-this-series'],
+            'distance_m': [3000.0],
+            'duration_s': [660.0],
+        }
+    )
+
+    _, delta = fitness.calibrate(series, [(3000.0, 660.0)], DEFAULTS, unmatched)
+
+    assert delta == pytest.approx(
+        zones.vdot_from_effort(3000.0, 660.0) - series['vdot'].max(), abs=1e-6
+    )
+
+
+# --- the observation-condition covariates ----------------------------------
+
+
+def _wellness(days=90, start='2026-01-01', stress=30.0, spike=None):
+    dates = pd.date_range(start, periods=days, freq='D')
+    values = np.full(days, float(stress))
+    if spike is not None:
+        day, level = spike
+        values[day] = level
+    return pd.DataFrame({'date': dates, 'avg_stress': values})
+
+
+def test_every_run_carries_its_duration_as_a_covariate():
+    series = fitness.vdot_series(_detail(_run(duration_s=3600.0)), PROFILE)
+
+    assert series['log_duration_s'].iloc[0] == pytest.approx(np.log(3600.0))
+
+
+def test_stress_is_a_deviation_from_the_athletes_own_baseline_not_a_level():
+    # The absolute value of a proprietary stress score means nothing; being
+    # more loaded than usual does.
+    calm = fitness.stress_baseline(_wellness(stress=20.0))
+    busy = fitness.stress_baseline(_wellness(stress=60.0))
+
+    assert calm is not None and busy is not None
+    assert calm.abs().max() == pytest.approx(0.0)
+    assert busy.abs().max() == pytest.approx(0.0)
+
+
+def test_a_stressed_day_shows_up_as_a_positive_deviation():
+    deviations = fitness.stress_baseline(_wellness(spike=(60, 75.0)))
+
+    assert deviations.loc[pd.Timestamp('2026-03-02')] > 40.0
+
+
+def test_the_run_picks_up_its_own_days_stress():
+    detail = _detail(_run(start_time_local=pd.Timestamp('2026-03-02 07:00:00')))
+    series = fitness.vdot_series(
+        detail, PROFILE, DEFAULTS, _wellness(spike=(60, 75.0))
+    )
+
+    assert series['stress_dev'].iloc[0] > 40.0
+
+
+def test_no_wellness_leaves_stress_unknown_rather_than_zero():
+    # Zero would claim a typical day. Unknown is what it is, and the
+    # projection drops the covariate rather than inventing one.
+    series = fitness.vdot_series(_detail(), PROFILE)
+
+    assert series['stress_dev'].isna().all()
+
+
+def test_too_little_wellness_to_establish_a_baseline_is_refused():
+    assert fitness.stress_baseline(_wellness(days=10)) is None
+    assert fitness.stress_baseline(pd.DataFrame()) is None
+    assert fitness.stress_baseline(None) is None
+
+
+def test_wellness_without_a_stress_column_is_refused():
+    frame = pd.DataFrame({'date': pd.date_range('2026-01-01', periods=90)})
+    assert fitness.stress_baseline(frame) is None
+
+
+def test_the_series_columns_are_stable_with_and_without_wellness():
+    bare = fitness.vdot_series(_detail(), PROFILE)
+    fed = fitness.vdot_series(_detail(), PROFILE, DEFAULTS, _wellness())
+
+    assert list(bare.columns) == fitness.VDOT_SERIES_COLUMNS
+    assert list(fed.columns) == fitness.VDOT_SERIES_COLUMNS
+
+
+def test_every_covariate_declares_the_direction_its_mechanism_allows():
+    # A covariate free to move either way absorbs the fitness signal instead
+    # of the bias it was added for. Every one of them must be constrained.
+    for name in DEFAULTS.fitness_covariates:
+        assert name in fitness.COVARIATE_DIRECTIONS, name
+        assert fitness.COVARIATE_DIRECTIONS[name] in (-1, 0, +1)
+    # and the two that bias the estimate low really are marked as such
+    assert fitness.COVARIATE_DIRECTIONS['log_duration_s'] == -1
+    assert fitness.COVARIATE_DIRECTIONS['stress_dev'] == -1
+    assert fitness.COVARIATE_DIRECTIONS['hr_frac'] == +1

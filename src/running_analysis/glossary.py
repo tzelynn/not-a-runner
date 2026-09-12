@@ -677,11 +677,15 @@ TERMS: dict[str, Term] = dict(
                 ),
                 definition=(
                     'An 80% interval built from three separate uncertainties: '
-                    'how well the fitness model fitted your own history, how '
-                    'far ahead the race is, and how much the four prediction '
-                    'models disagree with each other. A wide band is not a '
-                    'failure of the report — it is the honest width of what '
-                    'training data can tell you about a race you have not run.'
+                    'how precisely your own history pins down your current '
+                    'fitness, how far ahead the race is, and how much the '
+                    'prediction models disagree by more than their own error '
+                    'bars account for. Each is counted once and they are '
+                    'combined in quadrature, because they are independent and '
+                    'will not all land the same way at once. A wide band is '
+                    'not a failure of the report — it is the honest width of '
+                    'what training data can tell you about a race you have '
+                    'not run.'
                 ),
                 direction='neither',
                 improve=(
@@ -761,6 +765,129 @@ TERMS: dict[str, Term] = dict(
                     'average.'
                 ),
                 source='Riegel 1981, American Scientist 69(3):285-290.',
+            )
+        ),
+        _t(
+            Term(
+                key='endurance_index',
+                name='Endurance index',
+                unit='%MAS per e-fold',
+                short=(
+                    'How much speed you lose each time the effort gets e times '
+                    'longer. Nearer zero is more endurance.'
+                ),
+                definition=(
+                    'The slope of your own sustainable speed against the '
+                    'logarithm of duration, fitted to your best efforts of ten '
+                    'minutes and up. It is the thing a VDOT calculator cannot '
+                    'know: two runners with the same five-minute speed can be '
+                    'minutes apart over a half marathon because one fades '
+                    'twice as fast as the other. A steeper index is why your '
+                    'racing may be closer to your hard training than the '
+                    'tables expect.'
+                ),
+                direction='higher',
+                improve=(
+                    'It responds to the volume and the long run rather than to '
+                    'speed work — the same training that lifts the fraction of '
+                    'your maximum you can hold at threshold, which it '
+                    'correlates with at r = 0.85. It moves over blocks, not '
+                    'weeks.'
+                ),
+                improve_source=(
+                    'Peronnet, Thibault, Rhodes & McKenzie 1987, Med Sci '
+                    'Sports Exerc 19(6):610-615.'
+                ),
+                reference=(
+                    '-4.07 to -9.96 across 18 male marathon runners; '
+                    '-6.40 ± 1.50 is the average.'
+                ),
+                source=(
+                    'Peronnet & Thibault 1989, J Appl Physiol 67(1):453-465; '
+                    'range from Peronnet et al. 1987, Med Sci Sports Exerc '
+                    '19(6):610-615.'
+                ),
+            )
+        ),
+        _t(
+            Term(
+                key='durability',
+                name='Durability',
+                unit='% of race pace',
+                short=(
+                    'How well you hold together late in a long effort, read '
+                    'off the decoupling in your own long runs.'
+                ),
+                definition=(
+                    'The determinants of endurance are not fixed during a '
+                    'race: after two hours of running, measured VO₂peak falls '
+                    'about 7%, threshold speed about 7% and economy worsens '
+                    'about 6% — but the individual range is 0 to 16%. This '
+                    'report reads your own place in that range from the '
+                    'heart-rate decoupling of your long runs and prices the '
+                    'difference from typical into the predicted time. It is a '
+                    'difference, not the whole decline: the race-fitted models '
+                    'already contain the typical one.'
+                ),
+                direction='lower',
+                improve=(
+                    'Long runs, and weekly volume behind them, are what move '
+                    'it; so does practising fuelling, because part of the late '
+                    'decline is substrate rather than fitness. Judge it on the '
+                    'median of several long runs, never on one hot day.'
+                ),
+                improve_source=(
+                    'Jones 2024, J Physiol 602(17):4113-4128.'
+                ),
+                reference=(
+                    'Long-run decoupling under 5% is good; the published '
+                    'two-hour decline is 0-16% between athletes.'
+                ),
+                source=(
+                    'Zanini, Folland & Blagrove 2025, Scand J Med Sci Sports '
+                    '35(5):e70076; Nuuttila et al. 2024, Eur J Appl Physiol '
+                    '125(3):697-705; Jones 2024, J Physiol 602(17):4113-4128.'
+                ),
+            )
+        ),
+        _t(
+            Term(
+                key='race_readiness',
+                name='Race readiness',
+                unit='% of race pace',
+                short=(
+                    'Whether your weekly volume and longest run support the '
+                    'distance, independently of how fast you are.'
+                ),
+                definition=(
+                    'Training volume predicts race time over and above any '
+                    'pace-based model — adding weekly mileage to Riegel cut '
+                    'the squared prediction error by 40% across 2,303 runners. '
+                    'Under 40 km a week, or a longest run under 60% of the '
+                    'race, each carries a penalty here, scaled by how far '
+                    'short it falls. Below about an hour of racing there is no '
+                    'penalty at all: a 10k is limited by what you can hold, '
+                    'not by how far you have run.'
+                ),
+                direction='lower',
+                improve=(
+                    'Only one thing moves it: more weeks at more volume, with '
+                    'a long run that grows toward the distance. It is the '
+                    'slowest of the adjustments to change and the most '
+                    'reliable once changed.'
+                ),
+                improve_source=(
+                    'van Poppel et al., training volume and longest endurance '
+                    'run vs (half-)marathon performance, PMC7496388.'
+                ),
+                reference=(
+                    'Under 40 km/week, or a longest run under 25 km for a '
+                    'marathon, is associated with a slower finish.'
+                ),
+                source=(
+                    'Vickers & Vertosick 2016, BMC Sports Sci Med Rehabil '
+                    '8:26; van Poppel et al., PMC7496388.'
+                ),
             )
         ),
         _t(

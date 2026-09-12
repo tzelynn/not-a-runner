@@ -8,7 +8,7 @@ from running_analysis import glossary, race_html, raceplan, racetime, reports
 from running_analysis.config import DEFAULTS
 
 sys.path.insert(0, str(__import__('pathlib').Path(__file__).parent))
-from test_raceplan import PROFILE, TODAY, _detail, _window  # noqa: E402
+from test_raceplan import PROFILE, TODAY, _curve, _detail, _window  # noqa: E402
 
 
 def _plan(**kw):
@@ -243,3 +243,62 @@ def test_a_predicted_race_time_is_not_given_an_invented_percentile():
     from running_analysis import norms
 
     assert 'race_prediction' in norms.unbenchmarked_metrics()
+
+
+# --- why this is not the calculator time ------------------------------------
+
+
+def test_both_reports_explain_why_this_is_not_the_calculator_time(tmp_path):
+    html, md, _, _ = _write(tmp_path, curve=_curve(-9.0))
+
+    assert 'Why this is not the calculator time' in html
+    assert 'Why This Is Not The Calculator Time' in md
+    for text in (html, md):
+        assert 'endurance index' in text.lower()
+        assert 'durability' in text.lower()
+        assert 'readiness' in text.lower()
+
+
+def test_the_card_sits_above_the_block_because_it_changes_the_decision(tmp_path):
+    html, md, _, _ = _write(tmp_path, curve=_curve(-9.0))
+
+    assert html.index('Why this is not the calculator time') < html.index('The block')
+    assert md.index('Why This Is Not The Calculator Time') < md.index('## The Block')
+
+
+def test_the_report_says_what_the_table_assumes_and_what_you_are(tmp_path):
+    _, md, _, _ = _write(tmp_path, curve=_curve(-9.0))
+
+    assert 'the tables assume' in md
+    assert 'per e-fold of duration' in md
+
+
+def test_the_adjustment_is_never_printed_without_its_components(tmp_path):
+    _, md, _, _ = _write(tmp_path, curve=_curve(-9.0))
+
+    assert 'Durability adjustment' in md
+    assert 'Readiness adjustment' in md
+    assert 'Total adjustment' in md
+
+
+def test_the_report_names_the_coefficients_as_its_own_model_not_a_fitted_one(tmp_path):
+    html, md, _, _ = _write(tmp_path, curve=_curve(-9.0))
+
+    for text in (html, md):
+        assert "report's own model" in text or 'report&#x27;s own model' in text
+
+
+def test_every_model_says_how_far_it_had_to_extrapolate(tmp_path):
+    html, md, _, _ = _write(tmp_path, curve=_curve(-9.0))
+
+    for text in (html, md):
+        assert 'Extrapolates from' in text
+        assert 'out, log scale' in text
+
+
+def test_the_new_terms_are_all_in_the_glossary(tmp_path):
+    _, md, _, _ = _write(tmp_path, curve=_curve(-9.0))
+
+    for key in ('endurance_index', 'durability', 'race_readiness'):
+        assert glossary.term(key) is not None
+        assert glossary.term(key).name in md

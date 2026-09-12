@@ -10,6 +10,21 @@ heart rate so a fast downhill kilometre is not mistaken for a maximal one.
 Windows are located by elapsed time, not by row count: streams are exported at
 full resolution but are not guaranteed evenly sampled, and a fixed row offset
 would silently read a different duration on a 10-second-sampled file.
+
+Two gates decide whether a window counts as maximal, and both matter:
+
+* **It has to be a run.** ``loaders.iter_streams`` yields every stream file in
+  the export, including the rides and swims ``loaders.load_activities`` filters
+  out. A ride sits on this curve at four or five metres per second and makes
+  every model downstream — Riegel, critical speed, the endurance profile —
+  answer about a bike. Only streams belonging to a row of the activity frame
+  are read.
+* **The heart-rate bar has to move with duration.** Nobody holds 90% of heart-
+  rate reserve for two and a half hours, so a flat bar silently defines a
+  maximal effort as a short one and throws away the athlete's best evidence —
+  the long race-pace efforts that are the whole point of anchoring a race
+  prediction. ``maximal_hr_frac`` scales the bar with Daniels' own
+  %VO2max-versus-duration curve instead.
 """
 
 from __future__ import annotations
@@ -17,6 +32,7 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 
+from . import zones
 from .athlete import AthleteProfile
 from .config import DEFAULTS, AnalysisConfig
 
@@ -91,7 +107,10 @@ def mean_maximal_curve(
     Args:
         streams_by_id: Activity id -> stream frame, as ``loaders.iter_streams``
             yields them.
-        activities: Activity summary frame, read only for ``start_time_local``.
+        activities: Activity summary frame. Read for ``start_time_local``, and
+            as the list of which streams are runs at all — a stream with no row
+            here is a ride or a swim and is skipped. An empty frame disables
+            that filter rather than discarding everything.
         profile: Athlete profile; supplies the HR-reserve bounds. Without them
             ``hr_frac`` is ``None`` for every row and nothing is ever gated in
             as maximal.
@@ -105,9 +124,14 @@ def mean_maximal_curve(
     """
     starts = _start_times(activities)
     reserve = _reserve(profile)
+    known = set(starts)
 
     best: dict[float, dict] = {}
     for activity_id, stream in streams_by_id.items():
+        if known and str(activity_id) not in known:
+            # a ride or a swim: its stream is in the export, its summary row is
+            # not, and its speed would define this athlete's whole curve
+            continue
         arrays = _usable(stream)
         if arrays is None:
             continue
@@ -139,6 +163,69 @@ def mean_maximal_curve(
     return pd.DataFrame(rows, columns=MMP_COLUMNS)
 
 
+def maximal_hr_frac(duration_s: float, cfg: AnalysisConfig = DEFAULTS) -> float:
+    """The heart-rate-reserve fraction a *maximal* effort of this length runs at.
+
+    A flat bar is the wrong shape. Daniels' own oxygen-cost curve says a
+    maximal effort is at or above 100% of VO2max for anything under about
+    eleven minutes, but only 89% of it at an hour and 82% at two and a half;
+    %HR reserve is equivalent to %VO2 reserve (Swain & Leutholtz 1997), so the
+    heart-rate bar has to fall the same way. Held flat at 90%, the gate defines
+    "maximal" as "short", throws away every long race-pace effort in the
+    history, and leaves a race prediction anchored on an interval — which is
+    the opposite of what anchoring is for.
+
+    The bar is therefore ``cfg.race_maximal_hr_frac`` scaled by
+    ``pct_vo2max_at_time`` relative to its value at ``cfg.race_maximal_ref_s``.
+    Below the reference the curve is already at its ceiling, so the bar is
+    exactly the flat one it always was; above it the bar falls with the
+    physiology. It never falls below ``cfg.race_maximal_hr_frac_floor``: an
+    effort that easy is not maximal at any duration.
+
+    Args:
+        duration_s: Length of the effort in seconds.
+        cfg: Analysis configuration.
+
+    Returns:
+        The heart-rate-reserve fraction to gate at.
+    """
+    if duration_s is None or not np.isfinite(duration_s) or duration_s <= 0:
+        return float(cfg.race_maximal_hr_frac)
+    reference = min(1.0, zones.pct_vo2max_at_time(cfg.race_maximal_ref_s / 60.0))
+    if reference <= 0:
+        return float(cfg.race_maximal_hr_frac)
+    pct = min(1.0, zones.pct_vo2max_at_time(float(duration_s) / 60.0))
+    bar = cfg.race_maximal_hr_frac * pct / reference
+    return float(np.clip(bar, cfg.race_maximal_hr_frac_floor, 1.0))
+
+
+def gate_maximal(
+    frame: pd.DataFrame,
+    cfg: AnalysisConfig = DEFAULTS,
+    duration_column: str = 'duration_s',
+) -> pd.DataFrame:
+    """Rows whose ``hr_frac`` clears the bar for their own duration.
+
+    Args:
+        frame: Any frame carrying ``hr_frac`` and a duration column.
+        cfg: Analysis configuration.
+        duration_column: Which column holds the effort duration in seconds.
+
+    Returns:
+        The subset that counts as maximal. Empty when nothing does, and empty
+        when the frame carries no heart rate — without it there is no way to
+        tell a maximal effort from a downhill one.
+    """
+    if frame is None or frame.empty:
+        return frame
+    if 'hr_frac' not in frame.columns or duration_column not in frame.columns:
+        return frame.iloc[0:0]
+    hr_frac = pd.to_numeric(frame['hr_frac'], errors='coerce')
+    durations = pd.to_numeric(frame[duration_column], errors='coerce')
+    bars = durations.map(lambda t: maximal_hr_frac(t, cfg))
+    return frame[hr_frac.notna() & durations.notna() & (hr_frac >= bars)]
+
+
 def maximal_efforts(
     curve: pd.DataFrame,
     cfg: AnalysisConfig = DEFAULTS,
@@ -158,7 +245,7 @@ def maximal_efforts(
 
     Args:
         curve: A ``mean_maximal_curve`` frame.
-        cfg: Analysis configuration; ``race_maximal_hr_frac`` is the gate.
+        cfg: Analysis configuration; ``maximal_hr_frac`` supplies the gate.
         activities: Optional activity frame, to add whole runs as candidates.
         profile: Athlete profile; required to gate the whole runs on HR.
 
@@ -170,8 +257,7 @@ def maximal_efforts(
     """
     out = []
     if curve is not None and not curve.empty and 'hr_frac' in curve.columns:
-        gated = curve[curve['hr_frac'].notna()]
-        gated = gated[gated['hr_frac'] >= cfg.race_maximal_hr_frac]
+        gated = gate_maximal(curve, cfg)
         out += [
             (float(row.distance_m), float(row.duration_s))
             for row in gated.itertuples()
@@ -181,25 +267,57 @@ def maximal_efforts(
     return out
 
 
+WHOLE_RUN_COLUMNS = ['activity_id', 'distance_m', 'duration_s', 'hr_frac']
+
+
+def whole_run_maximal_efforts(
+    activities: pd.DataFrame | None,
+    profile: AthleteProfile | None,
+    cfg: AnalysisConfig = DEFAULTS,
+) -> pd.DataFrame:
+    """Whole runs whose average heart rate clears the maximal gate, with ids.
+
+    The id is what makes these pairable with a per-run frame. A window cut out
+    of a run is not: the window is faster than the run it came from, so
+    comparing it with anything computed over the whole run compares two
+    different efforts. ``fitness.calibrate`` needs the pairing, so it needs
+    these rather than the flat ``maximal_efforts`` list.
+
+    Args:
+        activities: Activity frame.
+        profile: Athlete profile; supplies the HR-reserve bounds.
+        cfg: Analysis configuration.
+
+    Returns:
+        A frame of ``WHOLE_RUN_COLUMNS``, empty when nothing qualifies.
+    """
+    reserve = _reserve(profile)
+    empty = pd.DataFrame(columns=WHOLE_RUN_COLUMNS)
+    if activities is None or activities.empty or reserve is None:
+        return empty
+    needed = {'activity_id', 'distance_m', 'duration_s', 'avg_hr'}
+    if not needed <= set(activities.columns):
+        return empty
+    frame = activities.dropna(subset=list(needed)).copy()
+    frame['hr_frac'] = (frame['avg_hr'] - float(profile.hr_rest)) / reserve
+    frame = gate_maximal(frame, cfg)
+    frame = frame[(frame['distance_m'] > 0) & (frame['duration_s'] > 0)]
+    if frame.empty:
+        return empty
+    out = frame[['activity_id', 'distance_m', 'duration_s', 'hr_frac']].copy()
+    out['activity_id'] = out['activity_id'].astype(str)
+    return out.reset_index(drop=True)
+
+
 def _whole_run_efforts(
     activities: pd.DataFrame | None,
     profile: AthleteProfile | None,
     cfg: AnalysisConfig,
 ) -> list[tuple[float, float]]:
     """Whole runs whose average heart rate clears the maximal gate."""
-    reserve = _reserve(profile)
-    if activities is None or activities.empty or reserve is None:
-        return []
-    needed = {'distance_m', 'duration_s', 'avg_hr'}
-    if not needed <= set(activities.columns):
-        return []
-    frame = activities.dropna(subset=list(needed))
-    hr_frac = (frame['avg_hr'] - float(profile.hr_rest)) / reserve
-    frame = frame[hr_frac >= cfg.race_maximal_hr_frac]
+    frame = whole_run_maximal_efforts(activities, profile, cfg)
     return [
-        (float(row.distance_m), float(row.duration_s))
-        for row in frame.itertuples()
-        if row.distance_m > 0 and row.duration_s > 0
+        (float(row.distance_m), float(row.duration_s)) for row in frame.itertuples()
     ]
 
 

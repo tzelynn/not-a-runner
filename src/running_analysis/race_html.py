@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from . import endurance as endurance_mod
 from . import formatting as fmt
 from . import glossary
 from . import svgcharts as sc
@@ -42,6 +43,7 @@ def render_race_report(bundle: dict) -> str:
         if plan is None
         else [
             _headline(plan),
+            _why_not_calculator(plan),
             _goal(plan),
             _weeks(plan),
             _block(plan),
@@ -138,6 +140,145 @@ def _headline(plan) -> str:
         'block below as written.',
         f'<div class="tiles">{tiles}</div>{band}{caveat}',
     )
+
+
+def _why_not_calculator(plan) -> str:
+    """The three personalised adjustments, and what each one moved.
+
+    Placed second, directly under the headline, because it is what changes the
+    decision: a runner who has been told a faster number by a VDOT calculator
+    needs to see which of their own measurements disagrees with it, not to find
+    that buried under the block.
+    """
+    prediction = plan.prediction
+    if prediction is None:
+        return ''
+    derate = prediction.derate
+    endurance = plan.endurance
+    moved_s = (
+        prediction.time_s - prediction.raw_time_s
+        if prediction.raw_time_s is not None
+        else None
+    )
+
+    tiles = ''.join(
+        [
+            tile(
+                'Your endurance index',
+                fmt.fmt_num(endurance.ei, 1) if endurance else fmt.MISSING,
+                f'the tables assume {fmt.fmt_num(prediction.daniels_ei, 1)}',
+                key='endurance_index',
+            ),
+            tile(
+                'Long-run durability',
+                fmt.fmt_pct(plan.durability.decoupling_pct, 1)
+                if plan.durability and plan.durability.decoupling_pct is not None
+                else fmt.MISSING,
+                'decoupling; under 5% is good',
+                key='durability',
+            ),
+            tile(
+                'Readiness penalty',
+                fmt.fmt_pct(derate.readiness_pct, 1) if derate else fmt.MISSING,
+                'from volume and long run',
+                key='race_readiness',
+            ),
+            tile(
+                'Total adjustment',
+                fmt.fmt_duration(abs(moved_s)) if moved_s is not None else fmt.MISSING,
+                _moved_word(moved_s),
+            ),
+        ]
+    )
+
+    rows = []
+    if endurance is not None:
+        rows.append(
+            [
+                _glossed_cell('Endurance profile', 'endurance_index'),
+                esc(endurance_mod.endurance_verdict(endurance, prediction.daniels_ei)),
+                esc(
+                    f'fitted from {endurance.n_points} efforts'
+                    if endurance.n_points
+                    else 'published average'
+                ),
+            ]
+        )
+    if plan.durability is not None:
+        rows.append(
+            [
+                _glossed_cell('Durability', 'durability'),
+                esc(_durability_sentence(plan.durability, derate)),
+                esc(
+                    f'{plan.durability.n_long_runs} long runs'
+                    if plan.durability.confidence == 'measured'
+                    else 'not measured'
+                ),
+            ]
+        )
+    if plan.readiness is not None:
+        rows.append(
+            [
+                _glossed_cell('Readiness', 'race_readiness'),
+                esc(_readiness_sentence(plan.readiness)),
+                esc(f'{plan.readiness.penalty_pct:+.1f}%'),
+            ]
+        )
+
+    body = f'<div class="tiles">{tiles}</div>' + table(
+        ['What was measured', 'What it says', 'Evidence'], rows
+    )
+    if derate is not None and derate.reasons:
+        body += '<ul>' + ''.join(f'<li>{esc(r)}</li>' for r in derate.reasons) + '</ul>'
+    body += (
+        '<p class="blurb">A VDOT calculator answers with one number for every '
+        'runner at your fitness. These three are yours, measured from your own '
+        'runs, and they are the difference between that answer and this one. '
+        'The magnitudes they are sized against are published; the coefficients '
+        'turning them into a percentage of race pace are this report\'s own '
+        'model, not a fitted one.</p>'
+    )
+    return card(
+        'Why this is not the calculator time',
+        'What your own data says that a one-number model cannot.',
+        body,
+    )
+
+
+def _moved_word(moved_s: float | None) -> str:
+    if moved_s is None or abs(moved_s) < 1.0:
+        return 'nothing to adjust'
+    return 'added to the prediction' if moved_s > 0 else 'taken off the prediction'
+
+
+def _glossed_cell(label: str, key: str) -> str:
+    gloss = glossary.short(key)
+    return f'<span class="term" title="{esc(gloss)}">{esc(label)}</span>'
+
+
+def _durability_sentence(durability, derate) -> str:
+    if durability.confidence != 'measured':
+        return (
+            'Not enough long runs with a usable decoupling reading to measure '
+            'how you hold up late in a race, so no adjustment was made. Over a '
+            'long race this is the adjustment that matters most.'
+        )
+    verdict = 'better' if durability.excess_pct < 0 else 'worse'
+    moved = derate.durability_pct if derate else 0.0
+    return (
+        f'Your long runs decouple at {durability.decoupling_pct:.1f}%, '
+        f'{abs(durability.excess_pct):.1f} points {verdict} than the 5% that '
+        f'reads as good — worth {moved:+.1f}% over this distance.'
+    )
+
+
+def _readiness_sentence(readiness) -> str:
+    if not readiness.shortfalls:
+        return (
+            'The weekly volume and longest run the block builds to both '
+            'support the distance, so nothing was added for readiness.'
+        )
+    return ' '.join(readiness.shortfalls)
 
 
 def _goal(plan) -> str:
@@ -335,6 +476,7 @@ def _models(plan) -> str:
                     esc(member.name),
                     f'<em>{esc(member.unavailable_reason)}</em>',
                     fmt.MISSING,
+                    fmt.MISSING,
                     esc(member.source),
                 ]
             )
@@ -344,19 +486,37 @@ def _models(plan) -> str:
                     esc(member.name),
                     fmt.fmt_duration(member.time_s),
                     f'±{fmt.fmt_duration(member.sigma_s)}',
+                    esc(_reach(member)),
                     esc(member.source),
                 ]
             )
     return card(
         'How this was predicted',
-        'Four published models, each computed where it applies. They are '
-        'combined by how confident each one is, and how much they disagree '
-        'widens the range.',
-        table(['Model', 'Predicts', 'Its own error', 'Source'], rows),
+        'Five published models, each computed where it applies. They are '
+        'combined by how confident each one is, and a model asked to reach a '
+        'long way past the effort it stands on is trusted less than one that '
+        'is not. Two of them re-price the same estimate rather than offering a '
+        'second opinion, so they are pooled into one vote first. Only the '
+        'disagreement their own error bars do not already account for widens '
+        'the range.',
+        table(
+            ['Model', 'Predicts', 'Its own error', 'Extrapolates from', 'Source'],
+            rows,
+        ),
         collapsed=True,
         hint=f'{sum(1 for m in prediction.members if m.time_s)} of '
         f'{len(prediction.members)} usable',
     )
+
+
+def _reach(member) -> str:
+    """How far a member had to extrapolate, in words."""
+    if not member.anchor_s:
+        return 'fitted at this distance'
+    anchor = fmt.fmt_duration(member.anchor_s)
+    if member.extrapolation is None:
+        return anchor
+    return f'{anchor} ({member.extrapolation:.1f}x out, log scale)'
 
 
 def _glossary() -> str:

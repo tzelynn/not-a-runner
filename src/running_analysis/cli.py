@@ -387,6 +387,7 @@ def run_race(
                 curve=curve,
                 cs_fit=cs_fit,
                 activities=activities,
+                wellness=wellness,
                 distance_label=distance_label,
                 cfg=cfg,
             )

@@ -250,3 +250,76 @@ def test_whole_runs_need_a_profile_to_be_gated():
     )
     empty = efforts.mean_maximal_curve({}, activities, bare)
     assert efforts.maximal_efforts(empty, DEFAULTS, activities, bare) == []
+
+
+# --- the two gates: what counts as a run, and what counts as maximal --------
+
+
+def test_a_stream_with_no_activity_row_is_not_on_the_curve():
+    # loaders.iter_streams yields every stream file in the export, rides
+    # included. A ride at 8 m/s would define this athlete's whole curve.
+    streams = {
+        '1': _with_surge(hr=(150, 185)),
+        'ride': _stream(1800, np.full(1800, 8.0), np.full(1800, 120.0)),
+    }
+    curve = efforts.mean_maximal_curve(streams, _activities(), PROFILE)
+
+    assert set(curve['activity_id']) == {'1'}
+    assert curve['speed_mps'].max() < 8.0
+
+
+def test_an_empty_activity_frame_does_not_discard_every_stream():
+    streams = {'1': _with_surge(hr=(150, 185))}
+    curve = efforts.mean_maximal_curve(streams, pd.DataFrame(), PROFILE)
+
+    assert not curve.empty
+
+
+def test_the_maximal_bar_falls_with_duration_and_holds_below_the_reference():
+    short = efforts.maximal_hr_frac(120.0)
+    reference = efforts.maximal_hr_frac(DEFAULTS.race_maximal_ref_s)
+    hour = efforts.maximal_hr_frac(3600.0)
+    long = efforts.maximal_hr_frac(9600.0)
+
+    # below the reference Daniels' curve is already at its ceiling, so the bar
+    # is exactly the flat one it always was
+    assert short == pytest.approx(DEFAULTS.race_maximal_hr_frac)
+    assert reference == pytest.approx(DEFAULTS.race_maximal_hr_frac)
+    assert hour < reference
+    assert long < hour
+    assert long >= DEFAULTS.race_maximal_hr_frac_floor
+
+
+def test_a_long_race_pace_effort_counts_as_maximal_and_an_easy_one_does_not():
+    frame = pd.DataFrame(
+        {
+            'duration_s': [9600.0, 9600.0, 600.0],
+            'hr_frac': [0.84, 0.62, 0.84],
+        }
+    )
+    gated = efforts.gate_maximal(frame)
+
+    # 84% of reserve for two and a half hours is a race; for ten minutes it is
+    # not, and 62% is not maximal at any length
+    assert list(gated.index) == [0]
+
+
+def test_a_frame_with_no_heart_rate_gates_nothing_in():
+    frame = pd.DataFrame({'duration_s': [600.0, 3600.0]})
+
+    assert efforts.gate_maximal(frame).empty
+
+
+def test_whole_run_efforts_carry_the_id_that_makes_them_pairable():
+    activities = pd.DataFrame(
+        {
+            'activity_id': ['a', 'b'],
+            'distance_m': [21097.5, 10000.0],
+            'duration_s': [9000.0, 3000.0],
+            'avg_hr': [172.0, 120.0],
+        }
+    )
+    rows = efforts.whole_run_maximal_efforts(activities, PROFILE)
+
+    assert list(rows['activity_id']) == ['a']
+    assert set(efforts.WHOLE_RUN_COLUMNS) <= set(rows.columns)

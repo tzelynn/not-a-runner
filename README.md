@@ -136,7 +136,7 @@ Written by `race` only, alongside the above:
 
 | File | Contents |
 |------|----------|
-| `race_report.html` | **The race report.** Predicted finish time with its range, whether your goal is on and what would change it, the week-by-week route to race day with a projection fan chart — then, folded away, the block week by week with paces, the four models behind the prediction, the glossary and the caveats |
+| `race_report.html` | **The race report.** Predicted finish time with its range, why it is not the time a VDOT calculator gives — your endurance index against the one the tables assume, your measured durability, and what your volume and longest run support — whether your goal is on and what would change it, the week-by-week route to race day with a projection fan chart — then, folded away, the block week by week with paces, the five models behind the prediction with how far each had to extrapolate, the glossary and the caveats |
 | `race_report.md` | The plain-text twin |
 | `race_projection.csv` | Per week: phase, volume, easy/quality split, planned TRIMP, projected fitness with its band, and the predicted time with its range |
 | `race_block.csv` | Per week: every session, how many, and what to run it at |
@@ -209,14 +209,39 @@ forward over it. Change the plan and the predicted time changes. Sessions are
 priced in the pace zones of the fitness each week is projected to have, not the
 fitness you have today.
 
-The predicted time itself comes from four published models rather than one,
+The predicted time itself comes from five published models rather than one,
 because no single one is trustworthy across the range: Daniels' VDOT tables,
-a Riegel extrapolation off your own best maximal effort with the exponent
-fitted to your own fade, a critical-speed fit where the distance is short
-enough for one, and — for the marathon — Tanda's regression on training volume
-and pace. They're combined by how confident each is, and how much they disagree
-widens the reported range. Every model that couldn't be used says why, in the
-report, rather than quietly vanishing.
+the same answer re-priced with your own fall-off with duration, a Riegel
+extrapolation off your best maximal effort with the exponent fitted to your own
+fade, a critical-speed fit where the distance is short enough for one, and —
+for the marathon — Tanda's regression on training volume and pace. They're
+combined by how confident each is, and how much they disagree widens the
+reported range. A model asked to reach a long way past the effort it stands on
+is trusted less than one that isn't, and each says how far it reached. Every
+model that couldn't be used says why, in the report, rather than quietly
+vanishing.
+
+Then the report answers the question a calculator can't: **why this is not the
+time the calculator gave you.** A VDOT table is a one-parameter model — one
+number fixes your predicted time at every distance, through a fall-off with
+duration that is a population average. The published spread in that fall-off is
+wide (−4.07 to −9.96 %MAS per e-fold of duration, mean −6.40), and over the
+distance from a seven-minute effort to a half marathon it is worth around 9% of
+race pace. So the report fits *your* fall-off to *your* best-effort curve,
+controlling for how hard each of those efforts was run, and says where it puts
+you against the table's assumption.
+
+Two more things no pace model can see are measured the same way. **Durability**
+— after two hours of running, measured VO₂peak falls about 7% and threshold
+speed about 7%, but the individual range is 0 to 16% — is read off the
+heart-rate decoupling of your own long runs, and only your *departure* from
+typical is priced in, because the race-fitted models already contain the typical
+decline. **Readiness** prices weekly volume and longest run against the
+distance, because training volume predicts race time over and above any
+pace-based model. Both are reported with their components and their arithmetic,
+never as a single unexplained adjustment, and the report says plainly that the
+coefficients converting them into race pace are its own model rather than a
+fitted one.
 
 Recent runs are read rather than tabulated. Each one is named by session type
 (easy, long easy, steady, hard), judged against what that kind of session asks
@@ -264,6 +289,22 @@ tier alongside the data:
 - **A predicted race time gets no percentile.** Age-graded tables exist, but
   none is shipped here, so it gets the glossary's interpretation instead of an
   invented placement.
+- **Your endurance index carries its own tier.** `fitted` means it came from
+  your own efforts; `weak` means there were barely enough of them and it is
+  mostly the published average; `prior` means there were none long enough and
+  the published average is all you get, in which case the endurance-corrected
+  model reports itself unavailable rather than repeating Daniels' answer under a
+  different name.
+- **Durability and readiness are this report's own model.** The magnitudes they
+  are sized against are published — Zanini 2025 and Nuuttila 2024 for the
+  late-race decline, van Poppel et al. and Vickers & Vertosick 2016 for volume —
+  but the coefficients turning them into a percentage of race pace are a
+  modelling choice, not a fitted one. The report says so every time it prints
+  them, and the total is capped at 12% either way.
+- **Durability is not measured without long runs.** Fewer than three runs of an
+  hour or more with a usable decoupling reading and no durability adjustment is
+  made at all — which the caveats name, because over a long race that is the
+  adjustment that matters most.
 - **Race predictions assume a flat course in temperate conditions.** Course
   profile isn't in the export and isn't modelled; `--race-temp-c` adjusts for
   heat if you know it.
