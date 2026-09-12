@@ -1,9 +1,10 @@
 # not-a-runner
 
-One installable distribution, two packages:
+One installable distribution, three packages:
 
 | Package | Command | What it does |
 |---------|---------|--------------|
+| `runner_app` | `not-a-runner` | **The app.** A private, local-first front end for the other two: one page that syncs, analyses, projects a race and opens the reports. It listens on `127.0.0.1` only — nothing is uploaded, and your Garmin password goes to your operating system's keychain rather than a file. Start here unless you like flags. |
 | `garmin_export` | `garmin-export` | Pulls your Garmin Connect history into clean, stable-schema CSVs. Re-runnable and incremental: the first run backfills history, later runs fetch only what's new. |
 | `running_analysis` | `running-analysis` | Reads those CSVs and produces a training-analysis report that opens with the week to run — a build/hold/ease stance, volume and intensity targets, the session menu in your own pace zones and the next run — then the evidence for it: ranked insights with actions, athlete profile and zones, a calibrated per-run performance index, training load, progression, factor attribution, comparisons against published population distributions, and charts. It writes a standalone `report.html` plus a plain-text `report.md` twin. A second subcommand, `race`, projects a finish time for a race you have on the calendar and builds the training block to it. |
 
@@ -14,16 +15,23 @@ The project is managed with [uv](https://docs.astral.sh/uv/). Install it first
 from a checkout:
 
 ```bash
-uv sync                   # creates .venv/ (Python 3.14) and installs everything
-cp .env.example .env      # then edit with your Garmin Connect email/password
+uv sync --extra app       # creates .venv/ (Python 3.14) and installs everything
 ```
 
 `uv sync` installs the pinned dependencies from `uv.lock` plus the project
-itself in editable mode, and fetches Python 3.14 if you don't have it. Both
+itself in editable mode, and fetches Python 3.14 if you don't have it. All three
 console scripts land in `.venv/bin/`.
 
-Add or change dependencies with `uv add <pkg>` / `uv add --dev <pkg>` — never by
-hand-editing `uv.lock`.
+`--extra app` adds the app's own dependencies (`fastapi`, `uvicorn`,
+`keyring`). Leave it off if you only want the two command-line tools and would
+rather not install a web server — but the test suite needs it.
+
+If you use the command-line tools rather than the app, put your credentials in a
+`.env` file (`cp .env.example .env`, then edit). The app doesn't need one: it
+asks for the password once and stores it in your OS keychain.
+
+Add or change dependencies with `uv add <pkg>` / `uv add --optional app <pkg>` /
+`uv add --dev <pkg>` — never by hand-editing `uv.lock`.
 
 To install it as a tool rather than work on it:
 
@@ -37,6 +45,8 @@ uv tool install not-a-runner      # from a built wheel or an index
 `uv run` executes inside the project environment, syncing it first if it's stale:
 
 ```bash
+uv run not-a-runner              # open the app — everything below, with buttons
+
 uv run garmin-export pull        # export your Garmin history to CSVs
 uv run running-analysis analyze  # build the training report from those CSVs
 
@@ -54,6 +64,74 @@ straight off the venv if you'd rather skip `uv run`:
   you enter the MFA code only once.
 - **Later runs:** reuse the cached session and fetch only new activities and
   wellness days.
+
+## The app
+
+```bash
+uv run not-a-runner
+```
+
+It prints an address and opens your browser at it:
+
+```
+not a runner is running on this machine only.
+  http://127.0.0.1:8765/?token=EXAMPLE-one-off-key-regenerated-every-start
+The address carries a one-off key; it changes every time you start.
+Press Ctrl-C to stop.
+```
+
+Five tabs: **Dashboard** (what you have, and the two buttons that sync it and
+read it), **Race** (the race form, including periods you already know you'll be
+away), **Files** (every CSV the analysis wrote), **Settings** (age, sex, data
+directory, Garmin sign-in) and **Privacy** (where your data goes, a zip of all
+of it, and a button that erases the lot).
+
+Flags: `--port` (default 8765; the next free one is used if that's busy),
+`--no-browser` to print the address instead of opening it, and `--host`, which
+accepts loopback addresses and refuses anything else.
+
+### Why it's an app you run, not a website you visit
+
+Garmin Connect has no way to authorise a third party — no OAuth, no scoped
+token you could grant and revoke. `garminconnect` signs in the way a browser
+does: your e-mail, your password, and an MFA code. A hosted version of this
+would therefore have to hold **your actual Garmin password**, next to your
+heart rate, HRV, sleep, stress and the GPS trace of every run — which, over a
+month of morning runs, is your home address. That's special-category data under
+the GDPR and notifiable under Singapore's PDPA, and no amount of care makes a
+shared server the right place for it.
+
+So there isn't one. The app runs on your machine, talks to Garmin as you, and
+writes to your disk.
+
+What that means concretely:
+
+- **It listens on the loopback interface only.** Nothing outside your machine
+  can reach it. Passing a routable `--host` is refused rather than obeyed.
+- **The address carries a one-off key**, regenerated every start, which moves
+  into a `HttpOnly`, `SameSite=strict` cookie and out of the address bar. Other
+  programs on your machine can't drive the app just by guessing the port.
+- **A hostile web page can't reach it either.** Requests must name a loopback
+  host — which is what defeats DNS rebinding — and anything that changes state
+  must carry the session key in a header, which a cross-site form cannot set.
+- **One outbound destination: Garmin.** No analytics, no error reporting, no
+  update check, no fonts or scripts from a CDN. The pages are served with
+  `default-src 'none'`, so they cannot make a request off your machine even by
+  accident.
+- **Your password goes to your OS keychain** (Keychain Access, Secret Service,
+  Credential Locker), never to a file the app controls. If there's no keychain
+  available it refuses to store it rather than writing plaintext. The Garmin
+  session token is cached in `~/.garmin_export/`, so the password is read as
+  rarely as possible.
+- **You can take it all with you, or destroy it.** "Download everything" is a
+  zip of the export and every report. "Erase all local data" deletes the
+  export, the reports, the sync watermarks, the cached Garmin tokens and — if
+  you tick the box — the keychain entry. There's no copy anywhere else, because
+  there's nowhere else.
+
+The app stores its settings in `~/.not-a-runner/` (or `$NOT_A_RUNNER_HOME`).
+The data directory is configurable; in a checkout that already has `data/`, it
+adopts it, so the app and the command-line tools read the same history.
 
 ### `analyze` — the training report
 
@@ -386,18 +464,23 @@ reserve to derive fitness from.
 ```
 src/garmin_export/      # export pipeline  -> garmin-export
 src/running_analysis/   # analysis layer   -> running-analysis
+src/runner_app/         # the local app    -> not-a-runner
 tests/                  # mirrors garmin_export
 tests/analysis/         # mirrors running_analysis
+tests/app/              # mirrors runner_app
 docs/superpowers/       # design specs and implementation plans
 ```
 
-The two packages share no code — `running_analysis` reads the CSVs rather than
-importing `garmin_export`, so the CSV schema is the only interface between them.
+The two CLI packages share no code — `running_analysis` reads the CSVs rather
+than importing `garmin_export`, so the CSV schema is the only interface between
+them. `runner_app` sits on top and calls both, but only through their public
+orchestration functions: it decides nothing, so the reports it writes are
+identical to the ones the commands write.
 
 ## Development
 
 ```bash
-uv run pytest -q            # test suite (547 tests: 36 export + 511 analysis)
+uv run pytest -q            # test suite (736: 36 export + 610 analysis + 90 app)
 uv run ruff format .        # format
 uv run ruff check .         # lint
 uv build                    # build sdist + wheel into dist/
