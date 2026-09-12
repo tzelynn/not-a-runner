@@ -77,7 +77,7 @@ comparison, which is sex-specific only.
 uv run running-analysis race \
   --race-date 2026-12-13 --race-distance half \
   --goal-time 1:35:00 \
-  --unavailable 2026-11-10:2026-11-24 \
+  --unavailable 2026-11-10:2026-11-24 2026-12-24:2027-01-02:0.4 \
   --age 34 --sex F
 ```
 
@@ -87,7 +87,7 @@ uv run running-analysis race \
 | `--race-distance` | *required* | `5k`, `10k`, `half`, `marathon`, or an explicit distance like `15km` / `15000m` |
 | `--goal-time` | unset | Target finish time, `h:mm:ss` or `mm:ss` |
 | `--goal-pace` | unset | Target pace per kilometre, `m:ss`. Mutually exclusive with `--goal-time` |
-| `--unavailable` | none | `START[:END][:RETAINED]` — a stretch you won't be training normally. Repeatable. `RETAINED` is the fraction of normal volume you'll still run (`0` by default, a complete break) |
+| `--unavailable` | none | `START[:END][:RETAINED]` — a stretch you won't be training normally. Takes several at once, and is repeatable. `RETAINED` is the fraction of normal volume you'll still run (`0` by default, a complete break) |
 | `--race-temp-c` | unset | Expected race-day temperature. Without it the prediction is stated as temperate |
 | `--data-dir` | `data` | Where the export CSVs live |
 | `--out-dir` | `data/analysis` | Where the race report is written |
@@ -95,10 +95,26 @@ uv run running-analysis race \
 
 `--unavailable` takes a single date, a range, or a range with a retained
 fraction — so `--unavailable 2026-12-24:2027-01-02:0.4` means "over Christmas
-I'll manage about 40% of normal volume". Pass it as many times as you need; the
-block reflows around every window, the weeks after one are capped rather than
-resuming at full volume, and the projection accounts for the fitness the break
-costs.
+I'll manage about 40% of normal volume".
+
+Declare as many periods as you need, either after one flag or across repeated
+ones — these are the same block:
+
+```bash
+--unavailable 2026-10-12:2026-10-18 2026-11-23:2026-11-29:0.5
+--unavailable 2026-10-12:2026-10-18 --unavailable 2026-11-23:2026-11-29:0.5
+```
+
+The block reflows around every window, the week after each one is capped rather
+than resuming at full volume, and the projection accounts for the fitness every
+break costs. Where declared periods overlap, the most restrictive one applies —
+a fortnight at 40% containing a week you run nothing empties that week — so the
+order you list them in never changes the plan.
+
+A period with a retained fraction is training, and is planned as training: the
+week keeps a session menu at its reduced volume (held to one quality session),
+and it is charged only the days you are not running rather than a full week of
+detraining. A complete break gets no sessions and the full cost.
 
 `race` writes only its own four files — `race_report.html`, `race_report.md`
 and two companion CSVs. `analyze`'s output is left exactly as it was, so a

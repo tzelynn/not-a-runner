@@ -384,7 +384,7 @@ def _weeks(plan) -> str:
         [
             str(w.week_start.date()),
             esc(w.phase),
-            'Away' if w.inactive else fmt.fmt_km(w.volume_km * 1000.0, 0),
+            fmt.fmt_planned_volume(w.volume_km, w.inactive, 'Away'),
             fmt.fmt_num(w.vdot, 1),
             fmt.fmt_duration(w.predicted_s),
             f'{fmt.fmt_duration(w.lo_s)} – {fmt.fmt_duration(w.hi_s)}',

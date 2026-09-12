@@ -311,6 +311,50 @@ def test_main_accepts_the_race_subcommand(tmp_path):
     assert 'half marathon' in (out / 'race_report.md').read_text()
 
 
+def test_unavailable_takes_several_windows_in_one_flag_and_repeated(tmp_path):
+    data, out = tmp_path / 'data', tmp_path / 'out'
+    _make_data(data)
+    code = cli.main(
+        [
+            'race',
+            '--data-dir',
+            str(data),
+            '--out-dir',
+            str(out),
+            '--race-date',
+            RACE,
+            '--race-distance',
+            'half',
+            '--unavailable',
+            '2026-10-12:2026-10-18',
+            '2026-11-02:2026-11-08',
+            '--unavailable',
+            '2026-11-23:2026-11-29',
+            '--age',
+            '34',
+            '--sex',
+            'f',
+        ]
+    )
+
+    assert code == 0
+    weeks = [
+        line.split('|')[1].strip()
+        for line in (out / 'race_report.md').read_text().splitlines()
+        if line.startswith('| 2026-') and '| away |' in line
+    ]
+    # Every declared window shows up, not just the first: three separate
+    # stretches of the block are away, in the three periods that were asked for.
+    breaks = [
+        w
+        for i, w in enumerate(weeks)
+        if i == 0
+        or dt.date.fromisoformat(w) - dt.date.fromisoformat(weeks[i - 1])
+        > dt.timedelta(days=7)
+    ]
+    assert len(breaks) == 3
+
+
 def test_main_still_runs_analyze(tmp_path):
     data, out = tmp_path / 'data', tmp_path / 'out'
     _make_data(data)

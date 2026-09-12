@@ -222,6 +222,42 @@ def test_a_partial_window_scales_rather_than_empties():
     assert reduced.weeks[away].volume_km > 0
 
 
+def test_a_partial_week_still_gets_a_session_menu():
+    # The reduced volume is what the plan and the projection both already
+    # assume, so it has to be printed as sessions rather than left unrun.
+    plan = _plan(race_in_weeks=12, windows=[_window(4, retained=0.4)])
+    away = next(w for w in plan.weeks if w.inactive)
+
+    assert away.sessions
+    assert sum(1 for s in away.sessions if s.zone in ('T', 'I', 'M')) <= 1
+    assert away.note is not None
+    assert '40%' in away.note
+    assert 'training to stop' not in away.note
+
+
+def test_a_complete_break_has_no_sessions_and_says_the_training_stops():
+    plan = _plan(race_in_weeks=12, windows=[_window(4)])
+    away = next(w for w in plan.weeks if w.inactive)
+
+    assert away.sessions == []
+    assert 'training to stop' in away.note
+
+
+def test_a_partial_week_is_not_detrained_as_a_full_week_off():
+    # The plan already charges a retained week less load; charging it a whole
+    # week of detraining on top would take the same break out twice.
+    assert raceplan._days_off([None, 0.0, 0.4, 1.0]) == {2: 7.0, 3: pytest.approx(4.2)}
+
+
+def test_a_partial_window_costs_less_than_a_complete_break():
+    steady = _plan(race_in_weeks=14)
+    partial = _plan(race_in_weeks=14, windows=[_window(4, weeks=3, retained=0.4)])
+    complete = _plan(race_in_weeks=14, windows=[_window(4, weeks=3)])
+
+    assert steady.prediction.time_s < partial.prediction.time_s
+    assert partial.prediction.time_s < complete.prediction.time_s
+
+
 def test_the_week_back_is_capped_rather_than_resuming_at_full_volume():
     plan = _plan(race_in_weeks=14, windows=[_window(4, weeks=2)])
     weeks = plan.weeks
@@ -231,6 +267,45 @@ def test_the_week_back_is_capped_rather_than_resuming_at_full_volume():
 
     assert back <= before * DEFAULTS.race_return_volume_share + 1e-6
     assert back > 0
+
+
+def test_two_separate_windows_each_empty_their_own_weeks():
+    plan = _plan(race_in_weeks=18, windows=[_window(2, weeks=1), _window(9, weeks=2)])
+    away = [i for i, w in enumerate(plan.weeks) if w.inactive]
+
+    assert away == [2, 9, 10]
+    assert all(plan.weeks[i].volume_km == pytest.approx(0.0) for i in away)
+    assert all(plan.weeks[i].trimp == pytest.approx(0.0) for i in away)
+    # Each break gets its own capped return, not just the first one.
+    for back in (3, 11):
+        before = next(
+            w.volume_km for w in reversed(plan.weeks[:back]) if not w.inactive
+        )
+        assert (
+            0
+            < plan.weeks[back].volume_km
+            <= (before * DEFAULTS.race_return_volume_share + 1e-6)
+        )
+
+
+def test_more_windows_cost_more_than_fewer():
+    one = _plan(race_in_weeks=18, windows=[_window(2, weeks=1)])
+    two = _plan(race_in_weeks=18, windows=[_window(2, weeks=1), _window(9, weeks=2)])
+
+    assert two.prediction.time_s > one.prediction.time_s
+
+
+def test_overlapping_windows_take_the_most_restrictive_retained_share():
+    # Whichever order they are declared in: a fortnight at 40% containing a
+    # week on which nothing is run must empty that week both ways round.
+    partial = _window(4, weeks=2, retained=0.4)
+    complete = _window(5, weeks=1)
+    forwards = _plan(race_in_weeks=14, windows=[partial, complete])
+    backwards = _plan(race_in_weeks=14, windows=[complete, partial])
+
+    assert _volumes(forwards).tolist() == _volumes(backwards).tolist()
+    assert forwards.weeks[5].volume_km == pytest.approx(0.0)
+    assert forwards.weeks[4].volume_km > 0
 
 
 def test_time_off_costs_predicted_race_time():
