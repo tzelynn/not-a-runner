@@ -119,6 +119,23 @@ def test_inactive_weeks_are_visible_in_both_twins(tmp_path):
     assert 'away' in md.lower()
 
 
+def test_a_partial_week_shows_its_volume_rather_than_only_the_word_away(tmp_path):
+    # It is a planned week with kilometres in it, and the plan's own numbers
+    # may not be reachable only from the chart's hover text.
+    window = _window(4, weeks=2, retained=0.4)
+    plan = _plan(windows=[window])
+    away = next(w for w in plan.weeks if w.inactive)
+    page, md, _, _ = _write(tmp_path, windows=[window])
+
+    printed = f'{away.volume_km:.0f}'
+    assert away.volume_km > 0
+    assert f'{printed} (Away)' in page
+    assert f'{printed} (away)' in md
+    # And the sentence that explains why a week marked away has volume in it.
+    assert away.note in md
+    assert '40%' in page
+
+
 def test_every_chart_has_a_table_twin(tmp_path):
     page, _, _, _ = _write(tmp_path)
 

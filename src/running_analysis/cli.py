@@ -540,12 +540,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     r.add_argument(
         "--unavailable",
-        action="append",
+        action="extend",
+        nargs="+",
         type=_parse_window,
         default=None,
         metavar="START[:END][:RETAINED]",
-        help="A period you will not be training normally. Repeatable. "
-        "RETAINED is the fraction of normal volume still run, 0 by default.",
+        help="A period you will not be training normally. Repeatable, and "
+        "takes several periods at once. RETAINED is the fraction of normal "
+        "volume still run, 0 by default. Where declared periods overlap, the "
+        "most restrictive one applies.",
     )
     r.add_argument(
         "--age",

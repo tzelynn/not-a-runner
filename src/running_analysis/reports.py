@@ -668,7 +668,7 @@ def _race_week_lines(plan, out_dir: Path) -> list[str]:
         [
             str(week.week_start.date()),
             week.phase,
-            'away' if week.inactive else fmt.fmt_km(week.volume_km * 1000.0, 0),
+            fmt.fmt_planned_volume(week.volume_km, week.inactive, 'away'),
             fmt.fmt_num(week.vdot, 1),
             fmt.fmt_duration(week.predicted_s),
             f'{fmt.fmt_duration(week.lo_s)} – {fmt.fmt_duration(week.hi_s)}',
@@ -679,6 +679,13 @@ def _race_week_lines(plan, out_dir: Path) -> list[str]:
         ['Week', 'Phase', 'Volume (km)', 'Fitness', 'Predicted', 'Range'], rows
     )
     lines.append('')
+    # The HTML twin carries these in the weekly-volume table's Note column. A
+    # week marked away needs the sentence saying whether the training stops or
+    # only shrinks, or the volume beside it cannot be read.
+    away = [w for w in plan.weeks if w.inactive and w.note]
+    if away:
+        lines += [f'- **{w.week_start.date()}** — {w.note}' for w in away]
+        lines.append('')
     pd.DataFrame(
         [
             {
@@ -696,6 +703,7 @@ def _race_week_lines(plan, out_dir: Path) -> list[str]:
                 'lo_s': week.lo_s,
                 'hi_s': week.hi_s,
                 'inactive': week.inactive,
+                'note': week.note,
             }
             for week in plan.weeks
         ]

@@ -37,6 +37,15 @@ def test_fmt_km_and_num_and_pct():
     assert fmt.fmt_signed(-5.4, 1, '%') == '-5.4%'
 
 
+def test_fmt_planned_volume_prints_a_partial_week_rather_than_hiding_it():
+    # A week entirely away has no distance to print; one only partly away has
+    # kilometres that are the plan's own numbers.
+    assert fmt.fmt_planned_volume(0.0, True, 'away') == 'away'
+    assert fmt.fmt_planned_volume(32.4, True, 'away') == '32 (away)'
+    assert fmt.fmt_planned_volume(54.0, False) == '54'
+    assert fmt.fmt_planned_volume(None, True) == fmt.MISSING
+
+
 def test_fmt_date_truncates_a_timestamp():
     assert fmt.fmt_date('2026-08-30 18:15:57') == '2026-08-30'
     assert fmt.fmt_date(None) == fmt.MISSING

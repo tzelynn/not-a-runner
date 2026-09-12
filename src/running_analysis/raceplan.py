@@ -268,12 +268,20 @@ def weekly_volumes(
 
 
 def _retained_for(week_start: dt.date, windows: list[Window]) -> float | None:
-    """Retained-volume fraction if a window covers this week, else ``None``."""
+    """Retained-volume fraction if a window covers this week, else ``None``.
+
+    Windows may overlap — a fortnight away can contain a few days on which
+    nothing at all is run. Where several cover the same week the most
+    restrictive one wins, so the answer does not depend on the order they were
+    declared in.
+    """
     week_end = week_start + dt.timedelta(days=6)
-    for window in windows or ():
-        if window.start <= week_end and window.end >= week_start:
-            return max(0.0, min(1.0, float(window.retained)))
-    return None
+    covering = [
+        max(0.0, min(1.0, float(window.retained)))
+        for window in windows or ()
+        if window.start <= week_end and window.end >= week_start
+    ]
+    return min(covering) if covering else None
 
 
 def _pre_break_volume(volumes: list[float], inactive: list[bool]) -> float:
@@ -383,6 +391,10 @@ def build_race_plan(
     volumes, inactive = weekly_volumes(
         current_km, total_weeks, windows or [], week_starts, cfg
     )
+    # The declared share, week by week: `None` where nothing was declared, 0.0
+    # for a complete break, and the fraction still run for a partial one. A
+    # partial week is training, so it is planned and projected as training.
+    retained = [_retained_for(start, windows or []) for start in week_starts]
     shares = [
         _easy_share(phase_for_week(total_weeks - 1 - i, total_weeks, cfg), cfg)
         for i in range(total_weeks)
@@ -399,7 +411,7 @@ def build_race_plan(
         profile,
         volumes,
         trimps,
-        inactive,
+        retained,
         today,
         maximal,
         paired,
@@ -431,6 +443,7 @@ def build_race_plan(
         shares,
         trimps,
         inactive,
+        retained,
         trajectory,
         distance_m,
         runs_per_week,
@@ -533,7 +546,7 @@ def _project(
     profile: AthleteProfile,
     volumes: list[float],
     trimps: list[float],
-    inactive: list[bool],
+    retained: list[float | None],
     today: dt.date,
     maximal: list[tuple[float, float]],
     paired: pd.DataFrame | None,
@@ -557,7 +570,7 @@ def _project(
             if projected is not None and len(projected) >= weeks:
                 projected = projection_mod.apply_detraining(
                     projected.iloc[:weeks].reset_index(drop=True),
-                    _days_off(inactive),
+                    _days_off(retained),
                     cfg,
                 )
                 return projected, 'modelled'
@@ -573,7 +586,7 @@ def _project(
             else None
         )
         trend = projection_mod.trend_projection(
-            series, weeks, _days_off(inactive), cfg, load_ratio_by_week=ratios
+            series, weeks, _days_off(retained), cfg, load_ratio_by_week=ratios
         )
         if trend is not None:
             return trend, 'trend'
@@ -581,9 +594,19 @@ def _project(
     return projection_mod.hold_projection(profile.vdot, weeks, cfg), 'insufficient'
 
 
-def _days_off(inactive: list[bool]) -> dict[int, float]:
-    """1-based week number -> days not training, for the weeks that are off."""
-    return {week: 7.0 for week, away in enumerate(inactive, start=1) if away}
+def _days_off(retained: list[float | None]) -> dict[int, float]:
+    """1-based week number -> days not training, for the weeks that are off.
+
+    A week at a retained fraction is not a week off: the plan already charges
+    it less load, and charging it a full week of detraining on top would take
+    the same break out of the projection twice. Days off scale with what is
+    not being run.
+    """
+    return {
+        week: 7.0 * (1.0 - share)
+        for week, share in enumerate(retained, start=1)
+        if share is not None and share < 1.0
+    }
 
 
 def _recent_weekly_trimp(daily: pd.Series | None, days: int = 28) -> float | None:
@@ -619,6 +642,7 @@ def _assemble(
     shares: list[float],
     trimps: list[float],
     inactive: list[bool],
+    retained: list[float | None],
     trajectory: pd.DataFrame,
     distance_m: float,
     runs_per_week: int,
@@ -670,7 +694,7 @@ def _assemble(
                 lo_s=prediction.lo_s if prediction else None,
                 hi_s=prediction.hi_s if prediction else None,
                 inactive=bool(inactive[index]),
-                note=_note(phase, inactive, index, volumes, cfg),
+                note=_note(phase, inactive, index, volumes, retained[index], cfg),
                 sessions=_sessions_for(
                     phase,
                     distance_m,
@@ -697,9 +721,17 @@ def _note(
     inactive: list[bool],
     index: int,
     volumes: list[float],
+    retained: float | None,
     cfg: AnalysisConfig,
 ) -> str | None:
     if inactive[index]:
+        if retained and volumes[index] > 0:
+            return (
+                f'Away this week, but still running: the plan keeps about '
+                f'{retained * 100:.0f}% of normal volume. Hold the number of '
+                'runs and take the distance out of each one — that is the '
+                'cheapest way to lose a week.'
+            )
         return (
             'Away this week. The plan expects the training to stop, and the '
             'projection already accounts for what that costs.'
@@ -726,12 +758,20 @@ def _sessions_for(
     inactive: bool,
     cfg: AnalysisConfig,
 ) -> list[Session]:
-    """The week's menu, priced in the zones this week's fitness implies."""
-    if inactive or volume_km <= 0:
+    """The week's menu, priced in the zones this week's fitness implies.
+
+    A week the athlete is partly away for still gets a menu — it is the reduced
+    volume the plan and the projection both already assume, so printing nothing
+    would leave that volume unrun and unexplained. It is held to one quality
+    session, because a week away is not the week to stack them.
+    """
+    if volume_km <= 0:
         return []
     zones = zones_mod.pace_zones(vdot)
     long_km = min(cfg.race_long_run_cap_km, volume_km * cfg.plan_long_run_share)
     n_quality = 1 if phase in ('base', 'taper') else cfg.plan_quality_per_week
+    if inactive:
+        n_quality = min(n_quality, 1)
     n_quality = max(0, min(n_quality, runs_per_week - 2))
     n_easy = max(0, runs_per_week - 1 - n_quality)
     per_quality = quality_km / n_quality if n_quality else 0.0

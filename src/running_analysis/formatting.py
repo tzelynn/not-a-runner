@@ -58,6 +58,24 @@ def fmt_km(metres: float | None, digits: int = 2) -> str:
     return f'{metres / 1000.0:.{digits}f}'
 
 
+def fmt_planned_volume(
+    volume_km: float | None, inactive: bool, away_label: str = 'away'
+) -> str:
+    """Format a planned week's distance, marking the weeks spent away.
+
+    A week away entirely has no distance to print, so it prints as the label. A
+    week only partly away still has kilometres in it, and they are the plan's
+    own numbers: print them, marked, rather than hiding a planned week behind a
+    word.
+    """
+    if _is_missing(volume_km):
+        return MISSING
+    if inactive and not volume_km:
+        return away_label
+    printed = fmt_km(volume_km * 1000.0, 0)
+    return f'{printed} ({away_label})' if inactive else printed
+
+
 def fmt_num(value: float | None, digits: int = 1) -> str:
     """Format a number to a fixed number of decimals.
 
