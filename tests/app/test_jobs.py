@@ -117,6 +117,60 @@ def test_the_worker_gives_up_when_no_code_arrives(monkeypatch):
     assert 'No multi-factor code' in snap['error']
 
 
+def _park_at_mfa(runner, kind='sync'):
+    """Start a job and wait until it is sitting at the code prompt."""
+    runner.start(kind, lambda log: {'code': runner.request_mfa()})
+    deadline = time.monotonic() + 5
+    while runner.snapshot(0)['state'] != jobs.AWAITING_MFA:
+        assert time.monotonic() < deadline, 'never asked for a code'
+        time.sleep(0.01)
+    return runner
+
+
+def test_a_code_prompt_blocks_work_that_needs_no_garmin_until_it_is_answered():
+    # This is what made a race projection look like it wanted a Garmin code:
+    # the refusal came from a sync parked at the prompt, not from the race.
+    runner = _park_at_mfa(jobs.JobRunner())
+
+    with pytest.raises(jobs.JobBusy) as refusal:
+        runner.start('race', lambda log: {})
+
+    assert 'multi-factor code' in str(refusal.value)
+    assert 'nothing but syncing needs Garmin' in str(refusal.value)
+
+
+def test_cancelling_the_code_prompt_frees_the_runner():
+    runner = _park_at_mfa(jobs.JobRunner())
+
+    assert runner.cancel_mfa() is True
+    snap = _settle(runner)
+    assert snap['state'] == jobs.ERROR
+    assert 'cancelled' in snap['error']
+    assert 'no Garmin sign-in' in snap['error']
+    assert runner.busy() is False
+    # And the work that never needed Garmin now runs.
+    runner.start('race', lambda log: {'ok': True})
+    assert _settle(runner)['result'] == {'ok': True}
+
+
+def test_cancelling_when_nothing_is_waiting_is_refused():
+    runner = jobs.JobRunner()
+    assert runner.cancel_mfa() is False
+    runner.start('analyze', lambda log: {})
+    _settle(runner)
+    assert runner.cancel_mfa() is False
+
+
+def test_a_cancelled_prompt_does_not_poison_the_next_sync():
+    runner = _park_at_mfa(jobs.JobRunner())
+    runner.cancel_mfa()
+    _settle(runner)
+
+    _park_at_mfa(runner)
+    assert runner.submit_mfa('654321') is True
+    assert _settle(runner)['result'] == {'code': '654321'}
+
+
 def test_an_idle_runner_has_nothing_to_report():
     assert jobs.JobRunner().snapshot(0) is None
 

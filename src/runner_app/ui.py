@@ -216,10 +216,12 @@ PAGE = """<!doctype html>
     <button class="secondary tiny" id="btn-job-close" hidden>Dismiss</button>
   </div>
   <div class="mfa" id="mfa" hidden>
-    <label>Garmin sent a multi-factor code. Enter it to continue.
+    <label>Garmin sent a multi-factor code. Enter it to continue the sync, or
+      cancel &mdash; reading your report needs no Garmin sign-in.
       <input type="text" id="mfa-code" inputmode="numeric" autocomplete="one-time-code">
     </label>
     <button class="primary" id="btn-mfa">Submit</button>
+    <button id="btn-mfa-cancel">Cancel</button>
   </div>
   <pre class="log" id="job-log"></pre>
 </aside>
@@ -612,6 +614,16 @@ $('btn-mfa').addEventListener('click', async () => {
   if (!code) return;
   try {
     await api('/api/mfa', 'POST', { code });
+    $('mfa-code').value = '';
+    $('mfa').hidden = true;
+  } catch (err) {
+    toast(err.message, true);
+  }
+});
+
+$('btn-mfa-cancel').addEventListener('click', async () => {
+  try {
+    await api('/api/mfa', 'DELETE');
     $('mfa-code').value = '';
     $('mfa').hidden = true;
   } catch (err) {

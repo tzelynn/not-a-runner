@@ -76,6 +76,7 @@ class JobRunner:
         self._thread: threading.Thread | None = None
         self._mfa_event = threading.Event()
         self._mfa_code: str | None = None
+        self._mfa_cancelled = False
 
     # --- lifecycle --------------------------------------------------------
 
@@ -100,6 +101,15 @@ class JobRunner:
         """
         with self._lock:
             if self._job is not None and self._job.state in (RUNNING, AWAITING_MFA):
+                if self._job.state == AWAITING_MFA:
+                    # Naming the block matters: nothing but the sync ever asks
+                    # Garmin for anything, so a code prompt left standing in
+                    # front of an analysis looks like the analysis wanting one.
+                    raise JobBusy(
+                        f'The {self._job.kind} run is waiting for a '
+                        'multi-factor code. Enter it, or cancel the prompt, '
+                        'and try again \u2014 nothing but syncing needs Garmin.'
+                    )
                 raise JobBusy(f'A {self._job.kind} run is already in progress.')
             job = Job(
                 id=uuid.uuid4().hex,
@@ -109,6 +119,7 @@ class JobRunner:
             self._job = job
             self._mfa_event.clear()
             self._mfa_code = None
+            self._mfa_cancelled = False
 
         def runner() -> None:
             try:
@@ -162,7 +173,8 @@ class JobRunner:
             The code the user typed.
 
         Raises:
-            RuntimeError: If no code arrives within :data:`MFA_TIMEOUT_S`.
+            RuntimeError: If the prompt is cancelled, or no code arrives
+                within :data:`MFA_TIMEOUT_S`.
         """
         with self._lock:
             if self._job is not None:
@@ -171,8 +183,15 @@ class JobRunner:
         got = self._mfa_event.wait(MFA_TIMEOUT_S)
         with self._lock:
             code = self._mfa_code
+            cancelled = self._mfa_cancelled
             if self._job is not None and self._job.state == AWAITING_MFA:
                 self._job.state = RUNNING
+        if cancelled:
+            raise RuntimeError(
+                'The multi-factor prompt was cancelled, so the sync stopped. '
+                'Nothing was downloaded, and the export already on disk is '
+                'untouched \u2014 analysing it needs no Garmin sign-in.'
+            )
         if not got or not code:
             raise RuntimeError(
                 'No multi-factor code was entered in time; the sync was '
@@ -193,6 +212,26 @@ class JobRunner:
             waiting = self._job is not None and self._job.state == AWAITING_MFA
             if waiting:
                 self._mfa_code = (code or '').strip()
+        if waiting:
+            self._mfa_event.set()
+        return waiting
+
+    def cancel_mfa(self) -> bool:
+        """Release a worker parked at the MFA prompt without a code.
+
+        Without this the only ways out of a prompt the user cannot answer are
+        waiting :data:`MFA_TIMEOUT_S` or restarting the process, and until then
+        the runner counts as busy -- so an analysis or a race projection, which
+        need no Garmin sign-in at all, are refused behind a Garmin prompt.
+
+        Returns:
+            ``True`` if a worker was waiting, ``False`` otherwise.
+        """
+        with self._lock:
+            waiting = self._job is not None and self._job.state == AWAITING_MFA
+            if waiting:
+                self._mfa_code = None
+                self._mfa_cancelled = True
         if waiting:
             self._mfa_event.set()
         return waiting

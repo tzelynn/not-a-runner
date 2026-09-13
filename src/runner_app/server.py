@@ -195,6 +195,18 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
             return _bad('Nothing is waiting for a code right now.', status=409)
         return JSONResponse({'ok': True})
 
+    @app.delete('/api/mfa')
+    async def cancel_mfa(request: Request) -> JSONResponse:
+        """Abandon a sync that is waiting for a multi-factor code.
+
+        The prompt otherwise holds the runner for the whole MFA timeout, and
+        an analysis or a race projection -- neither of which touches Garmin --
+        is refused behind it.
+        """
+        if not _runner(request).cancel_mfa():
+            return _bad('Nothing is waiting for a code right now.', status=409)
+        return JSONResponse({'cancelled': True})
+
     # --- settings and credentials -----------------------------------------
 
     @app.post('/api/settings')

@@ -1,5 +1,6 @@
 """End-to-end checks against a live server, over real HTTP."""
 
+import time
 from pathlib import Path
 
 from runner_app import paths, security
@@ -297,6 +298,63 @@ def test_a_code_offered_when_none_was_asked_for_is_refused(live):
     reply = live.request('/api/mfa', 'POST', {'code': '123456'})
     assert reply.status == 409
     assert 'Nothing is waiting' in reply.json()['error']
+
+
+def test_cancelling_when_nothing_is_waiting_is_refused(live):
+    reply = live.request('/api/mfa', 'DELETE')
+    assert reply.status == 409
+    assert 'Nothing is waiting' in reply.json()['error']
+
+
+def _park_sync_at_the_code_prompt(live, monkeypatch):
+    """Start a sync that stops at the MFA prompt, without a real account."""
+    from runner_app import tasks
+
+    monkeypatch.setattr(
+        tasks,
+        'sync',
+        lambda settings, mfa_prompt: lambda log: {'code': mfa_prompt('code: ')},
+    )
+    assert live.request('/api/sync', 'POST', {}).status == 200
+    deadline = time.monotonic() + 10
+    while live.request('/api/job').json()['state'] != 'awaiting_mfa':
+        assert time.monotonic() < deadline, 'the sync never asked for a code'
+        time.sleep(0.02)
+
+
+def test_a_race_refused_behind_a_code_prompt_says_so_and_can_be_freed(
+    live, monkeypatch
+):
+    # The race report is written from the CSVs on disk and touches Garmin
+    # nowhere. What made it look otherwise was a sync parked at the code
+    # prompt holding the runner: the refusal has to name that, and there has
+    # to be a way out of it that is not waiting out the timeout.
+    _park_sync_at_the_code_prompt(live, monkeypatch)
+    race = {'race_date': '2027-06-05', 'distance': 'half'}
+
+    refused = live.request('/api/race', 'POST', race)
+    assert refused.status == 409
+    assert 'multi-factor code' in refused.json()['error']
+    assert 'nothing but syncing needs Garmin' in refused.json()['error']
+
+    cancelled = live.request('/api/mfa', 'DELETE')
+    assert cancelled.status == 200
+    assert cancelled.json() == {'cancelled': True}
+    stopped = live.wait_for_job()
+    assert stopped['state'] == 'error'
+    assert 'no Garmin sign-in' in stopped['error']
+
+    assert live.request('/api/race', 'POST', race).status == 200
+    assert live.wait_for_job()['state'] == 'done'
+
+
+def test_cancelling_a_code_prompt_needs_the_csrf_header(live, monkeypatch):
+    _park_sync_at_the_code_prompt(live, monkeypatch)
+
+    assert live.request('/api/mfa', 'DELETE', token=None).status == 403
+    assert live.request('/api/job').json()['state'] == 'awaiting_mfa'
+    live.request('/api/mfa', 'DELETE')
+    live.wait_for_job()
 
 
 # --- syncing without credentials -------------------------------------------

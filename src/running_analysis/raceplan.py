@@ -68,7 +68,10 @@ class Window:
     Attributes:
         start: First day away, inclusive.
         end: Last day away, inclusive.
-        retained: Fraction of normal volume still run, 0.0 for a full break.
+        retained: Fraction of normal volume still run *on the days the window
+            covers*, 0.0 for a full break. A week the window only partly
+            covers keeps whatever the athlete normally runs on the days
+            outside it -- see :func:`weekday_volume_shares`.
     """
 
     start: dt.date
@@ -210,6 +213,8 @@ def weekly_volumes(
     windows: list[Window],
     week_starts: list[dt.date],
     cfg: AnalysisConfig = DEFAULTS,
+    *,
+    weekday_shares: list[float] | None = None,
 ) -> tuple[list[float], list[bool]]:
     """Weekly distance for the whole block, and which weeks are inactive.
 
@@ -217,15 +222,36 @@ def weekly_volumes(
     recovery week on the configured cadence through base and build, holds the
     ramp through the peak so the peak is genuinely the block's biggest, caps
     total growth at ``race_volume_ceiling_multiple``, and tapers by exponential
-    decay to ``race_taper_volume_share`` of the peak. Inactivity windows scale
-    their own weeks, and the week after one is capped rather than resuming at
-    full volume.
+    decay to ``race_taper_volume_share`` of the peak.
+
+    An inactivity window scales only the days it actually covers. Flying out on
+    a Saturday does not cost the Tuesday and Thursday already run that week, so
+    the week keeps whatever share of a normal week's distance those days carry
+    in ``weekday_shares``. The week after a window is capped in proportion to
+    what the window actually cost, so a full break still returns at
+    ``race_return_volume_share`` while a two-day trip is barely held back.
+
+    Args:
+        current_km: The athlete's current weekly distance.
+        total_weeks: Length of the block.
+        windows: Declared periods of inactivity.
+        week_starts: First day of each week, in order.
+        cfg: Analysis configuration.
+        weekday_shares: Fraction of a typical week's distance run on each
+            weekday, Monday first, from :func:`weekday_volume_shares`. A flat
+            seventh each is assumed when this is ``None``, which treats every
+            day of a week as costing the same.
+
+    Returns:
+        ``(volumes_km, inactive)``, one entry per week.
     """
+    weekday_shares = weekday_shares or [1.0 / 7.0] * 7
     ceiling = current_km * cfg.race_volume_ceiling_multiple
     ramp = 1.0 + cfg.weekly_ramp_warn_pct / 100.0
 
     volumes: list[float] = []
     inactive: list[bool] = []
+    retained_shares: list[float | None] = []
     running_max = current_km
     build_index = 0
 
@@ -250,38 +276,129 @@ def weekly_volumes(
                 if build_index % cfg.race_down_week_every == 0:
                     km = running_max * cfg.race_down_week_share
 
-        retained = _retained_for(week_starts[index], windows)
-        away = retained is not None
+        retained = _week_retained_share(week_starts[index], windows, weekday_shares)
+        # A window that falls entirely on days this athlete never runs costs
+        # nothing, so the week is not marked away and still counts toward the
+        # ramp. Marking it would stall the block over a rest day.
+        away = retained is not None and retained < 1.0
         if away:
             km *= retained
         elif inactive and inactive[-1]:
-            km = min(
-                km, _pre_break_volume(volumes, inactive) * cfg.race_return_volume_share
-            )
+            # The cap on a return week is priced by what the break actually
+            # cost. A full week off comes back at ``race_return_volume_share``;
+            # a week that only gave up its long run has nothing to re-enter
+            # from, and capping it as though it did would stall the block.
+            lost = 1.0 - (retained_shares[-1] or 0.0)
+            cap = 1.0 - (1.0 - cfg.race_return_volume_share) * lost
+            km = min(km, _pre_break_volume(volumes, inactive) * cap)
 
         volumes.append(max(0.0, km))
         inactive.append(away)
+        retained_shares.append(retained)
         if not away:
             running_max = max(running_max, volumes[-1])
 
     return volumes, inactive
 
 
-def _retained_for(week_start: dt.date, windows: list[Window]) -> float | None:
-    """Retained-volume fraction if a window covers this week, else ``None``.
+def weekday_volume_shares(
+    detail: pd.DataFrame, cfg: AnalysisConfig = DEFAULTS
+) -> list[float]:
+    """How a typical week's distance is spread across the days of the week.
 
-    Windows may overlap — a fortnight away can contain a few days on which
-    nothing at all is run. Where several cover the same week the most
+    A week away is not automatically a week lost. Leaving on a Saturday costs
+    the Saturday long run and nothing else if Tuesday and Thursday have already
+    been run, so the volume a window removes has to be weighted by the days it
+    actually covers -- and by *this* athlete's days, not a flat seventh each.
+
+    The habit is read over the same trailing ``cfg.race_volume_window_weeks``
+    the plan already reads volume over, so the profile and the volume it scales
+    describe the same block of training.
+
+    Args:
+        detail: A ``runs.run_detail_table`` frame.
+        cfg: Analysis configuration.
+
+    Returns:
+        Seven fractions summing to 1.0, Monday first. A history with no usable
+        dates or distances gives a flat seventh each, which reproduces the
+        whole-week behaviour exactly.
+    """
+    flat = [1.0 / 7.0] * 7
+    if detail is None or detail.empty:
+        return flat
+    if 'start_time_local' not in detail.columns or 'distance_m' not in detail.columns:
+        return flat
+
+    frame = detail[['start_time_local', 'distance_m']].copy()
+    frame['start_time_local'] = pd.to_datetime(
+        frame['start_time_local'], errors='coerce'
+    )
+    frame['distance_m'] = pd.to_numeric(frame['distance_m'], errors='coerce')
+    frame = frame.dropna()
+    frame = frame[frame['distance_m'] > 0]
+    if frame.empty:
+        return flat
+
+    cutoff = frame['start_time_local'].max() - pd.Timedelta(
+        7 * cfg.race_volume_window_weeks, unit='D'
+    )
+    recent = frame[frame['start_time_local'] >= cutoff]
+    if recent.empty:
+        recent = frame
+
+    by_day = recent.groupby(recent['start_time_local'].dt.weekday)['distance_m'].sum()
+    weights = [float(by_day.get(day, 0.0)) for day in range(7)]
+    total = sum(weights)
+    return [weight / total for weight in weights] if total > 0 else flat
+
+
+def _retained_on(day: dt.date, windows: list[Window]) -> float | None:
+    """Retained fraction for one day, or ``None`` if no window covers it.
+
+    Windows may overlap -- a fortnight away can contain a few days on which
+    nothing at all is run. Where several cover the same day the most
     restrictive one wins, so the answer does not depend on the order they were
     declared in.
     """
-    week_end = week_start + dt.timedelta(days=6)
     covering = [
         max(0.0, min(1.0, float(window.retained)))
         for window in windows or ()
-        if window.start <= week_end and window.end >= week_start
+        if window.start <= day <= window.end
     ]
     return min(covering) if covering else None
+
+
+def _week_retained_share(
+    week_start: dt.date, windows: list[Window], weekday_shares: list[float]
+) -> float | None:
+    """Share of a normal week's distance still run, or ``None`` if untouched.
+
+    Every day contributes the share of a typical week the athlete runs on that
+    weekday: in full when no window covers it, scaled by the window's
+    ``retained`` when one does. A window covering all seven days therefore
+    returns ``retained`` exactly, which is what it has always meant.
+    """
+    share = 0.0
+    covered = False
+    for offset in range(7):
+        day = week_start + dt.timedelta(days=offset)
+        weight = weekday_shares[day.weekday()]
+        retained = _retained_on(day, windows)
+        if retained is None:
+            share += weight
+        else:
+            covered = True
+            share += weight * retained
+    return min(1.0, max(0.0, share)) if covered else None
+
+
+def _days_away_in_week(week_start: dt.date, windows: list[Window]) -> int:
+    """How many of this week's seven days a window covers."""
+    return sum(
+        _retained_on(week_start + dt.timedelta(days=offset), windows) is not None
+        for offset in range(7)
+    )
 
 
 def _pre_break_volume(volumes: list[float], inactive: list[bool]) -> float:
@@ -388,13 +505,26 @@ def build_race_plan(
     runs_per_week = _baseline_runs(weekly)
 
     week_starts = [today + dt.timedelta(days=7 * i) for i in range(total_weeks)]
+    # Which days of the week this athlete actually runs, and how far on each.
+    # It is what decides the cost of a window that covers only part of a week.
+    weekday_shares = weekday_volume_shares(detail, cfg)
     volumes, inactive = weekly_volumes(
-        current_km, total_weeks, windows or [], week_starts, cfg
+        current_km,
+        total_weeks,
+        windows or [],
+        week_starts,
+        cfg,
+        weekday_shares=weekday_shares,
     )
-    # The declared share, week by week: `None` where nothing was declared, 0.0
-    # for a complete break, and the fraction still run for a partial one. A
-    # partial week is training, so it is planned and projected as training.
-    retained = [_retained_for(start, windows or []) for start in week_starts]
+    # The share still run, week by week: `None` where nothing was declared, 0.0
+    # for a complete break, and the fraction still run for a partial one -- a
+    # partial retained fraction, a week only partly covered, or both. A partial
+    # week is training, so it is planned and projected as training.
+    retained = [
+        _week_retained_share(start, windows or [], weekday_shares)
+        for start in week_starts
+    ]
+    days_away = [_days_away_in_week(start, windows or []) for start in week_starts]
     shares = [
         _easy_share(phase_for_week(total_weeks - 1 - i, total_weeks, cfg), cfg)
         for i in range(total_weeks)
@@ -444,6 +574,7 @@ def build_race_plan(
         trimps,
         inactive,
         retained,
+        days_away,
         trajectory,
         distance_m,
         runs_per_week,
@@ -643,6 +774,7 @@ def _assemble(
     trimps: list[float],
     inactive: list[bool],
     retained: list[float | None],
+    days_away: list[int],
     trajectory: pd.DataFrame,
     distance_m: float,
     runs_per_week: int,
@@ -694,7 +826,7 @@ def _assemble(
                 lo_s=prediction.lo_s if prediction else None,
                 hi_s=prediction.hi_s if prediction else None,
                 inactive=bool(inactive[index]),
-                note=_note(phase, inactive, index, volumes, retained[index], cfg),
+                note=_note(phase, inactive, index, volumes, retained, days_away, cfg),
                 sessions=_sessions_for(
                     phase,
                     distance_m,
@@ -721,15 +853,24 @@ def _note(
     inactive: list[bool],
     index: int,
     volumes: list[float],
-    retained: float | None,
+    retained: list[float | None],
+    days_away: list[int],
     cfg: AnalysisConfig,
 ) -> str | None:
+    share = retained[index]
     if inactive[index]:
-        if retained and volumes[index] > 0:
+        if share and volumes[index] > 0:
+            if days_away[index] < 7:
+                return (
+                    f'Away for {days_away[index]} of this week\u2019s seven days. '
+                    f'The plan keeps about {share * 100:.0f}% of a normal week '
+                    '\u2014 the running days outside the trip, at their usual '
+                    'distance. Run them as written.'
+                )
             return (
                 f'Away this week, but still running: the plan keeps about '
-                f'{retained * 100:.0f}% of normal volume. Hold the number of '
-                'runs and take the distance out of each one — that is the '
+                f'{share * 100:.0f}% of normal volume. Hold the number of '
+                'runs and take the distance out of each one \u2014 that is the '
                 'cheapest way to lose a week.'
             )
         return (
@@ -737,8 +878,13 @@ def _note(
             'projection already accounts for what that costs.'
         )
     if index and inactive[index - 1]:
+        if retained[index - 1]:
+            return (
+                'First week back. The week before only gave up part of itself, '
+                'so this one steps up rather than restarting the block.'
+            )
         return (
-            'First week back. Volume is capped well under where it was — the '
+            'First week back. Volume is capped well under where it was \u2014 the '
             'aim is to re-enter without buying an injury.'
         )
     if index and volumes[index] < volumes[index - 1] and phase in ('build', 'base'):
