@@ -4,8 +4,8 @@ Guidance for working in this repo. Read this before making changes.
 
 ## What this is
 
-One pip-installable distribution (`not-a-runner`) shipping two independent
-packages from `src/`:
+One pip-installable distribution (`not-a-runner`) shipping three packages from
+`src/`:
 
 - **`garmin_export`** — pulls a user's Garmin Connect history into stable-schema
   CSVs. Incremental, idempotent, resilient to per-item failures.
@@ -13,9 +13,15 @@ packages from `src/`:
 - **`running_analysis`** — consumes those CSVs and produces the training report
   (athlete profile, performance index, training load, progression, factor
   attribution, charts). Console script: `running-analysis`.
+- **`runner_app`** — the local-first desktop app: a server bound to the
+  loopback interface serving one page that drives the other two and opens the
+  reports they write. Console script: `not-a-runner`. Optional install extra
+  (`app`), so the two CLI packages keep their tight dependency list.
 
-They share no code: `running_analysis` reads the CSVs, it does not import
-`garmin_export`. Keep it that way — the CSV schema is the interface between them.
+The first two share no code: `running_analysis` reads the CSVs, it does not
+import `garmin_export`. Keep it that way — the CSV schema is the interface
+between them. `runner_app` may call both, and calls nothing but their public
+orchestration functions; it holds no science of its own.
 
 Design specs and plans:
 
@@ -36,6 +42,10 @@ Design specs and plans:
   contribution of every covariate that was tested, and the citation source for
   the `fitness_covariates` block, `race_member_rho_*`,
   `race_horizon_sigma_per_week_modelled` and `race_heterogeneity_warn`)
+- `docs/superpowers/specs/2026-09-13-local-app-design.md`
+  (why the app is local rather than hosted, the four defences on the loopback
+  server, credential custody, and the job model that carries the MFA prompt
+  into a web page — the citation source for everything in `runner_app`)
 
 ## Environment
 
@@ -48,22 +58,31 @@ Dependencies live in a local virtualenv at `.venv/` (not global — PEP 668).
 .venv/bin/python -m running_analysis analyze  # run the analysis
 .venv/bin/python -m running_analysis race \
     --race-date 2026-12-13 --race-distance half --goal-time 1:35:00
+.venv/bin/python -m runner_app            # open the local app
 ```
 
-Setup from scratch: `uv sync` (creates `.venv/` and installs the project
-itself in editable mode from `pyproject.toml` + `uv.lock`). Add deps with
-`uv add <pkg>` / `uv add --dev <pkg>`, never by hand-editing the lock.
+Setup from scratch: `uv sync --extra app` (creates `.venv/` and installs the
+project itself in editable mode from `pyproject.toml` + `uv.lock`). **Use the
+extra** — a bare `uv sync` installs the two CLI packages only, and the app's
+tests import `fastapi`/`uvicorn`, so the suite fails without it. Add deps with
+`uv add <pkg>` / `uv add --optional app <pkg>` / `uv add --dev <pkg>`, never by
+hand-editing the lock.
 
 **src layout:** the packages live under `src/`, so they are importable only via
 the editable install — not because they happen to sit in the cwd. After moving
 or renaming a package, re-run `uv sync` or imports will go stale.
 
 Runtime deps are declared in `pyproject.toml`'s `[project] dependencies` and
-cover both packages: `garminconnect`, `pandas`, `python-dotenv` (export) plus
-`numpy`, `scipy`, `scikit-learn`, `matplotlib` (analysis). `pytest` and `ruff`
-are in the `dev` dependency group. Since both packages ship in one
-distribution, anything added here is installed for every user of either one —
-keep the list tight.
+cover both CLI packages: `garminconnect`, `pandas`, `python-dotenv` (export)
+plus `numpy`, `scipy`, `scikit-learn`, `matplotlib` (analysis). `pytest` and
+`ruff` are in the `dev` dependency group. Since all three packages ship in one
+distribution, anything added to `[project] dependencies` is installed for every
+user of any one of them — keep that list tight.
+
+`runner_app`'s own deps (`fastapi`, `uvicorn`, `keyring`) live in
+`[project.optional-dependencies] app` for exactly that reason: somebody using
+`running-analysis` in a script should not be made to install a web server. A
+new app dependency goes in the extra, not the base list.
 
 ## Formatting and linting
 
@@ -86,15 +105,15 @@ them as intentional. Don't drop it.
 
 ## Packaging
 
-`uv_build` builds both packages from one distribution:
+`uv_build` builds all three packages from one distribution:
 
 ```toml
 [tool.uv.build-backend]
 module-root = "src"
-module-name = ["garmin_export", "running_analysis"]
+module-name = ["garmin_export", "running_analysis", "runner_app"]
 ```
 
-Both names are required — `module-name` defaults to the single normalized
+Every name is required — `module-name` defaults to the single normalized
 project name (`not_a_runner`), which would ship an empty wheel here. Entry
 points live in `[project.scripts]`. Verify a packaging change with
 `uv build` plus an install of the wheel into a throwaway venv, not just
@@ -172,10 +191,35 @@ markdown twin can link to it.
 `reports.write_race_report`. It writes only `race_report.*`; `analyze`'s output
 is untouched, and a test asserts it byte-identical.
 
+## Module map (`src/runner_app/`)
+
+The app layer. Same discipline as the others: one module owns each concern, and
+nothing here decides a number.
+
+| File | Responsibility |
+|------|----------------|
+| `paths.py` | `Settings` (frozen dataclass: `data_dir`, `age`, `sex`, `email`) plus load/save/normalise. Everything the app writes lives under one directory (`~/.not-a-runner`, or `$NOT_A_RUNNER_HOME`) so "erase everything" is enumerable. Corrupt or partial settings degrade to defaults rather than raising — the app must start so the user can fix them. |
+| `credentials.py` | The Garmin password, and only it. `store`/`load`/`clear` over the OS keychain via `keyring`; `GARMIN_EMAIL`/`GARMIN_PASSWORD` stay a *read* fallback, reported as the weaker `source`. With no keychain backend, `store` **raises** rather than inventing a plaintext file of its own. |
+| `jobs.py` | `JobRunner` — one background task at a time on a worker thread, a capped log the page polls, and the MFA gate: `request_mfa` is handed to `auth.get_client` in place of `input`, parks the worker on a `threading.Event`, and `submit_mfa` releases it. |
+| `tasks.py` | The ONLY module that imports `garmin_export` / `running_analysis`. Wraps `run_pull`, `run_analysis` and `run_race`; parses the race form (`parse_race_params`, `parse_duration`); reads the dashboard's `data_summary`; owns `erase` and `archive`. |
+| `security.py` | `new_token`, `host_is_loopback`, `SessionGuard` and `CSP`. The four defences: per-start session token (URL once → `HttpOnly` `SameSite=strict` cookie, stripped from the address bar by a redirect), `Host` allow-list, `X-Session-Token` on every mutating request, and `default-src 'none'`. |
+| `server.py` | `create_app(token)` and the route table. Routes validate, delegate to `tasks`, return JSON. No analysis, no formatting. |
+| `ui.py` | `PAGE`, `STYLE`, `SCRIPT` — the single page, served from three routes so the policy can forbid inline script. Palette is deliberately `html_report.CSS`'s, so shell and report are one product. |
+| `cli.py` | `main()` — argparse, the loopback refusal, `free_port`, the printed URL, `uvicorn.run`. |
+| `__main__.py` | `sys.exit(main())`. |
+
+`runner_app` is a front end, not a layer: every button maps to one existing
+public function called with the same arguments the CLI would pass, so the
+reports it writes are byte-identical to the CLI's.
+
 Tests mirror modules: `tests/` covers `garmin_export` (36 tests),
-`tests/analysis/` covers `running_analysis` (600). Pure logic is unit-tested
-against fixtures; network is exercised via injected fakes (no real API in the
-suite).
+`tests/analysis/` covers `running_analysis` (610), `tests/app/` covers
+`runner_app` (90). Pure logic is unit-tested against fixtures; network is
+exercised via injected fakes (no real API in the suite). The app tests are the
+exception to "fakes": `tests/app/conftest.py` starts **a real uvicorn server on
+a real port** and drives it over real HTTP with `urllib`, because the cookie,
+the `Host` check, the CSRF header and the security headers only exist at that
+layer and a mocked transport would assert nothing.
 
 ## Conventions (follow these)
 
@@ -350,6 +394,48 @@ suite).
   and what each cost — and says in the same breath that the coefficients turning
   them into a percentage of race pace are this report's own model, not a fitted
   one.
+
+### App layer
+
+- **The app is local, and that is not a preference.** Garmin has no consumer
+  OAuth: `garminconnect` signs in with the account e-mail, password and an MFA
+  code, so a hosted copy would take custody of users' Garmin *passwords*
+  alongside Article 9 / PDPA health data — heart rate, HRV, sleep, stress and
+  GPS traces from which a home address is legible. `cli.main` refuses a
+  non-loopback `--host` and returns exit status 2. Don't add a hosted mode,
+  a `--host 0.0.0.0` escape hatch, or a "share this report" upload.
+- **Loopback is necessary and not sufficient.** `127.0.0.1` is an ordinary
+  origin to a browser, so a page the user has open can still POST to it, and
+  DNS rebinding can make it same-origin. All four defences in `security.py`
+  are load-bearing: the per-start session token, the `Host` allow-list (that
+  one *is* the rebinding defence, and it is checked before authentication),
+  the `X-Session-Token` header on every mutating request, and the CSP. Removing
+  any one of them is a security change, not a cleanup.
+- **The CSP allows inline style and never inline script.** The report is
+  self-contained inline CSS and inline SVG, which is why `style-src` carries
+  `'unsafe-inline'`; it contains no `<script>` at all, and neither does the
+  app's own page — hence three routes (`/`, `/app.css`, `/app.js`) rather than
+  one file. Don't inline a handler "just for this button".
+- **The password goes to the OS keychain or nowhere.** `credentials.store`
+  raises when there is no backend rather than falling back to a file this app
+  controls. The environment stays a *read* fallback only, because that is what
+  the CLI has always used, and it is reported to the page as the weaker source
+  by name.
+- **`tasks.py` is the only module that imports the other two packages**, and it
+  calls their public orchestration functions with the arguments the CLI would
+  pass — nothing else. A threshold, a unit or a formatting decision appearing
+  in `runner_app` means it has been put in the wrong package.
+- **One job at a time is correctness, not simplification.** Two syncs race on
+  the watermark file; a sync and an analysis race on the CSVs. `JobRunner.start`
+  raises `JobBusy` and the route answers 409.
+- **Erasure must stay enumerable.** Everything the app writes goes under the
+  app home or the configured data directory, so `tasks.erase` can name all of
+  it. A new file written anywhere else has to be added to `erase`'s target list
+  in the same change.
+- **The page and the script must agree about the DOM.** There is no browser in
+  the suite, so a missing element id throws on load and leaves a blank page
+  that nothing else would catch. `tests/app/test_ui.py` asserts every `$('id')`
+  the script reaches for exists in `PAGE`, and that every tab has a panel.
 
 ### Both
 
@@ -581,6 +667,40 @@ suite).
   (`load.daily_load_series` first). 2.3.3 ships an official cp314 wheel. Don't
   pin back.
 
+### App
+
+- **`load_dotenv()` searches upward from the calling module's own file, not the
+  cwd.** In a checkout that means `credentials.load` finds the repository's
+  `.env` whatever directory the app was started from, so a test asserting "no
+  credentials configured" has to stub `dotenv.load_dotenv`, not just clear the
+  environment and `chdir`.
+- **The launcher's `print` calls pass `flush=True`.** Python line-buffers to a
+  terminal but block-buffers to a pipe, so without it the URL — the one thing
+  the user needs immediately — sits in the buffer until shutdown whenever the
+  output is redirected. `tests/app/test_cli.py` asserts the address is printed.
+- **The session token is compiled into `/app.js`, not read from the cookie.**
+  The cookie is `HttpOnly` and must stay that way, so the page cannot read it;
+  the script route is itself cookie-gated, and `SameSite=strict` means a
+  cross-site `<script src="…/app.js">` arrives without the cookie and is
+  refused before the handler runs. Don't "simplify" this by dropping
+  `HttpOnly`.
+- **`/download/{name}` matches against the directory listing, it does not join
+  onto it.** `next(p for p in out_dir.iterdir() if p.name == name)` cannot
+  express a path at all, so traversal is impossible by construction rather than
+  by a check that has to be right. Don't replace it with `out_dir / name` plus
+  a `resolve()` guard.
+- **The `Host` check runs before authentication.** A rebinding attack that also
+  had the cookie would otherwise pass; ordering is the whole defence. The test
+  sends a valid cookie *and* a hostile `Host` and requires a 403.
+- **`JobRunner.request_mfa` has a timeout and uses it.** Without one, a user
+  who closes the tab at the MFA prompt leaves a worker thread parked forever
+  holding the "busy" flag, and every later sync is refused with 409 until the
+  process is restarted.
+- **A job's result must be JSON-safe.** `run_race` returns a summary whose
+  values are plain scalars and strings — if a future stage returns a frame or a
+  dataclass, the `/api/job` response fails to serialise and the page hangs on
+  "working" with no error. Convert at the `tasks.py` boundary.
+
 ## Output
 
 ### Export (under `data/`, gitignored)
@@ -612,9 +732,29 @@ models behind the prediction with how far each had to extrapolate, the glossary
 and the caveats), `race_report.md` (the plain-text
 twin), plus `race_projection.csv` and `race_block.csv`.
 
+### App (under `~/.not-a-runner/`, or `$NOT_A_RUNNER_HOME`)
+
+`settings.json` (data directory, age, sex, e-mail — never a password) and
+`sync_state.json` (the watermarks; the app's own copy, so it does not depend on
+the cwd the way the CLI's `./.sync_state.json` does). The data directory itself
+is wherever settings point — a checkout's `data/` is adopted on first run when
+it already holds an export, otherwise `~/.not-a-runner/data`.
+
+The Garmin password is in the OS keychain under service `not-a-runner`, and the
+OAuth token cache stays where the export package puts it, `~/.garmin_export/`.
+`tasks.erase` removes all four; `tasks.archive` zips the data directory.
+
 ## Status / known follow-ups
 
-- Fully unit-tested (636 tests: 36 export + 600 analysis).
+- Fully unit-tested (736 tests: 36 export + 610 analysis + 90 app).
+- **The local app is built** — `src/runner_app/`, console script
+  `not-a-runner`, spec at
+  `docs/superpowers/specs/2026-09-13-local-app-design.md`. It has been run
+  against the real 176-run export: the page, both reports, the archive and the
+  erase path all work. **The sync button has not been driven through a real
+  Garmin login** — the credential and MFA paths are covered by unit tests with
+  injected fakes, not by a live account, so `JobRunner.request_mfa` standing in
+  for `input` is the thing to watch on the first authenticated run.
 - **`garmin_export` has not yet been run against a real Garmin account** — the
   flattener field names are based on documented `garminconnect` shapes and
   should be validated on the first authenticated run. Candidates to confirm
@@ -622,10 +762,11 @@ twin), plus `race_projection.csv` and `race_block.csv`.
   `avg_stride_length_cm` unit. `running_analysis` consumes
   `temperature_c` (performance index) and `split_type`, so those three are
   provisional inputs to the report as well — the caveat list says so.
-- `running_analysis/` predates ruff being applied to it: **~76 lint violations
+- `running_analysis/` predates ruff being applied to it: **89 lint violations
   in `src/running_analysis/`, 107 repo-wide** (double quotes, missing docstrings,
   long lines), all in the pre-ruff modules — the report/insights modules added
-  since are clean. `garmin_export/` is clean. Worth a dedicated formatting pass
+  since are clean. `garmin_export/`, `runner_app/` and `tests/app/` are clean.
+  Worth a dedicated formatting pass
   — don't mix it into a feature change (and note `ruff format src/running_analysis/`
   rewrites every pre-ruff file's quotes, so run it deliberately, not as a
   side effect of touching one module).
@@ -640,6 +781,11 @@ twin), plus `race_projection.csv` and `race_block.csv`.
   `docs/superpowers/specs/2026-09-06-race-prediction-and-training-plans-design.md`.
   Course profile, age-graded percentiles, pacing-split optimisation and
   multi-race season planning stay out of scope there.
+- App follow-ups, none blocking: a `pywebview` wrapper for a real window and a
+  double-clickable bundle (purely cosmetic — it wraps the same loopback server);
+  a scheduled background sync; and surfacing `activity_splits.csv` once
+  something reads it. Explicitly **not** planned: any hosted or shared mode —
+  see the App layer conventions for why.
 
 ## Git
 

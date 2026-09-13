@@ -17,6 +17,14 @@ dependencies = [
 [project.scripts]
 garmin-export = "garmin_export.cli:main"
 running-analysis = "running_analysis.cli:main"
+not-a-runner = "runner_app.cli:main"
+
+[project.optional-dependencies]
+app = [
+    "fastapi>=0.141.1",
+    "keyring>=25.7.0",
+    "uvicorn>=0.52.4",
+]
 
 [build-system]
 requires = ["uv_build>=0.12.7,<0.13.0"]
@@ -25,7 +33,7 @@ build-backend = "uv_build"
 [tool.uv.build-backend]
 # One distribution, two importable packages, both under src/.
 module-root = "src"
-module-name = ["garmin_export", "running_analysis"]
+module-name = ["garmin_export", "running_analysis", "runner_app"]
 
 [dependency-groups]
 dev = [
