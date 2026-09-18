@@ -322,20 +322,30 @@ def _park_sync_at_the_code_prompt(live, monkeypatch):
         time.sleep(0.02)
 
 
-def test_a_race_refused_behind_a_code_prompt_says_so_and_can_be_freed(
-    live, monkeypatch
-):
+def test_a_race_runs_straight_through_a_standing_code_prompt(live, monkeypatch):
     # The race report is written from the CSVs on disk and touches Garmin
     # nowhere. What made it look otherwise was a sync parked at the code
-    # prompt holding the runner: the refusal has to name that, and there has
-    # to be a way out of it that is not waiting out the timeout.
+    # prompt holding the runner, so the box sat on screen over a projection
+    # that never asked for it. The race takes the runner instead.
     _park_sync_at_the_code_prompt(live, monkeypatch)
     race = {'race_date': '2027-06-05', 'distance': 'half'}
 
-    refused = live.request('/api/race', 'POST', race)
-    assert refused.status == 409
-    assert 'multi-factor code' in refused.json()['error']
-    assert 'nothing but syncing needs Garmin' in refused.json()['error']
+    started = live.request('/api/race', 'POST', race)
+    assert started.status == 200
+    assert started.json()['kind'] == 'race'
+
+    done = live.wait_for_job()
+    assert done['state'] == 'done'
+    assert done['kind'] == 'race'
+    # And the prompt is gone with the sync that raised it.
+    assert live.request('/api/job').json()['state'] != 'awaiting_mfa'
+    assert live.request('/api/status').json()['busy'] is False
+
+
+def test_the_code_prompt_can_still_be_cancelled_on_its_own(live, monkeypatch):
+    # The Cancel button beside Submit, for a prompt the user cannot answer
+    # and no other work to displace it with.
+    _park_sync_at_the_code_prompt(live, monkeypatch)
 
     cancelled = live.request('/api/mfa', 'DELETE')
     assert cancelled.status == 200
@@ -343,9 +353,6 @@ def test_a_race_refused_behind_a_code_prompt_says_so_and_can_be_freed(
     stopped = live.wait_for_job()
     assert stopped['state'] == 'error'
     assert 'no Garmin sign-in' in stopped['error']
-
-    assert live.request('/api/race', 'POST', race).status == 200
-    assert live.wait_for_job()['state'] == 'done'
 
 
 def test_cancelling_a_code_prompt_needs_the_csrf_header(live, monkeypatch):

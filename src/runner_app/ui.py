@@ -263,6 +263,12 @@ STYLE = """
   }
 }
 * { box-sizing: border-box; }
+/* The script hides things with the `hidden` property, and an author rule that
+   sets `display` beats the browser's own `[hidden]` rule whatever its
+   specificity. `.mfa` is `display: flex`, so without this the Garmin code box
+   was on screen for every job -- including a race projection, which signs in
+   to nothing. Any element toggled with `.hidden` needs this to stay true. */
+[hidden] { display: none !important; }
 body {
   margin: 0;
   background: var(--page);
@@ -519,7 +525,7 @@ async function refresh() {
   renderFiles(status.data);
   renderSettings(status.settings);
   renderCredentials(status.credentials);
-  setBusy(status.busy);
+  setBusy(status.job ? status.job.state === 'running' : status.busy);
   if (status.job && status.job.id !== jobId) showJob(status.job, true);
   return status;
 }
@@ -548,9 +554,16 @@ function showJob(job, replace) {
     + (job.state === 'done' ? ' done'
       : job.state === 'error' ? ' error'
       : job.state === 'awaiting_mfa' ? ' waiting' : '');
-  $('mfa').hidden = job.state !== 'awaiting_mfa';
-  if (job.state === 'awaiting_mfa') $('mfa-code').focus();
-  $('btn-job-close').hidden = job.state === 'running' || job.state === 'awaiting_mfa';
+  // Only a sync signs in to Garmin, so the code box belongs to a sync and to
+  // no other job. Anything else displaces the prompt rather than inheriting
+  // it, and the box goes with the run that raised it.
+  const waiting = job.kind === 'sync' && job.state === 'awaiting_mfa';
+  $('mfa').hidden = !waiting;
+  if (waiting) $('mfa-code').focus();
+  $('btn-job-close').hidden = job.state === 'running' || waiting;
+  // A parked prompt is not work in progress: the buttons that need no Garmin
+  // stay live, and pressing one cancels the prompt.
+  setBusy(job.state === 'running');
   if (job.lines.length) {
     const log = $('job-log');
     log.textContent += job.lines.join('\\n') + '\\n';

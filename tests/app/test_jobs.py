@@ -127,16 +127,48 @@ def _park_at_mfa(runner, kind='sync'):
     return runner
 
 
-def test_a_code_prompt_blocks_work_that_needs_no_garmin_until_it_is_answered():
+def test_a_race_displaces_a_standing_code_prompt_instead_of_queueing_behind_it():
     # This is what made a race projection look like it wanted a Garmin code:
-    # the refusal came from a sync parked at the prompt, not from the race.
+    # the box came from a sync parked at the prompt, not from the race, which
+    # is written from the CSVs on disk. The race takes the runner and the
+    # prompt goes with the sync that raised it.
+    runner = _park_at_mfa(jobs.JobRunner())
+
+    runner.start('race', lambda log: {'ok': True})
+    snap = _settle(runner)
+
+    assert snap['kind'] == 'race'
+    assert snap['state'] == jobs.DONE
+    assert snap['result'] == {'ok': True}
+    assert snap['lines'][0] == jobs.DISPLACED_NOTE
+
+
+def test_a_displaced_sync_does_not_write_its_farewell_into_the_new_job():
+    # The cancelled worker unwinds while the next job is already current, so
+    # its error has to go to its own log or the race reports a Garmin failure
+    # it never had.
+    runner = _park_at_mfa(jobs.JobRunner())
+
+    runner.start('analyze', lambda log: {})
+    snap = _settle(runner)
+
+    # Its own note and nothing else -- no 'the sync stopped', no traceback.
+    assert snap['lines'] == [jobs.DISPLACED_NOTE]
+    assert snap['error'] is None
+
+
+def test_a_second_sync_still_waits_for_the_code_the_first_one_asked_for():
+    # The one job that does sign in is the one job the prompt should stop:
+    # starting another sign-in behind it answers nothing.
     runner = _park_at_mfa(jobs.JobRunner())
 
     with pytest.raises(jobs.JobBusy) as refusal:
-        runner.start('race', lambda log: {})
+        runner.start('sync', lambda log: {})
 
     assert 'multi-factor code' in str(refusal.value)
     assert 'nothing but syncing needs Garmin' in str(refusal.value)
+    runner.cancel_mfa()
+    _settle(runner)
 
 
 def test_cancelling_the_code_prompt_frees_the_runner():

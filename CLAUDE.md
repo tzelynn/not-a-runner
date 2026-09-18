@@ -200,7 +200,7 @@ nothing here decides a number.
 |------|----------------|
 | `paths.py` | `Settings` (frozen dataclass: `data_dir`, `age`, `sex`, `email`) plus load/save/normalise. Everything the app writes lives under one directory (`~/.not-a-runner`, or `$NOT_A_RUNNER_HOME`) so "erase everything" is enumerable. Corrupt or partial settings degrade to defaults rather than raising — the app must start so the user can fix them. |
 | `credentials.py` | The Garmin password, and only it. `store`/`load`/`clear` over the OS keychain via `keyring`; `GARMIN_EMAIL`/`GARMIN_PASSWORD` stay a *read* fallback, reported as the weaker `source`. With no keychain backend, `store` **raises** rather than inventing a plaintext file of its own. |
-| `jobs.py` | `JobRunner` — one background task at a time on a worker thread, a capped log the page polls, and the MFA gate: `request_mfa` is handed to `auth.get_client` in place of `input`, parks the worker on a `threading.Event`, and `submit_mfa` releases it. `cancel_mfa` releases it *without* a code, so a prompt the user cannot answer does not hold the runner — and with it the analysis and the race projection, neither of which touches Garmin — for the whole timeout. |
+| `jobs.py` | `JobRunner` — one background task at a time on a worker thread, a capped log the page polls, and the MFA gate: `request_mfa` is handed to `auth.get_client` in place of `input`, parks the worker on a `threading.Event`, and `submit_mfa` releases it. `cancel_mfa` releases it *without* a code, so a prompt the user cannot answer does not hold the runner for the whole timeout, and `_displace_mfa_prompt` does the same automatically for any job that is not a sync — the analysis and the race projection touch Garmin nowhere and must never sit behind a code box. |
 | `tasks.py` | The ONLY module that imports `garmin_export` / `running_analysis`. Wraps `run_pull`, `run_analysis` and `run_race`; parses the race form (`parse_race_params`, `parse_duration`); reads the dashboard's `data_summary`; owns `erase` and `archive`. |
 | `security.py` | `new_token`, `host_is_loopback`, `SessionGuard` and `CSP`. The four defences: per-start session token (URL once → `HttpOnly` `SameSite=strict` cookie, stripped from the address bar by a redirect), `Host` allow-list, `X-Session-Token` on every mutating request, and `default-src 'none'`. |
 | `server.py` | `create_app(token)` and the route table. Routes validate, delegate to `tasks`, return JSON. No analysis, no formatting. |
@@ -214,7 +214,7 @@ reports it writes are byte-identical to the CLI's.
 
 Tests mirror modules: `tests/` covers `garmin_export` (36 tests),
 `tests/analysis/` covers `running_analysis` (618), `tests/app/` covers
-`runner_app` (97). Pure logic is unit-tested against fixtures; network is
+`runner_app` (102). Pure logic is unit-tested against fixtures; network is
 exercised via injected fakes (no real API in the suite). The app tests are the
 exception to "fakes": `tests/app/conftest.py` starts **a real uvicorn server on
 a real port** and drives it over real HTTP with `urllib`, because the cookie,
@@ -440,12 +440,23 @@ layer and a mocked transport would assert nothing.
   in `runner_app` means it has been put in the wrong package.
 - **One job at a time is correctness, not simplification.** Two syncs race on
   the watermark file; a sync and an analysis race on the CSVs. `JobRunner.start`
-  raises `JobBusy` and the route answers 409. But the refusal has to name what
-  is blocking: a sync parked at the MFA prompt held the runner for the whole
-  `MFA_TIMEOUT_S`, so pressing *Project this race* was refused while a Garmin
-  code box sat on screen — which reads as the race wanting a Garmin code, when
-  nothing but the sync ever talks to Garmin. Hence `cancel_mfa`, the
-  `DELETE /api/mfa` route and the Cancel button beside Submit.
+  raises `JobBusy` and the route answers 409.
+- **A code prompt belongs to the sync that raised it, and to nothing else.**
+  Only `sync` signs in to Garmin; the analysis and the race projection are
+  written from the CSVs already on disk. A sync parked at the prompt used to
+  hold the runner for the whole `MFA_TIMEOUT_S`, so pressing *Project this
+  race* was refused while a Garmin code box sat on screen — which reads as the
+  race wanting a code that nothing but the sync has ever needed. So
+  `JobRunner.start` cancels a standing prompt for any `kind != SYNC`, waits
+  for that worker to unwind (`_displace_mfa_prompt`), and logs `DISPLACED_NOTE`
+  as the new job's first line; the worker's own farewell goes to its own log,
+  which is why the task logger is bound to its `Job` rather than to whichever
+  job is current. The page gates the box on `job.kind === 'sync'` for the same
+  reason, and a parked prompt no longer counts as busy, so the buttons that
+  need no Garmin stay live. A *second sync* is still refused with the message
+  naming the block — there the standing prompt is the answer. `cancel_mfa`,
+  `DELETE /api/mfa` and the Cancel button remain the way out when there is no
+  other work to displace it with.
 - **Erasure must stay enumerable.** Everything the app writes goes under the
   app home or the configured data directory, so `tasks.erase` can name all of
   it. A new file written anywhere else has to be added to `erase`'s target list
@@ -454,6 +465,14 @@ layer and a mocked transport would assert nothing.
   the suite, so a missing element id throws on load and leaves a blank page
   that nothing else would catch. `tests/app/test_ui.py` asserts every `$('id')`
   the script reaches for exists in `PAGE`, and that every tab has a panel.
+- **`hidden` only hides while no author rule sets `display`.** The script hides
+  with the `hidden` property, and author declarations beat the browser's own
+  `[hidden] { display: none }` whatever their specificity — so `.mfa`'s
+  `display: flex` meant the Garmin code box was on screen for *every* job,
+  including a race projection that signs in to nothing. `STYLE` therefore opens
+  with `[hidden] { display: none !important; }`, and nothing else may declare
+  `display` with `!important` — that ties on specificity and hands the decision
+  to source order. `test_ui` asserts both.
 
 ### Both
 
@@ -728,7 +747,15 @@ layer and a mocked transport would assert nothing.
   refused work is still five minutes, and the refusal arrives while the code box
   is still on screen. `cancel_mfa` sets the same event with no code and a
   `_mfa_cancelled` flag, so the worker raises a message saying the sync stopped
-  and that the export on disk needs no sign-in to analyse.
+  and that the export on disk needs no sign-in to analyse. Starting an analysis
+  or a race projection now does the same thing on the user's behalf, so the
+  five minutes are never spent on work that needed no code.
+- **The task logger is bound to its own `Job`.** A displaced worker unwinds out
+  of `request_mfa` *after* the job that displaced it is already current, so a
+  logger reading `self._job` wrote the cancelled sync's error and traceback
+  into the race's log — a Garmin failure reported by a run that never signed
+  in. `start` hands the task an `emit` closed over its own `job`; `self.log`
+  stays for the runner's own lines.
 - **A job's result must be JSON-safe.** `run_race` returns a summary whose
   values are plain scalars and strings — if a future stage returns a frame or a
   dataclass, the `/api/job` response fails to serialise and the page hangs on
@@ -779,7 +806,7 @@ OAuth token cache stays where the export package puts it, `~/.garmin_export/`.
 
 ## Status / known follow-ups
 
-- Fully unit-tested (751 tests: 36 export + 618 analysis + 97 app).
+- Fully unit-tested (756 tests: 36 export + 618 analysis + 102 app).
 - **The local app is built** — `src/runner_app/`, console script
   `not-a-runner`, spec at
   `docs/superpowers/specs/2026-09-13-local-app-design.md`. It has been run

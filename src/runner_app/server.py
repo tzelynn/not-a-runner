@@ -175,12 +175,21 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
 
     @app.post('/api/analyze')
     async def analyze(request: Request) -> JSONResponse:
-        """Run the full analysis and write the training report."""
+        """Run the full analysis and write the training report.
+
+        Reads the CSVs already on disk and signs in to nothing, so a sync
+        parked at the code prompt is cancelled rather than waited on.
+        """
         return _start(request, 'analyze', tasks.analyze(_settings(request)))
 
     @app.post('/api/race')
     async def race(request: Request) -> JSONResponse:
-        """Project a race and write the race report."""
+        """Project a race and write the race report.
+
+        Like the analysis, this is written from the export already on disk and
+        touches Garmin nowhere -- which is why it never raises a code prompt,
+        and cancels one it finds standing.
+        """
         try:
             params = tasks.parse_race_params(await _payload(request))
         except ValueError as exc:
@@ -199,9 +208,10 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
     async def cancel_mfa(request: Request) -> JSONResponse:
         """Abandon a sync that is waiting for a multi-factor code.
 
-        The prompt otherwise holds the runner for the whole MFA timeout, and
-        an analysis or a race projection -- neither of which touches Garmin --
-        is refused behind it.
+        The Cancel button beside Submit, for a prompt the user cannot answer:
+        without it the only ways out are waiting out ``MFA_TIMEOUT_S`` or
+        restarting. Starting an analysis or a race projection cancels it too,
+        since neither touches Garmin.
         """
         if not _runner(request).cancel_mfa():
             return _bad('Nothing is waiting for a code right now.', status=409)
