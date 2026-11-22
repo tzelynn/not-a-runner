@@ -59,3 +59,29 @@ def test_the_race_form_offers_the_distances_the_server_accepts():
 
     offered = set(re.findall(r'<option value="([^"]+)"', ui.PAGE))
     assert set(tasks.DISTANCES) <= offered
+
+
+def test_hiding_an_element_actually_hides_it():
+    # The script hides with the `hidden` property, but an author rule setting
+    # `display` beats the browser's own `[hidden]` rule regardless of
+    # specificity. `.mfa` is `display: flex`, so without this rule the Garmin
+    # code box stayed on screen through every job -- a race projection, which
+    # signs in to nothing, included.
+    rule = re.search(r'\[hidden\]\s*\{([^}]*)\}', ui.STYLE)
+    assert rule, 'the stylesheet must neutralise author display rules'
+    assert re.search(r'display:\s*none\s*!important', rule.group(1))
+
+    # And nothing else may claim `display` with `!important`: that ties on
+    # specificity with `[hidden]` and then source order decides, which is
+    # exactly the silent breakage the rule above exists to prevent.
+    for selector, body in re.findall(r'([^{}]+)\{([^}]*)\}', ui.STYLE):
+        if '[hidden]' in selector:
+            continue
+        assert not re.search(r'display:[^;]*!important', body), selector.strip()
+
+
+def test_the_elements_that_depend_on_that_rule_are_the_ones_we_think():
+    # Named rather than inferred, so a new hidden-toggled element with a
+    # display-setting class is a test failure someone has to look at.
+    hidden_ids = set(re.findall(r"\$\('([\w-]+)'\)\.hidden", ui.SCRIPT))
+    assert hidden_ids == {'job', 'mfa', 'btn-job-close'}

@@ -168,7 +168,7 @@ orchestration, and everything between them is a pure metric module.
 | `endurance.py` | The athlete's own Peronnet-Thibault curve: `fit_endurance_index` → `EnduranceProfile` (the endurance index, %MAS lost per e-fold of duration, fitted to their mean-maximal curve with `hr_frac` controlled for, shrunk toward the published −6.40 and clamped to −9.96…−4.07), `sustainable_speed`, `time_for_distance`, `daniels_endurance_index` (what the VDOT table assumes) and `endurance_verdict`. |
 | `durability.py` | The two things a pace model cannot see. `measure_durability` reads fatigue resistance off the median decoupling of the athlete's long runs; `assess_readiness` prices weekly volume and longest run against the race distance; `derate` combines them into a signed percentage of race pace, capped, with a sentence per component. The durability part is a *deviation* from typical, because the race-fitted models already contain the typical decline. |
 | `racetime.py` | `time_at_vdot` (the brentq fixed point that finally wires up `zones.velocity_at_vdot`), `riegel_exponent`, `tanda_pace`, and `predict_time` — the five-model ensemble. Members declare a `family` and are pooled within it before being pooled across (`_generalised_mean` / `_pool`), only the disagreement their own errors cannot explain is charged (`_heterogeneity`: DerSimonian-Laird `tau²`, Higgins-Thompson `I²`), each member's sigma is grown by how far it extrapolates from its anchor, Daniels is widened by endurance-index mismatch, fitness uncertainty is folded in *in quadrature*, and the `durability` derate is applied last. |
-| `raceplan.py` | `build_race_plan` → `RacePlan`: phases back-computed from the race date, weekly volume/intensity/sessions priced in *that week's projected* zones, reflowed around `Window` inactivity. `volume_to_trimp` is the loop — planned kilometres become planned load in the athlete's own units, and that drives the projection. `assess_goal` → `GoalAssessment`. |
+| `raceplan.py` | `build_race_plan` → `RacePlan`: phases back-computed from the race date, weekly volume/intensity/sessions priced in *that week's projected* zones, reflowed around `Window` inactivity. `weekday_volume_shares` reads which days of the week the athlete actually runs, and how far, so a `Window` costs only the days it covers rather than the whole week it touches. `volume_to_trimp` is the loop — planned kilometres become planned load in the athlete's own units, and that drives the projection. `assess_goal` → `GoalAssessment`. |
 | `race_html.py` | `write_race_report_html` — `race_report.html`, rendered with `html_report`'s `CSS`/`card`/`table`/`tile` so the two reports cannot drift apart visually. |
 | `cli.py` | `_load_context(...)` (the shared load path), `run_analysis(...)`, `run_race(...)` + `main()` argparse entrypoint (`analyze` and `race`). `--age`/`--sex` build the `AnalysisConfig` via `dataclasses.replace`; the race inputs are function arguments, not config. |
 | `__main__.py` | `sys.exit(main())`. |
@@ -200,7 +200,7 @@ nothing here decides a number.
 |------|----------------|
 | `paths.py` | `Settings` (frozen dataclass: `data_dir`, `age`, `sex`, `email`) plus load/save/normalise. Everything the app writes lives under one directory (`~/.not-a-runner`, or `$NOT_A_RUNNER_HOME`) so "erase everything" is enumerable. Corrupt or partial settings degrade to defaults rather than raising — the app must start so the user can fix them. |
 | `credentials.py` | The Garmin password, and only it. `store`/`load`/`clear` over the OS keychain via `keyring`; `GARMIN_EMAIL`/`GARMIN_PASSWORD` stay a *read* fallback, reported as the weaker `source`. With no keychain backend, `store` **raises** rather than inventing a plaintext file of its own. |
-| `jobs.py` | `JobRunner` — one background task at a time on a worker thread, a capped log the page polls, and the MFA gate: `request_mfa` is handed to `auth.get_client` in place of `input`, parks the worker on a `threading.Event`, and `submit_mfa` releases it. |
+| `jobs.py` | `JobRunner` — one background task at a time on a worker thread, a capped log the page polls, and the MFA gate: `request_mfa` is handed to `auth.get_client` in place of `input`, parks the worker on a `threading.Event`, and `submit_mfa` releases it. `cancel_mfa` releases it *without* a code, so a prompt the user cannot answer does not hold the runner for the whole timeout, and `_displace_mfa_prompt` does the same automatically for any job that is not a sync — the analysis and the race projection touch Garmin nowhere and must never sit behind a code box. |
 | `tasks.py` | The ONLY module that imports `garmin_export` / `running_analysis`. Wraps `run_pull`, `run_analysis` and `run_race`; parses the race form (`parse_race_params`, `parse_duration`); reads the dashboard's `data_summary`; owns `erase` and `archive`. |
 | `security.py` | `new_token`, `host_is_loopback`, `SessionGuard` and `CSP`. The four defences: per-start session token (URL once → `HttpOnly` `SameSite=strict` cookie, stripped from the address bar by a redirect), `Host` allow-list, `X-Session-Token` on every mutating request, and `default-src 'none'`. |
 | `server.py` | `create_app(token)` and the route table. Routes validate, delegate to `tasks`, return JSON. No analysis, no formatting. |
@@ -213,8 +213,8 @@ public function called with the same arguments the CLI would pass, so the
 reports it writes are byte-identical to the CLI's.
 
 Tests mirror modules: `tests/` covers `garmin_export` (36 tests),
-`tests/analysis/` covers `running_analysis` (610), `tests/app/` covers
-`runner_app` (90). Pure logic is unit-tested against fixtures; network is
+`tests/analysis/` covers `running_analysis` (618), `tests/app/` covers
+`runner_app` (102). Pure logic is unit-tested against fixtures; network is
 exercised via injected fakes (no real API in the suite). The app tests are the
 exception to "fakes": `tests/app/conftest.py` starts **a real uvicorn server on
 a real port** and drives it over real HTTP with `urllib`, because the cookie,
@@ -327,6 +327,19 @@ layer and a mocked transport would assert nothing.
 
 ### Race layer
 
+- **A window costs the days it covers, not the weeks it touches.** Flying out
+  on a Saturday does not undo the Tuesday and Thursday already run that week,
+  so `raceplan._week_retained_share` weights each day of a plan week by
+  `weekday_volume_shares` — the share of a typical week's distance this athlete
+  runs on that weekday, read over the same trailing
+  `cfg.race_volume_window_weeks` the plan reads volume over. A window covering
+  all seven days still returns its `retained` exactly, so a genuine week off is
+  unchanged; a window falling only on rest days costs nothing and does not mark
+  the week away at all. The return-week cap is priced the same way: scaled by
+  what the break actually cost, so a full week off still comes back at
+  `cfg.race_return_volume_share` and a two-day trip is not held back as though
+  it were one.
+
 - **The plan and the projection are one loop.** `raceplan.volume_to_trimp`
   turns planned kilometres into planned load in the athlete's own units, and
   that is what `projection` rolls forward. A test holds the history identical,
@@ -428,6 +441,22 @@ layer and a mocked transport would assert nothing.
 - **One job at a time is correctness, not simplification.** Two syncs race on
   the watermark file; a sync and an analysis race on the CSVs. `JobRunner.start`
   raises `JobBusy` and the route answers 409.
+- **A code prompt belongs to the sync that raised it, and to nothing else.**
+  Only `sync` signs in to Garmin; the analysis and the race projection are
+  written from the CSVs already on disk. A sync parked at the prompt used to
+  hold the runner for the whole `MFA_TIMEOUT_S`, so pressing *Project this
+  race* was refused while a Garmin code box sat on screen — which reads as the
+  race wanting a code that nothing but the sync has ever needed. So
+  `JobRunner.start` cancels a standing prompt for any `kind != SYNC`, waits
+  for that worker to unwind (`_displace_mfa_prompt`), and logs `DISPLACED_NOTE`
+  as the new job's first line; the worker's own farewell goes to its own log,
+  which is why the task logger is bound to its `Job` rather than to whichever
+  job is current. The page gates the box on `job.kind === 'sync'` for the same
+  reason, and a parked prompt no longer counts as busy, so the buttons that
+  need no Garmin stay live. A *second sync* is still refused with the message
+  naming the block — there the standing prompt is the answer. `cancel_mfa`,
+  `DELETE /api/mfa` and the Cancel button remain the way out when there is no
+  other work to displace it with.
 - **Erasure must stay enumerable.** Everything the app writes goes under the
   app home or the configured data directory, so `tasks.erase` can name all of
   it. A new file written anywhere else has to be added to `erase`'s target list
@@ -436,6 +465,14 @@ layer and a mocked transport would assert nothing.
   the suite, so a missing element id throws on load and leaves a blank page
   that nothing else would catch. `tests/app/test_ui.py` asserts every `$('id')`
   the script reaches for exists in `PAGE`, and that every tab has a panel.
+- **`hidden` only hides while no author rule sets `display`.** The script hides
+  with the `hidden` property, and author declarations beat the browser's own
+  `[hidden] { display: none }` whatever their specificity — so `.mfa`'s
+  `display: flex` meant the Garmin code box was on screen for *every* job,
+  including a race projection that signs in to nothing. `STYLE` therefore opens
+  with `[hidden] { display: none !important; }`, and nothing else may declare
+  `display` with `!important` — that ties on specificity and hands the decision
+  to source order. `test_ui` asserts both.
 
 ### Both
 
@@ -605,6 +642,15 @@ layer and a mocked transport would assert nothing.
   scored out-of-sample under `TimeSeriesSplit` and rejected unless it beats
   predicting the mean. `test_projection` has a test that fits it to pure noise
   and requires refusal — without that the `modelled` tier means nothing.
+- **A `Window` is a range of days, and plan weeks almost never line up with
+  it.** Plan weeks start on whichever weekday the plan is built, so a Monday-to-
+  Sunday trip straddles two of them and a Saturday departure lands in the middle
+  of one. Zeroing every week a window touches therefore deleted training the
+  athlete would actually have done: on a real history, leaving on a Saturday
+  blanked a week whose Sunday long run, Tuesday and Thursday were all behind it,
+  costing 94% of a week that in fact lost 6.5%. The weekday profile is measured
+  volume, not run count — one athlete's Sunday is 43.5% of their week — so the
+  weighting has to be by distance.
 - **`raceplan.weekly_volumes` ramps against the highest week so far, not the
   previous week.** That is what the 10% rule governs (new highs), and it stops a
   recovery week stalling the block or a week off resetting the progression to
@@ -696,6 +742,20 @@ layer and a mocked transport would assert nothing.
   who closes the tab at the MFA prompt leaves a worker thread parked forever
   holding the "busy" flag, and every later sync is refused with 409 until the
   process is restarted.
+- **`JobRunner.request_mfa` has a timeout, and a timeout is not an exit.** The
+  timeout stops a closed tab parking a worker forever, but five minutes of
+  refused work is still five minutes, and the refusal arrives while the code box
+  is still on screen. `cancel_mfa` sets the same event with no code and a
+  `_mfa_cancelled` flag, so the worker raises a message saying the sync stopped
+  and that the export on disk needs no sign-in to analyse. Starting an analysis
+  or a race projection now does the same thing on the user's behalf, so the
+  five minutes are never spent on work that needed no code.
+- **The task logger is bound to its own `Job`.** A displaced worker unwinds out
+  of `request_mfa` *after* the job that displaced it is already current, so a
+  logger reading `self._job` wrote the cancelled sync's error and traceback
+  into the race's log — a Garmin failure reported by a run that never signed
+  in. `start` hands the task an `emit` closed over its own `job`; `self.log`
+  stays for the runner's own lines.
 - **A job's result must be JSON-safe.** `run_race` returns a summary whose
   values are plain scalars and strings — if a future stage returns a frame or a
   dataclass, the `/api/job` response fails to serialise and the page hangs on
@@ -746,7 +806,7 @@ OAuth token cache stays where the export package puts it, `~/.garmin_export/`.
 
 ## Status / known follow-ups
 
-- Fully unit-tested (736 tests: 36 export + 610 analysis + 90 app).
+- Fully unit-tested (756 tests: 36 export + 618 analysis + 102 app).
 - **The local app is built** — `src/runner_app/`, console script
   `not-a-runner`, spec at
   `docs/superpowers/specs/2026-09-13-local-app-design.md`. It has been run

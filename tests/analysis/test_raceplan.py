@@ -641,3 +641,108 @@ def test_race_week_readiness_reads_the_plans_own_final_weeks():
     joined = ' '.join(plan.readiness.shortfalls)
     assert 'You are averaging' not in joined
     assert 'eight weeks into the race' in joined
+
+
+# --- windows that cover only part of a week ---------------------------------
+
+
+def _days(start_week, first_day, last_day, retained=0.0):
+    """A window running from one weekday offset to another within the block."""
+    week = TODAY + dt.timedelta(weeks=start_week)
+    return raceplan.Window(
+        start=week + dt.timedelta(days=first_day),
+        end=week + dt.timedelta(days=last_day),
+        retained=retained,
+    )
+
+
+def test_weekday_shares_read_the_athletes_own_running_days():
+    # The fixture runs four consecutive days a week and rests the other three.
+    # The four carry the week between them; the three carry nothing, which is
+    # the whole point — a trip over them costs no training.
+    shares = raceplan.weekday_volume_shares(_detail())
+
+    assert sum(shares) == pytest.approx(1.0)
+    assert sum(1 for s in shares if s == 0) == 3
+    assert all(0.2 < s < 0.3 for s in shares if s > 0)
+
+
+def test_weekday_shares_fall_back_to_a_flat_week_without_a_history():
+    assert raceplan.weekday_volume_shares(pd.DataFrame()) == [pytest.approx(1 / 7)] * 7
+
+
+def test_leaving_midweek_keeps_the_runs_already_done_that_week():
+    # Away from the fourth day of the week onward. Three of the athlete's four
+    # running days are behind them by then, so three quarters of the week
+    # stands — it is not a zero week.
+    normal = _plan(race_in_weeks=12)
+    partial = _plan(race_in_weeks=12, windows=[_days(4, 3, 13)])
+    week = partial.weeks[4]
+    # What the athlete normally runs on the three days before they leave.
+    kept = (
+        1.0
+        - raceplan.weekday_volume_shares(_detail())[
+            (TODAY + dt.timedelta(days=3)).weekday()
+        ]
+    )
+
+    assert 0.7 < kept < 0.8
+    assert week.inactive
+    assert week.volume_km == pytest.approx(normal.weeks[4].volume_km * kept, rel=0.02)
+    assert week.trimp > 0
+    assert week.sessions
+    assert 'seven days' in week.note
+
+
+def test_a_window_falling_only_on_rest_days_costs_nothing():
+    # The fixture never runs on the fifth, sixth or seventh day of its week.
+    normal = _plan(race_in_weeks=12)
+    away = _plan(race_in_weeks=12, windows=[_days(4, 4, 6)])
+
+    assert not away.weeks[4].inactive
+    assert _volumes(away) == pytest.approx(_volumes(normal))
+    assert away.prediction.time_s == pytest.approx(normal.prediction.time_s)
+
+
+def test_a_window_covering_a_whole_week_still_empties_it():
+    # The partial-week rule must not soften a genuine week off: seven days
+    # covered at retained 0.0 is still a zero week.
+    plan = _plan(race_in_weeks=12, windows=[_days(4, 0, 6)])
+
+    assert plan.weeks[4].inactive
+    assert plan.weeks[4].volume_km == pytest.approx(0.0)
+    assert 'training to stop' in plan.weeks[4].note
+
+
+def test_a_week_only_partly_away_is_detrained_only_for_what_it_lost():
+    shares = raceplan.weekday_volume_shares(_detail())
+    kept = raceplan._week_retained_share(
+        TODAY + dt.timedelta(weeks=4), [_days(4, 3, 13)], shares
+    )
+    expected = 1.0 - shares[(TODAY + dt.timedelta(days=3)).weekday()]
+
+    assert kept == pytest.approx(expected)
+    # Roughly a day and three quarters off, not seven.
+    assert raceplan._days_off([None, kept]) == {2: pytest.approx(7.0 * (1.0 - kept))}
+    assert 1.0 < raceplan._days_off([None, kept])[2] < 2.5
+
+
+def test_the_return_cap_is_priced_by_what_the_break_actually_cost():
+    # A full week off returns at `race_return_volume_share`; a week that only
+    # gave up its last day has almost nothing to re-enter from and is not held
+    # back as though it did.
+    full = _plan(race_in_weeks=14, windows=[_days(4, 0, 6)])
+    slight = _plan(race_in_weeks=14, windows=[_days(4, 3, 6)])
+    before = full.weeks[3].volume_km
+
+    assert full.weeks[5].volume_km <= before * DEFAULTS.race_return_volume_share + 1e-6
+    assert slight.weeks[5].volume_km > full.weeks[5].volume_km
+
+
+def test_leaving_midweek_costs_less_than_the_whole_week():
+    steady = _plan(race_in_weeks=14)
+    partial = _plan(race_in_weeks=14, windows=[_days(4, 3, 13)])
+    whole = _plan(race_in_weeks=14, windows=[_days(4, 0, 13)])
+
+    assert steady.prediction.time_s < partial.prediction.time_s
+    assert partial.prediction.time_s < whole.prediction.time_s

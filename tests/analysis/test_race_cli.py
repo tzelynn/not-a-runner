@@ -338,10 +338,12 @@ def test_unavailable_takes_several_windows_in_one_flag_and_repeated(tmp_path):
     )
 
     assert code == 0
+    # A window rarely lines up with the plan's own weeks, so a week it touches
+    # may be fully away (`away`) or only partly (`41 km (away)`). Both count.
     weeks = [
         line.split('|')[1].strip()
         for line in (out / 'race_report.md').read_text().splitlines()
-        if line.startswith('| 2026-') and '| away |' in line
+        if line.startswith('| 2026-') and 'away' in line
     ]
     # Every declared window shows up, not just the first: three separate
     # stretches of the block are away, in the three periods that were asked for.

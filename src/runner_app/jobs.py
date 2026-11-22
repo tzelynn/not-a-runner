@@ -26,8 +26,23 @@ AWAITING_MFA = 'awaiting_mfa'
 DONE = 'done'
 ERROR = 'error'
 
+#: The one job kind that signs in to Garmin. Everything else reads the export
+#: already on disk, so nothing else can ever ask for a code.
+SYNC = 'sync'
+
 #: How long the worker waits for an MFA code before giving up, in seconds.
 MFA_TIMEOUT_S = 300.0
+
+#: How long to wait for a displaced worker to unwind out of the code prompt.
+MFA_RELEASE_TIMEOUT_S = 5.0
+
+#: Logged first by a job that took the runner from a sync parked at the code
+#: prompt, so the log says why the sync stopped.
+DISPLACED_NOTE = (
+    'A sync was waiting for a Garmin multi-factor code; it was cancelled so '
+    'this could run. Nothing was downloaded, and this reads only the export '
+    'already on disk.'
+)
 
 #: Most log lines kept for one job. Long syncs log one line per failure only,
 #: so this is generous; the cap exists so a pathological run cannot grow
@@ -76,6 +91,7 @@ class JobRunner:
         self._thread: threading.Thread | None = None
         self._mfa_event = threading.Event()
         self._mfa_code: str | None = None
+        self._mfa_cancelled = False
 
     # --- lifecycle --------------------------------------------------------
 
@@ -86,6 +102,11 @@ class JobRunner:
 
     def start(self, kind: str, fn: Callable[[Callable[[str], None]], dict]) -> Job:
         """Start ``fn`` on a worker thread.
+
+        A standing multi-factor prompt does not block a job that needs no
+        Garmin sign-in. Only a sync ever signs in, so anything else cancels
+        the prompt and takes the runner -- the code box belongs to the sync it
+        came from, and goes when the sync does.
 
         Args:
             kind: Job kind, used by the UI to label the run.
@@ -98,29 +119,48 @@ class JobRunner:
         Raises:
             JobBusy: If another job is still running.
         """
+        displaced = self._displace_mfa_prompt() if kind != SYNC else False
         with self._lock:
             if self._job is not None and self._job.state in (RUNNING, AWAITING_MFA):
+                if self._job.state == AWAITING_MFA:
+                    # Only a second sync reaches this now, and there the
+                    # standing prompt is the answer: enter that code rather
+                    # than starting another sign-in behind it.
+                    raise JobBusy(
+                        f'The {self._job.kind} run is waiting for a '
+                        'multi-factor code. Enter it, or cancel the prompt, '
+                        'and try again \u2014 nothing but syncing needs Garmin.'
+                    )
                 raise JobBusy(f'A {self._job.kind} run is already in progress.')
             job = Job(
                 id=uuid.uuid4().hex,
                 kind=kind,
                 started_at=datetime.now().strftime('%H:%M:%S'),
             )
+            if displaced:
+                job.lines.append(DISPLACED_NOTE)
             self._job = job
             self._mfa_event.clear()
             self._mfa_code = None
+            self._mfa_cancelled = False
+
+        def emit(message: str) -> None:
+            # Bound to this job, not to whichever job is current: a displaced
+            # worker unwinding out of the code prompt must not write its
+            # farewell into the log of the job that displaced it.
+            self._append(job, message)
 
         def runner() -> None:
             try:
-                result = fn(self.log)
+                result = fn(emit)
             except Exception as exc:  # noqa: BLE001 - every failure is reported
                 with self._lock:
                     job.error = f'{type(exc).__name__}: {exc}'
                     job.state = ERROR
                     job.finished_at = datetime.now().strftime('%H:%M:%S')
-                self.log(job.error)
+                emit(job.error)
                 for line in traceback.format_exc().splitlines()[-6:]:
-                    self.log(line)
+                    emit(line)
             else:
                 with self._lock:
                     job.result = result if isinstance(result, dict) else {}
@@ -140,11 +180,23 @@ class JobRunner:
                 the oldest.
         """
         with self._lock:
-            if self._job is None:
-                return
-            self._job.lines.append(str(message))
-            if len(self._job.lines) > MAX_LINES:
-                del self._job.lines[: len(self._job.lines) - MAX_LINES]
+            job = self._job
+        self._append(job, message)
+
+    def _append(self, job: Job | None, message: str) -> None:
+        """Append one line to ``job``'s own log.
+
+        Args:
+            job: The job the line belongs to, or ``None`` for no job at all.
+            message: The line to record. Lines beyond :data:`MAX_LINES` drop
+                the oldest.
+        """
+        if job is None:
+            return
+        with self._lock:
+            job.lines.append(str(message))
+            if len(job.lines) > MAX_LINES:
+                del job.lines[: len(job.lines) - MAX_LINES]
 
     # --- multi-factor authentication --------------------------------------
 
@@ -162,7 +214,8 @@ class JobRunner:
             The code the user typed.
 
         Raises:
-            RuntimeError: If no code arrives within :data:`MFA_TIMEOUT_S`.
+            RuntimeError: If the prompt is cancelled, or no code arrives
+                within :data:`MFA_TIMEOUT_S`.
         """
         with self._lock:
             if self._job is not None:
@@ -171,8 +224,15 @@ class JobRunner:
         got = self._mfa_event.wait(MFA_TIMEOUT_S)
         with self._lock:
             code = self._mfa_code
+            cancelled = self._mfa_cancelled
             if self._job is not None and self._job.state == AWAITING_MFA:
                 self._job.state = RUNNING
+        if cancelled:
+            raise RuntimeError(
+                'The multi-factor prompt was cancelled, so the sync stopped. '
+                'Nothing was downloaded, and the export already on disk is '
+                'untouched \u2014 analysing it needs no Garmin sign-in.'
+            )
         if not got or not code:
             raise RuntimeError(
                 'No multi-factor code was entered in time; the sync was '
@@ -196,6 +256,47 @@ class JobRunner:
         if waiting:
             self._mfa_event.set()
         return waiting
+
+    def cancel_mfa(self) -> bool:
+        """Release a worker parked at the MFA prompt without a code.
+
+        Without this the only ways out of a prompt the user cannot answer are
+        waiting :data:`MFA_TIMEOUT_S` or restarting the process, and until then
+        the runner counts as busy -- so an analysis or a race projection, which
+        need no Garmin sign-in at all, are refused behind a Garmin prompt.
+
+        Returns:
+            ``True`` if a worker was waiting, ``False`` otherwise.
+        """
+        with self._lock:
+            waiting = self._job is not None and self._job.state == AWAITING_MFA
+            if waiting:
+                self._mfa_code = None
+                self._mfa_cancelled = True
+        if waiting:
+            self._mfa_event.set()
+        return waiting
+
+    def _displace_mfa_prompt(self) -> bool:
+        """Cancel a standing code prompt and wait for its worker to unwind.
+
+        This is what keeps the Garmin code box out of the analysis and the
+        race projection. Neither signs in to anything, so a prompt they did
+        not raise must not stand in front of them -- and it cannot simply be
+        ignored either, because the sync it belongs to would then write the
+        CSVs underneath whichever job displaced it.
+
+        Returns:
+            ``True`` if a prompt was standing and was cancelled, ``False``
+            if there was none.
+        """
+        if not self.cancel_mfa():
+            return False
+        with self._lock:
+            thread = self._thread
+        if thread is not None:
+            thread.join(MFA_RELEASE_TIMEOUT_S)
+        return True
 
     # --- reporting --------------------------------------------------------
 
