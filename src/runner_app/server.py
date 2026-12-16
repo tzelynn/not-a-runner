@@ -1,13 +1,15 @@
-"""The HTTP surface: one page, a handful of JSON endpoints, and the reports.
+"""The HTTP surface: one page, its scripts, and a handful of JSON endpoints.
 
 Every route is guarded by :class:`runner_app.security.SessionGuard`, so there
 is no unauthenticated surface at all beyond the favicon. Routes do three
 things and no more: validate what came in, hand it to
-:mod:`runner_app.tasks`, and return JSON. No analysis lives here.
+:mod:`runner_app.tasks`, and return JSON. No analysis lives here, and no
+formatting: the dashboards arrive as payloads the analysis already wrote.
 """
 
 from __future__ import annotations
 
+import contextlib
 import tempfile
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -16,18 +18,22 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 from runner_app import credentials as creds
-from runner_app import paths, security, tasks, ui
+from runner_app import paths, security, tasks
 from runner_app.jobs import JobBusy, JobRunner
 from runner_app.paths import Settings
 
-#: Media types for the files the output directory is allowed to hand back.
-DOWNLOAD_TYPES = {
-    '.csv': 'text/csv; charset=utf-8',
-    '.md': 'text/markdown; charset=utf-8',
-    '.html': 'text/html; charset=utf-8',
-    '.png': 'image/png',
-    '.json': 'application/json',
+#: The page's files, by the path they are served at, with their media type.
+#: A fixed table rather than a directory listing: nothing a request names is
+#: ever joined onto a path.
+STATIC = {
+    '/': ('index.html', 'text/html; charset=utf-8'),
+    '/app.css': ('app.css', 'text/css; charset=utf-8'),
+    '/charts.js': ('charts.js', 'application/javascript; charset=utf-8'),
+    '/render.js': ('render.js', 'application/javascript; charset=utf-8'),
 }
+
+#: Replaced, once, by the session token when ``app.js`` is served.
+TOKEN_PLACEHOLDER = '__SESSION_TOKEN__'
 
 
 def create_app(token: str | None = None) -> FastAPI:
@@ -46,6 +52,7 @@ def create_app(token: str | None = None) -> FastAPI:
     app.state.token = token or security.new_token()
     app.state.settings = paths.load_settings()
     app.state.runner = JobRunner()
+    app.state.attempted = {}
     app.add_middleware(security.SessionGuard, token=app.state.token)
     _register(app)
     return app
@@ -98,15 +105,15 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
     """
     # --- the page ---------------------------------------------------------
 
-    @app.get('/')
-    async def index() -> Response:
-        """Serve the single page."""
-        return Response(ui.PAGE, media_type='text/html; charset=utf-8')
+    def _static(name: str, media: str):
+        async def serve() -> Response:
+            return Response(tasks.web_file(name), media_type=media)
 
-    @app.get('/app.css')
-    async def stylesheet() -> Response:
-        """Serve the stylesheet."""
-        return Response(ui.STYLE, media_type='text/css; charset=utf-8')
+        serve.__doc__ = f'Serve {name}.'
+        return serve
+
+    for route, (name, media) in STATIC.items():
+        app.get(route)(_static(name, media))
 
     @app.get('/app.js')
     async def script(request: Request) -> Response:
@@ -118,10 +125,10 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
         ``SameSite=strict`` -- a cross-site ``<script src>`` arrives without
         it and is refused before reaching this handler.
         """
-        preamble = f'const TOKEN = {request.app.state.token!r};\n'.replace("'", '"')
-        return Response(
-            preamble + ui.SCRIPT, media_type='application/javascript; charset=utf-8'
+        source = tasks.web_file('app.js').replace(
+            TOKEN_PLACEHOLDER, request.app.state.token, 1
         )
+        return Response(source, media_type='application/javascript; charset=utf-8')
 
     @app.get('/favicon.ico')
     async def favicon() -> Response:
@@ -132,7 +139,7 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
 
     @app.get('/api/status')
     async def status(request: Request) -> JSONResponse:
-        """Everything the dashboard renders in one call."""
+        """The settings, the account, the export and the running job."""
         settings = _settings(request)
         pair = creds.load()
         runner = _runner(request)
@@ -155,7 +162,81 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
         """Report the running job, with the log lines after ``since``."""
         return JSONResponse(_runner(request).snapshot(since))
 
-    # --- the three things the app does -------------------------------------
+    # --- the dashboards ----------------------------------------------------
+
+    def _refresh(request: Request, kind: str, task) -> bool:
+        """Start a rebuild, unless one is running or the same one just failed.
+
+        A running job is either the sync that will rebuild this anyway, or
+        another rebuild; either way the page polls and picks the result up.
+        A rebuild that failed is not retried until its inputs change, or the
+        page would start it again on every load, forever.
+
+        Returns:
+            Whether a rebuild is under way.
+        """
+        runner = _runner(request)
+        if runner.busy():
+            return True
+        signature = tasks.input_signature(_settings(request), kind)
+        tried = request.app.state.attempted
+        last = runner.snapshot(0)
+        if (
+            last is not None
+            and last['kind'] == kind
+            and last['state'] == 'error'
+            and tried.get(kind) == signature
+        ):
+            return False
+        tried[kind] = signature
+        with contextlib.suppress(JobBusy):
+            runner.start(kind, task)
+        return True
+
+    @app.get('/api/dashboard')
+    async def dashboard(request: Request) -> JSONResponse:
+        """The main dashboard, rebuilding it first when it is stale.
+
+        A stale payload is returned as it stands with ``refreshing`` set, so
+        the page can show it dimmed and swap the new one in when the job
+        finishes, rather than showing nothing.
+        """
+        settings = _settings(request)
+        payload, stale = tasks.dashboard(settings)
+        refreshing = stale and _refresh(request, 'analyze', tasks.analyze(settings))
+        return JSONResponse(
+            {
+                'payload': payload,
+                'refreshing': bool(refreshing),
+                'has_data': tasks.has_data(settings),
+            }
+        )
+
+    @app.get('/api/race/dashboard')
+    async def race_dashboard(request: Request) -> JSONResponse:
+        """The race dashboard and the inputs it was projected from."""
+        settings = _settings(request)
+        payload, stale = tasks.race_dashboard(settings)
+        params = tasks.load_race_params()
+        refreshing = (
+            stale
+            and params is not None
+            and _refresh(request, 'race', tasks.race(settings, params))
+        )
+        return JSONResponse(
+            {'payload': payload, 'params': params, 'refreshing': bool(refreshing)}
+        )
+
+    @app.post('/api/export')
+    async def export(request: Request) -> JSONResponse:
+        """Save the dashboards as one offline HTML file in ~/Downloads."""
+        try:
+            path = tasks.export_html(_settings(request))
+        except FileNotFoundError as exc:
+            return _bad(str(exc), status=404)
+        return JSONResponse({'path': str(path), 'name': path.name})
+
+    # --- the jobs ---------------------------------------------------------
 
     def _start(request: Request, kind: str, task) -> JSONResponse:
         """Start a job, or explain why it cannot start."""
@@ -168,33 +249,42 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
 
     @app.post('/api/sync')
     async def sync(request: Request) -> JSONResponse:
-        """Pull anything new from Garmin into the CSVs."""
+        """Pull anything new from Garmin, then rebuild every dashboard."""
         runner = _runner(request)
         settings = _settings(request)
         return _start(request, 'sync', tasks.sync(settings, runner.request_mfa))
 
     @app.post('/api/analyze')
     async def analyze(request: Request) -> JSONResponse:
-        """Run the full analysis and write the training report.
+        """Rebuild the dashboard from the CSVs on disk.
 
-        Reads the CSVs already on disk and signs in to nothing, so a sync
-        parked at the code prompt is cancelled rather than waited on.
+        There is no button for this: the page reaches it through the
+        staleness check. It signs in to nothing, so a sync parked at the code
+        prompt is cancelled rather than waited on.
         """
         return _start(request, 'analyze', tasks.analyze(_settings(request)))
 
     @app.post('/api/race')
     async def race(request: Request) -> JSONResponse:
-        """Project a race and write the race report.
+        """Save the race and project it.
 
-        Like the analysis, this is written from the export already on disk and
+        The race is kept, so every later sync re-projects it without being
+        asked. Like the analysis, this reads the export already on disk and
         touches Garmin nowhere -- which is why it never raises a code prompt,
         and cancels one it finds standing.
         """
         try:
-            params = tasks.parse_race_params(await _payload(request))
+            params = tasks.save_race_params(await _payload(request))
         except ValueError as exc:
             return _bad(str(exc))
         return _start(request, 'race', tasks.race(_settings(request), params))
+
+    @app.delete('/api/race')
+    async def forget_race(request: Request) -> JSONResponse:
+        """Forget the saved race and its dashboard."""
+        if _runner(request).busy():
+            return _bad('Something is still running. Wait for it to finish.', 409)
+        return JSONResponse({'removed': tasks.clear_race(_settings(request))})
 
     @app.post('/api/mfa')
     async def mfa(request: Request) -> JSONResponse:
@@ -221,9 +311,35 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
 
     @app.post('/api/settings')
     async def save_settings(request: Request) -> JSONResponse:
-        """Store the athlete's age, sex and data directory."""
+        """Store the athlete's age, sex, data directory and run days.
+
+        Any field left out of the body keeps its current value, so the
+        run-day picker can save the days alone.
+        """
         body = await _payload(request)
         current = _settings(request)
+
+        run_days = current.run_days
+        long_day = current.long_run_day
+        if 'run_days' in body:
+            raw_days = body.get('run_days')
+            if raw_days is not None and not isinstance(raw_days, list):
+                return _bad('Run days must be a list of weekdays, or null.')
+            run_days = paths.normalise_run_days(raw_days)
+            if raw_days and run_days is None:
+                return _bad('Pick run days from Mon, Tue, Wed, Thu, Fri, Sat, Sun.')
+        if 'long_run_day' in body:
+            long_day = paths.normalise_weekday(body.get('long_run_day'))
+            if body.get('long_run_day') and long_day is None:
+                return _bad('The long-run day must be a weekday.')
+        if long_day is not None and (run_days is None or long_day not in run_days):
+            return _bad('The long-run day has to be one of your run days.')
+        if 'age' not in body and 'sex' not in body and 'data_dir' not in body:
+            saved = paths.save_settings(
+                replace(current, run_days=run_days, long_run_day=long_day)
+            )
+            request.app.state.settings = saved
+            return JSONResponse(asdict(saved))
 
         raw_age = body.get('age')
         age = None
@@ -251,7 +367,14 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
             return _bad(f'That directory cannot be used: {exc}')
 
         saved = paths.save_settings(
-            replace(current, age=age, sex=sex, data_dir=str(resolved))
+            replace(
+                current,
+                age=age,
+                sex=sex,
+                data_dir=str(resolved),
+                run_days=run_days,
+                long_run_day=long_day,
+            )
         )
         request.app.state.settings = saved
         return JSONResponse(asdict(saved))
@@ -278,37 +401,7 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
         request.app.state.settings = paths.save_settings(replace(current, email=None))
         return JSONResponse({'removed': removed})
 
-    # --- the reports and the files beside them ----------------------------
-
-    @app.get('/report/{which}')
-    async def report(request: Request, which: str) -> Response:
-        """Serve a generated report as a page of its own."""
-        names = tasks.REPORTS.get(which)
-        if names is None:
-            return _bad('There is no report by that name.', status=404)
-        path = _settings(request).out_path / names[0]
-        if not path.is_file():
-            return _bad(
-                'That report has not been written yet. Run the analysis first.',
-                status=404,
-            )
-        return FileResponse(path, media_type='text/html; charset=utf-8')
-
-    @app.get('/download/{name}')
-    async def download(request: Request, name: str) -> Response:
-        """Serve one file from the output directory.
-
-        The name is matched against the directory listing rather than joined
-        onto it, so no request can name a path at all, traversal or otherwise.
-        """
-        out_dir = _settings(request).out_path
-        if not out_dir.is_dir():
-            return _bad('Nothing has been written yet.', status=404)
-        match = next((p for p in out_dir.iterdir() if p.name == name), None)
-        if match is None or not match.is_file():
-            return _bad('No such file.', status=404)
-        media = DOWNLOAD_TYPES.get(match.suffix.lower(), 'application/octet-stream')
-        return FileResponse(match, media_type=media, filename=match.name)
+    # --- data custody ----------------------------------------------------
 
     @app.get('/api/archive')
     async def archive(request: Request) -> Response:

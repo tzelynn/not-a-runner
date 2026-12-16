@@ -1,6 +1,5 @@
 import datetime as dt
-import re
-from pathlib import Path
+import json
 
 import numpy as np
 import pandas as pd
@@ -11,12 +10,23 @@ from running_analysis import cli
 TODAY = '2026-09-06'
 RACE = '2026-12-13'
 
+# `main()` plans from the real date, so its tests need a history and a race
+# that sit around the real today rather than the fixed one above.
+REAL_TODAY = dt.date.today()
+MAIN_RACE = (REAL_TODAY + dt.timedelta(weeks=14)).isoformat()
 
-def _make_data(data_dir: Path, weeks=16, per_week=4):
+
+def _window(start_weeks: int, days: int) -> str:
+    start = REAL_TODAY + dt.timedelta(weeks=start_weeks)
+    return f'{start}:{start + dt.timedelta(days=days)}'
+
+
+def _make_data(data_dir, weeks=16, per_week=4, end=None):
     """A real export: a progressing athlete with streams, activities, wellness."""
     (data_dir / 'activity_streams').mkdir(parents=True)
     rows, wellness_rows = [], []
-    start = dt.date.fromisoformat(TODAY) - dt.timedelta(weeks=weeks)
+    end = end or dt.date.fromisoformat(TODAY)
+    start = end - dt.timedelta(weeks=weeks)
     for week in range(weeks):
         for run in range(per_week):
             aid = f'{week}-{run}'
@@ -144,27 +154,52 @@ def test_bad_windows_are_rejected_with_a_message(text):
 # --- the run ---------------------------------------------------------------
 
 
-def test_race_writes_both_reports_and_is_rerunnable(tmp_path):
-    summary, out = _run(tmp_path)
+def _written(out):
+    return json.loads((out / 'race_dashboard.json').read_text())
 
-    assert Path(summary['race_report']).name == 'race_report.md'
-    assert Path(summary['race_report_html']).name == 'race_report.html'
-    assert (out / 'race_report.html').exists()
+
+def test_race_writes_its_dashboard_and_is_rerunnable(tmp_path):
+    payload, out = _run(tmp_path)
+    summary = payload['summary']
+
+    assert _written(out) == payload
+    assert sorted(p.name for p in out.iterdir()) == ['race_dashboard.json']
     assert summary['weeks'] > 0
     assert summary['errors'] == 0
 
     again, _ = _run(tmp_path)
-    assert again['weeks'] == summary['weeks']
-    assert again['predicted_s'] == pytest.approx(summary['predicted_s'])
+    assert again['summary']['weeks'] == summary['weeks']
+    assert again['summary']['predicted_s'] == pytest.approx(summary['predicted_s'])
+
+
+def test_no_prediction_is_printed_without_its_range_and_tier(tmp_path):
+    payload, _ = _run(tmp_path)
+    prediction = payload['prediction']
+    assert prediction['lo']['s'] <= prediction['time']['s'] <= prediction['hi']['s']
+    assert prediction['tier'] in ('modelled', 'indicative', 'single-model')
+    assert prediction['trajectory_tier'] in ('modelled', 'trend', 'insufficient')
+    for week in payload['weeks']:
+        if week['mid'] is not None:
+            assert week['lo'] is not None and week['hi'] is not None
+    # the waterfall starts at the calculator time and ends at the prediction
+    steps = payload['waterfall']
+    assert steps[0]['key'] == 'calculator' and steps[-1]['key'] == 'prediction'
+    assert 'not a fitted one' in payload['waterfall_disclaimer']
+
+
+def test_every_unavailable_member_says_why(tmp_path):
+    payload, _ = _run(tmp_path)
+    for member in payload['members']:
+        assert member['time'] is not None or member['unavailable_reason']
 
 
 def test_analyze_output_is_untouched_by_the_race_subcommand(tmp_path):
     # The whole contract of a separate subcommand: a runner with no race on the
-    # calendar must see byte-identical output to before this feature existed.
+    # calendar must see the same dashboard as before the race was projected.
     data, out = tmp_path / 'data', tmp_path / 'out'
     _make_data(data)
     cli.run_analysis(data, out, today=TODAY, logger=lambda *a: None)
-    before = {name: (out / name).read_text() for name in ('report.html', 'report.md')}
+    before = {'dashboard.json': (out / 'dashboard.json').read_text()}
 
     cli.run_race(
         data,
@@ -180,71 +215,71 @@ def test_analyze_output_is_untouched_by_the_race_subcommand(tmp_path):
         assert (out / name).read_text() == text, name
 
 
-def test_the_race_report_names_the_distance_and_the_date(tmp_path):
-    _, out = _run(tmp_path)
-    md = (out / 'race_report.md').read_text()
+def test_the_race_dashboard_names_the_distance_and_the_date(tmp_path):
+    payload, _ = _run(tmp_path)
 
-    assert 'half marathon' in md
-    assert RACE in md
+    assert payload['race']['label'] == 'half marathon'
+    assert payload['race']['date'] == RACE
+    assert payload['inputs']['race_date'] == RACE
 
 
-def test_an_inactivity_window_reaches_the_report(tmp_path):
-    _, out = _run(
+def test_an_inactivity_window_reaches_the_dashboard(tmp_path):
+    payload, _ = _run(
         tmp_path,
         windows=[cli._parse_window('2026-10-12:2026-10-25')],
     )
-    md = (out / 'race_report.md').read_text()
 
     # weeks are counted from today, so the window lands on the weeks that
     # overlap it rather than on its own start date
-    away_rows = [line for line in md.splitlines() if '| away |' in line]
-    assert away_rows
-    for row in away_rows:
-        week_start = dt.date.fromisoformat(row.split('|')[1].strip())
+    away = [w for w in payload['weeks'] if w['inactive']]
+    assert away
+    for week in away:
+        week_start = dt.date.fromisoformat(week['week_start'])
         assert dt.date(2026, 10, 5) <= week_start <= dt.date(2026, 10, 25)
+    assert payload['inputs']['windows'][0]['start'] == '2026-10-12'
 
 
 def test_removing_the_window_predicts_a_faster_race(tmp_path):
     away, _ = _run(tmp_path, windows=[cli._parse_window('2026-10-12:2026-10-25')])
     steady, _ = _run(tmp_path)
 
-    assert steady['predicted_s'] < away['predicted_s']
+    assert steady['summary']['predicted_s'] < away['summary']['predicted_s']
 
 
 def test_a_goal_is_rated(tmp_path):
-    summary, out = _run(tmp_path, goal_s=5400.0)
-    md = (out / 'race_report.md').read_text()
+    payload, _ = _run(tmp_path, goal_s=5400.0)
 
-    assert summary['goal_verdict'] in (
+    assert payload['summary']['goal_verdict'] in (
         'likely',
         'realistic',
         'ambitious',
         'unlikely',
     )
-    assert 'Can You Hit Your Target' in md
+    goal = payload['goal']
+    assert goal['words'] in ('On track', 'Within reach', 'A stretch', 'Out of reach')
+    assert goal['time']['label'] == '1:30:00'
 
 
 def test_the_ensemble_uses_more_than_one_model(tmp_path):
     # The streams contain genuinely hard efforts, so Riegel and critical speed
     # should both have something to work from — if the CLI forgets to pass the
     # mean-maximal curve through, this drops to a single-model prediction.
-    _, out = _run(tmp_path)
-    md = (out / 'race_report.md').read_text()
+    payload, _ = _run(tmp_path)
 
-    models = md.split('## How This Was Predicted')[1]
-    used = len(re.findall(r'\n\| [A-Z][^|]*\| \d+:\d\d', models))
-    assert used >= 2, models
+    used = [m for m in payload['members'] if m['time'] is not None]
+    assert len(used) >= 2, payload['members']
 
 
 # --- refusals ---------------------------------------------------------------
 
 
 def test_a_race_in_the_past_is_refused(tmp_path):
-    summary, out = _run(tmp_path, race_date=dt.date(2026, 1, 1))
+    payload, _ = _run(tmp_path, race_date=dt.date(2026, 1, 1))
 
-    assert summary['errors'] or summary.get('refused')
-    md = (out / 'race_report.md').read_text()
-    assert 'past' in md.lower() or 'not enough' in md.lower()
+    refusal = payload['summary']['refused']
+    assert refusal and 'past' in refusal.lower()
+    assert payload['refusal'] == refusal
+    assert payload['prediction'] is None
 
 
 def test_no_wellness_means_a_named_refusal_not_a_crash(tmp_path):
@@ -253,7 +288,7 @@ def test_no_wellness_means_a_named_refusal_not_a_crash(tmp_path):
     pd.DataFrame({'date': [], 'resting_hr': [], 'max_hr': []}).to_csv(
         data / 'wellness_daily.csv', index=False
     )
-    summary = cli.run_race(
+    payload = cli.run_race(
         data,
         out,
         today=TODAY,
@@ -263,19 +298,17 @@ def test_no_wellness_means_a_named_refusal_not_a_crash(tmp_path):
         distance_label='half marathon',
     )
 
-    md = (out / 'race_report.md').read_text()
-    assert summary.get('refused')
-    assert 'heart rate' in md.lower()
+    assert payload['summary']['refused']
+    assert 'heart rate' in payload['refusal'].lower()
 
 
 def test_a_thin_history_never_claims_the_modelled_tier(tmp_path):
     data = tmp_path / 'data'
     _make_data(data, weeks=3, per_week=3)
-    summary, out = _run(tmp_path)
-    md = (out / 'race_report.md').read_text()
+    payload, _ = _run(tmp_path)
 
-    assert summary['confidence'] in ('trend', 'insufficient')
-    assert 'modelled' not in md.split('## What the Terms Mean')[0]
+    assert payload['summary']['confidence'] in ('trend', 'insufficient')
+    assert payload['trajectory']['tier'] != 'modelled'
 
 
 # --- the argparse surface ---------------------------------------------------
@@ -283,7 +316,7 @@ def test_a_thin_history_never_claims_the_modelled_tier(tmp_path):
 
 def test_main_accepts_the_race_subcommand(tmp_path):
     data, out = tmp_path / 'data', tmp_path / 'out'
-    _make_data(data)
+    _make_data(data, end=REAL_TODAY)
     code = cli.main(
         [
             'race',
@@ -292,13 +325,13 @@ def test_main_accepts_the_race_subcommand(tmp_path):
             '--out-dir',
             str(out),
             '--race-date',
-            RACE,
+            MAIN_RACE,
             '--race-distance',
             'half',
             '--goal-time',
             '1:30:00',
             '--unavailable',
-            '2026-10-12:2026-10-25',
+            _window(4, 13),
             '--age',
             '34',
             '--sex',
@@ -307,13 +340,14 @@ def test_main_accepts_the_race_subcommand(tmp_path):
     )
 
     assert code == 0
-    assert (out / 'race_report.html').exists()
-    assert 'half marathon' in (out / 'race_report.md').read_text()
+    payload = _written(out)
+    assert payload['race']['label'] == 'half marathon'
+    assert payload['goal']['time']['label'] == '1:30:00'
 
 
 def test_unavailable_takes_several_windows_in_one_flag_and_repeated(tmp_path):
     data, out = tmp_path / 'data', tmp_path / 'out'
-    _make_data(data)
+    _make_data(data, end=REAL_TODAY)
     code = cli.main(
         [
             'race',
@@ -322,14 +356,14 @@ def test_unavailable_takes_several_windows_in_one_flag_and_repeated(tmp_path):
             '--out-dir',
             str(out),
             '--race-date',
-            RACE,
+            MAIN_RACE,
             '--race-distance',
             'half',
             '--unavailable',
-            '2026-10-12:2026-10-18',
-            '2026-11-02:2026-11-08',
+            _window(2, 6),
+            _window(5, 6),
             '--unavailable',
-            '2026-11-23:2026-11-29',
+            _window(8, 6),
             '--age',
             '34',
             '--sex',
@@ -340,11 +374,7 @@ def test_unavailable_takes_several_windows_in_one_flag_and_repeated(tmp_path):
     assert code == 0
     # A window rarely lines up with the plan's own weeks, so a week it touches
     # may be fully away (`away`) or only partly (`41 km (away)`). Both count.
-    weeks = [
-        line.split('|')[1].strip()
-        for line in (out / 'race_report.md').read_text().splitlines()
-        if line.startswith('| 2026-') and 'away' in line
-    ]
+    weeks = [w['week_start'] for w in _written(out)['weeks'] if w['inactive']]
     # Every declared window shows up, not just the first: three separate
     # stretches of the block are away, in the three periods that were asked for.
     breaks = [
@@ -363,8 +393,8 @@ def test_main_still_runs_analyze(tmp_path):
     code = cli.main(['analyze', '--data-dir', str(data), '--out-dir', str(out)])
 
     assert code == 0
-    assert (out / 'report.html').exists()
-    assert not (out / 'race_report.html').exists()
+    assert (out / 'dashboard.json').exists()
+    assert not (out / 'race_dashboard.json').exists()
 
 
 def test_goal_time_and_goal_pace_are_mutually_exclusive(tmp_path):
@@ -379,7 +409,7 @@ def test_goal_time_and_goal_pace_are_mutually_exclusive(tmp_path):
                 '--out-dir',
                 str(out),
                 '--race-date',
-                RACE,
+                MAIN_RACE,
                 '--race-distance',
                 'half',
                 '--goal-time',
@@ -401,26 +431,24 @@ def test_a_goal_pace_becomes_a_goal_time(tmp_path):
             '--out-dir',
             str(out),
             '--race-date',
-            RACE,
+            MAIN_RACE,
             '--race-distance',
             '10k',
             '--goal-pace',
             '4:30',
         ]
     )
-    md = (out / 'race_report.md').read_text()
 
-    assert '45:00' in md  # 4:30/km over 10 km
+    assert _written(out)['goal']['time']['label'] == '45:00'  # 4:30/km × 10 km
 
 
 def test_the_fitness_estimate_is_anchored_to_a_maximal_effort(tmp_path):
     # calibrate() exists to put the heart-rate-derived series onto the Daniels
     # axis. If it is never called the whole scale floats, so the report must
     # say when it could not be anchored — and must not say it when it could.
-    _, out = _run(tmp_path)
-    md = (out / 'race_report.md').read_text()
+    payload, _ = _run(tmp_path)
 
-    assert 'hard enough to count as maximal' not in md
+    assert 'hard enough to count as maximal' not in json.dumps(payload)
 
 
 def test_a_history_with_no_hard_efforts_says_the_scale_is_unanchored(tmp_path):
@@ -436,8 +464,8 @@ def test_a_history_with_no_hard_efforts_says_the_scale_is_unanchored(tmp_path):
         stream['hr'] = 140.0
         stream.to_csv(path, index=False)
 
-    _, out = _run(tmp_path)
-    md = (out / 'race_report.md').read_text()
+    payload, _ = _run(tmp_path)
+    text = ' '.join(payload['caveats'])
 
-    assert 'hard enough to count as maximal' in md
-    assert 'time trial' in md
+    assert 'hard enough to count as maximal' in text
+    assert 'time trial' in text

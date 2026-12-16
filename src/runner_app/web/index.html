@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>not a runner</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div class="shell" id="app">
+  <nav class="sidebar" id="nav" aria-label="Screens">
+    <div class="brand">not a runner</div>
+    <button type="button" class="nav" data-tab="today" aria-current="page">Today</button>
+    <button type="button" class="nav" data-tab="runs">Runs</button>
+    <button type="button" class="nav" data-tab="trends">Trends</button>
+    <button type="button" class="nav" data-tab="race">Race</button>
+    <hr>
+    <button type="button" class="nav" data-tab="details">Details</button>
+    <button type="button" class="nav" data-tab="settings">Settings</button>
+    <p class="muted small sidebar-foot" id="sidebar-foot"></p>
+  </nav>
+
+  <div class="main">
+    <header class="toolbar">
+      <h1 class="toolbar-title" id="toolbar-title">Today</h1>
+      <span class="muted small" id="sync-status"></span>
+      <button type="button" class="sync" id="btn-sync" title="Sync from Garmin (⌘R)">
+        <span class="sync-icon" aria-hidden="true">⟳</span>
+        <span id="sync-label">Sync</span>
+      </button>
+    </header>
+
+    <main class="content" id="content">
+      <section class="card onboarding" id="onboarding" hidden>
+        <h2>Welcome</h2>
+        <p class="lead">Three steps, once. Everything stays on this Mac.</p>
+        <ol class="steps">
+          <li>
+            <strong>Sign in to Garmin.</strong>
+            <div class="form-row">
+              <input id="onb-email" type="email" autocomplete="username" placeholder="Garmin e-mail">
+              <input id="onb-password" type="password" autocomplete="current-password" placeholder="Password">
+            </div>
+            <p class="muted small">The password goes to your macOS keychain, never to a file.</p>
+          </li>
+          <li>
+            <strong>Tell it your age and sex</strong> — they set your heart-rate zones and who you are compared with.
+            <div class="form-row">
+              <input id="onb-age" type="number" min="10" max="100" placeholder="Age">
+              <select id="onb-sex"><option value="M">Male</option><option value="F">Female</option></select>
+            </div>
+          </li>
+          <li><strong>Sync.</strong> The first sync fetches your whole history and can take a while.</li>
+        </ol>
+        <button type="button" class="primary" id="btn-onboard">Save and sync</button>
+      </section>
+
+      <div class="panel" id="panel-today"></div>
+      <div class="panel" id="panel-runs" hidden></div>
+      <div class="panel" id="panel-trends" hidden></div>
+      <div class="panel" id="panel-race" hidden></div>
+      <div class="panel" id="panel-details" hidden></div>
+
+      <div class="panel" id="panel-settings" hidden>
+        <section class="card">
+          <h2>You</h2>
+          <p class="lead">Age and sex set your heart-rate zones and training-load coefficients, and decide who you are compared with.</p>
+          <div class="form-grid">
+            <label>Age <input id="set-age" type="number" min="10" max="100" placeholder="not set"></label>
+            <label>Sex <select id="set-sex"><option value="M">Male</option><option value="F">Female</option></select></label>
+            <label class="wide">Data folder <input id="set-data-dir" type="text" spellcheck="false"></label>
+          </div>
+          <button type="button" class="primary" id="btn-settings-save">Save</button>
+        </section>
+
+        <section class="card">
+          <h2>Run days</h2>
+          <p class="lead" id="settings-days"></p>
+          <button type="button" id="btn-days-open">Choose run days</button>
+        </section>
+
+        <section class="card">
+          <h2>Garmin account</h2>
+          <p class="lead" id="credential-state"></p>
+          <div class="form-grid">
+            <label>E-mail <input id="cred-email" type="email" autocomplete="username"></label>
+            <label>Password <input id="cred-password" type="password" autocomplete="current-password"></label>
+          </div>
+          <button type="button" class="primary" id="btn-cred-save">Save to keychain</button>
+          <button type="button" id="btn-cred-forget">Forget</button>
+        </section>
+
+        <section class="card">
+          <h2>Your data</h2>
+          <p class="lead" id="data-summary"></p>
+          <div class="button-row">
+            <button type="button" id="btn-export">Export dashboards as HTML</button>
+            <a class="button" id="link-archive" href="/api/archive">Download everything (zip)</a>
+          </div>
+          <p class="muted small">The export is one offline file in your Downloads folder: the dashboards as they stand, with no account details in it.</p>
+        </section>
+
+        <section class="card">
+          <h2>Privacy</h2>
+          <p>This app runs on your Mac and listens on 127.0.0.1 only: nothing on your network or the internet can reach it, and it uploads nothing. There is no analytics, no tracking and no account with us.</p>
+          <p>Your Garmin password is kept in the macOS keychain. Your runs, heart rate, sleep and GPS traces stay in the data folder above. That is health data — under GDPR and Singapore's PDPA it is yours to keep, move or delete, and the buttons here do exactly that.</p>
+        </section>
+
+        <section class="card danger">
+          <h2>Erase everything</h2>
+          <p>Deletes the export, the dashboards, the saved race, the sync state and the cached Garmin sign-in from this Mac.</p>
+          <label class="check"><input id="erase-forget" type="checkbox" checked> Also remove the password from the keychain</label>
+          <button type="button" class="destructive" id="btn-erase">Erase</button>
+        </section>
+      </div>
+    </main>
+  </div>
+</div>
+
+<div class="sheet-backdrop" id="job-sheet" hidden>
+  <div class="sheet" role="dialog" aria-labelledby="job-title">
+    <div class="sheet-head">
+      <span class="dot" id="job-dot"></span>
+      <h2 id="job-title">Working</h2>
+      <span class="muted small" id="job-time"></span>
+    </div>
+    <pre class="log" id="job-log"></pre>
+    <div class="button-row end">
+      <button type="button" id="btn-job-close">Close</button>
+    </div>
+  </div>
+</div>
+
+<div class="sheet-backdrop" id="mfa" hidden>
+  <div class="sheet narrow" role="dialog" aria-labelledby="mfa-title">
+    <h2 id="mfa-title">Garmin sent you a code</h2>
+    <p class="lead">Enter the multi-factor code from your e-mail or authenticator app to finish signing in.</p>
+    <input id="mfa-code" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="123456">
+    <div class="button-row end">
+      <button type="button" id="btn-mfa-cancel">Cancel sync</button>
+      <button type="button" class="primary" id="btn-mfa-submit">Submit</button>
+    </div>
+  </div>
+</div>
+
+<div class="sheet-backdrop" id="days-sheet" hidden>
+  <div class="sheet narrow" role="dialog" aria-labelledby="days-title">
+    <h2 id="days-title">Your run days</h2>
+    <p class="lead">Pick the days you can run. The week's sessions are placed on them, hard days kept apart.</p>
+    <div class="days-grid" id="days-grid"></div>
+    <label>Long run on <select id="days-long"></select></label>
+    <div class="button-row end">
+      <button type="button" id="btn-days-habit">Use my usual days</button>
+      <button type="button" id="btn-days-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-days-save">Save</button>
+    </div>
+  </div>
+</div>
+
+<div class="sheet-backdrop" id="race-sheet" hidden>
+  <div class="sheet" role="dialog" aria-labelledby="race-title">
+    <h2 id="race-title">Your race</h2>
+    <div class="form-grid">
+      <label>Distance
+        <select id="race-distance">
+          <option value="5k">5 km</option>
+          <option value="10k">10 km</option>
+          <option value="half">Half marathon</option>
+          <option value="marathon">Marathon</option>
+        </select>
+      </label>
+      <label>Race day <input id="race-date" type="date"></label>
+      <label>Goal time <input id="race-goal-time" type="text" placeholder="1:35:00"></label>
+      <label>or goal pace <input id="race-goal-pace" type="text" placeholder="4:30 per km"></label>
+      <label>Race-day temperature °C <input id="race-temp" type="number" step="1" placeholder="optional"></label>
+    </div>
+    <h3>Days away</h3>
+    <p class="muted small">Or drag across the block on the Race screen.</p>
+    <div id="race-away"></div>
+    <button type="button" class="link" id="btn-race-add-away">+ Add days away</button>
+    <div class="button-row end">
+      <button type="button" class="destructive-link" id="btn-race-forget">Remove race</button>
+      <button type="button" id="btn-race-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-race-save">Project</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="/charts.js"></script>
+<script src="/render.js"></script>
+<script src="/app.js"></script>
+</body>
+</html>

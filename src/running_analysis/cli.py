@@ -1,17 +1,42 @@
-"""Orchestration: load -> profile -> performance/load -> analysis -> report."""
+"""Orchestration: load -> profile -> performance/load -> analysis -> dashboard."""
 from __future__ import annotations
 
 import argparse
+import json
 import re
 from datetime import date, datetime
 from pathlib import Path
 
 import pandas as pd
 
-from . import loaders, athlete, load, trends, factors, progression, reports, charts
-from . import runs, insights, html_report, norms, readouts, plan
-from . import efforts, race_html, raceplan
+from . import loaders, athlete, load, trends, factors, progression
+from . import runs, insights, norms, readouts, plan
+from . import dashboard, efforts, raceplan
 from .config import DEFAULTS, AnalysisConfig
+
+#: The two analysis outputs, and the only files `analyze` and `race` write.
+DASHBOARD_NAME = "dashboard.json"
+RACE_DASHBOARD_NAME = "race_dashboard.json"
+
+
+def write_payload(payload: dict, path: Path) -> Path:
+    """Write a dashboard payload as JSON, atomically.
+
+    The app reads these files while a job may be writing them, so the payload
+    goes to a sibling temporary file first and is renamed into place.
+
+    Args:
+        payload: A JSON-safe mapping from `dashboard.build_*`.
+        path: Destination file.
+
+    Returns:
+        The written path.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(json.dumps(payload, allow_nan=False), encoding="utf-8")
+    tmp.replace(path)
+    return path
 
 
 def _build_factor_feature_table(perf_table: pd.DataFrame, wellness: pd.DataFrame) -> pd.DataFrame:
@@ -61,10 +86,29 @@ def _load_context(data_dir, cfg: AnalysisConfig = DEFAULTS):
 
 
 def run_analysis(
-    data_dir, out_dir, today: str, logger=print, cfg: AnalysisConfig = DEFAULTS
+    data_dir,
+    out_dir,
+    today: str,
+    logger=print,
+    cfg: AnalysisConfig = DEFAULTS,
+    run_days: list[str] | None = None,
+    long_run_day: str | None = None,
 ) -> dict:
-    # `today` is part of the documented interface; reserved for future
-    # date-bounding of the analysis window (not yet used).
+    """Run the whole analysis and write `dashboard.json`.
+
+    Args:
+        data_dir: Directory holding the export CSVs.
+        out_dir: Directory to write the dashboard payload into.
+        today: The day the week schedule is built around, `YYYY-MM-DD`.
+        logger: Where progress and errors go.
+        cfg: Analysis configuration.
+        run_days: The user's chosen run weekdays, or `None` to use habit.
+            The user's schedule, not a science constant, so an argument.
+        long_run_day: The user's chosen long-run weekday, or `None`.
+
+    Returns:
+        The dashboard payload, exactly as written.
+    """
     data_dir = Path(data_dir)
     out_dir = Path(out_dir)
     errors = 0
@@ -125,14 +169,6 @@ def run_analysis(
             logger(f"ERROR attribution: {exc}")
             errors += 1
 
-    chart_paths = []
-    if not perf_table.empty:
-        trend = prog["perf_trend"]
-        s = trend.set_index("start_time_local")["perf_index"]
-        chart_paths.append(
-            charts.save_line_chart({"perf_index": s}, "Performance trend", "index", out_dir / "perf_trend.png")
-        )
-
     # narrative layer (best-effort; each finding is independently optional)
     found = []
     headline = {}
@@ -156,6 +192,26 @@ def run_analysis(
     except Exception as exc:  # noqa: BLE001
         logger(f"ERROR week plan: {exc}")
         errors += 1
+
+    # the week on days: the user's chosen days win, habit otherwise
+    today_date = date.fromisoformat(today)
+    schedule = None
+    try:
+        schedule = plan.week_schedule(
+            week_plan, detail, today_date, run_days, long_run_day, cfg
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger(f"ERROR week schedule: {exc}")
+        errors += 1
+
+    # pace and heart-rate traces for the runs the dashboard lists, read from
+    # the streams already in memory
+    recent_ids = (
+        [str(a) for a in detail["activity_id"].iloc[-cfg.report_recent_runs :]]
+        if not detail.empty
+        else []
+    )
+    traces = {aid: runs.run_trace(streams_by_id.get(aid), cfg) for aid in recent_ids}
 
     # population comparisons (only where a published distribution exists for
     # the configured age band and sex; omitted entirely otherwise)
@@ -189,14 +245,20 @@ def run_analysis(
         "runner_type": runner_type,
         "benchmarks": benchmarks,
         "caveats": caveats,
-        "chart_paths": chart_paths,
         "detail": detail,
         "insights": found,
         "readouts": run_reads,
         "plan": week_plan,
+        "schedule": schedule,
+        "traces": traces,
+        "wellness": wellness,
+        "cs_fit": cs_fit,
         "headline": headline,
-        "recent_runs": cfg.report_recent_runs,
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "today": today_date,
+        "n_runs": len(activities),
+        "n_scored": len(perf_table),
+        "errors": errors,
+        "generated_at": datetime.now().strftime("%Y-%m-%dT%H:%M"),
         "athlete": {
             "hr_max": profile.hr_max,
             "hr_rest": profile.hr_rest,
@@ -204,19 +266,11 @@ def run_analysis(
             "hr_zones": profile.hr_zones,
             "pace_zones": profile.pace_zones,
         },
-        **html_report.build_results_extras(detail),
     }
-    html_path = html_report.write_html_report(results, out_dir)
-    results["html_report"] = str(html_path)
-    report = reports.write_report(results, out_dir, cfg)
+    payload = dashboard.build_dashboard(results, cfg)
+    write_payload(payload, out_dir / DASHBOARD_NAME)
     logger(f"{len(activities)} runs, {len(perf_table)} scored, {errors} errors")
-    return {
-        "runs": len(activities),
-        "perf_scored": len(perf_table),
-        "errors": errors,
-        "report": str(report),
-        "report_html": str(html_path),
-    }
+    return payload
 
 
 # --- the race subcommand ---------------------------------------------------
@@ -338,12 +392,13 @@ def run_race(
     today: str,
     logger=print,
     cfg: AnalysisConfig = DEFAULTS,
+    inputs: dict | None = None,
 ) -> dict:
-    """Project a race, build the block to it, and write both reports.
+    """Project a race, build the block to it, and write `race_dashboard.json`.
 
     Shares its load path with `run_analysis` and leaves that command's output
     untouched. Every stage is best-effort: a failed ensemble member or a failed
-    plan still writes a report saying what could not be done.
+    plan still writes a payload saying what could not be done.
 
     Args:
         data_dir: Directory holding the export CSVs.
@@ -357,9 +412,13 @@ def run_race(
         today: The day to plan from, `YYYY-MM-DD`.
         logger: Where progress and errors go.
         cfg: Analysis configuration.
+        inputs: The race inputs as the user gave them, echoed into the
+            payload so the Race tab can show and edit them. Built from the
+            arguments above when omitted.
 
     Returns:
-        A summary dict; `refused` is set when no projection could be made.
+        The race payload, exactly as written. Its `summary` carries `weeks`,
+        `predicted_s`, `confidence`, `goal_verdict`, `refused` and `errors`.
     """
     out_dir = Path(out_dir)
     errors = 0
@@ -400,30 +459,44 @@ def run_race(
                 "The block needs several weeks of recorded runs with heart rate."
             )
 
+    if inputs is None:
+        inputs = {
+            "race_date": race_date.isoformat(),
+            "distance_m": distance_m,
+            "distance_label": distance_label,
+            "goal_s": goal_s,
+            "temp_c": temp_c,
+            "windows": [
+                {"start": w.start.isoformat(), "end": w.end.isoformat(),
+                 "retained": w.retained}
+                for w in windows
+            ],
+        }
     bundle = {
         "race": plan,
         "refusal": refusal,
-        "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "inputs": inputs,
+        "generated_at": datetime.now().strftime("%Y-%m-%dT%H:%M"),
         "caveats": _race_caveats(curve, cfg),
     }
-    html_path = race_html.write_race_report_html(bundle, out_dir)
-    md_path = reports.write_race_report(bundle, out_dir, cfg)
-
+    payload = dashboard.build_race_dashboard(bundle, cfg)
     prediction = plan.prediction if plan else None
+    payload["summary"] = dashboard.to_json_safe(
+        {
+            "weeks": 0 if plan is None else len(plan.weeks),
+            "predicted_s": prediction.time_s if prediction else None,
+            "confidence": plan.confidence if plan else None,
+            "goal_verdict": plan.goal.verdict if plan and plan.goal else None,
+            "refused": refusal,
+            "errors": errors,
+        }
+    )
+    write_payload(payload, out_dir / RACE_DASHBOARD_NAME)
     logger(
         f"{len(detail)} runs read, "
         f"{0 if plan is None else len(plan.weeks)} weeks planned, {errors} errors"
     )
-    return {
-        "race_report": str(md_path),
-        "race_report_html": str(html_path),
-        "weeks": 0 if plan is None else len(plan.weeks),
-        "predicted_s": prediction.time_s if prediction else None,
-        "confidence": plan.confidence if plan else None,
-        "goal_verdict": plan.goal.verdict if plan and plan.goal else None,
-        "refused": refusal,
-        "errors": errors,
-    }
+    return payload
 
 
 def _race_refusal(profile, detail, race_date, today_date) -> str | None:
@@ -485,7 +558,9 @@ def _race_caveats(curve, cfg: AnalysisConfig) -> list:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="running_analysis")
     sub = parser.add_subparsers(dest="command", required=True)
-    p = sub.add_parser("analyze", help="Run the full analysis and write a report.")
+    p = sub.add_parser(
+        "analyze", help="Run the full analysis and write dashboard.json."
+    )
     p.add_argument("--data-dir", default="data")
     p.add_argument("--out-dir", default="data/analysis")
     p.add_argument(
@@ -502,7 +577,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     r = sub.add_parser(
         "race",
-        help="Project a race, build the block to it, and write race_report.*",
+        help="Project a race, build the block to it, and write race_dashboard.json.",
     )
     r.add_argument("--data-dir", default="data")
     r.add_argument("--out-dir", default="data/analysis")
@@ -569,6 +644,11 @@ def main(argv: list[str] | None = None) -> int:
     cfg = replace(DEFAULTS, age=args.age, sex=args.sex.upper())
     today = date.today().isoformat()
 
+    def errors_only(message: str) -> None:
+        # the summary line says the rest; a developer still needs the errors
+        if str(message).startswith("ERROR"):
+            print(message)
+
     if args.command == "race":
         goal_s = args.goal_time
         if args.goal_pace is not None:
@@ -583,16 +663,34 @@ def main(argv: list[str] | None = None) -> int:
             temp_c=args.race_temp_c,
             windows=args.unavailable or [],
             today=today,
+            logger=errors_only,
+            cfg=cfg,
         )
-        if summary["refused"]:
-            print(summary["refused"])
-        print(f"HTML report written to {summary['race_report_html']}")
-        print(f"Markdown report written to {summary['race_report']}")
+        facts = summary["summary"]
+        if facts["refused"]:
+            print(facts["refused"])
+        prediction = summary.get("prediction")
+        head = (
+            f"{prediction['time']['label']} ({prediction['lo']['label']}–"
+            f"{prediction['hi']['label']}, {prediction['tier']})"
+            if prediction
+            else "no prediction"
+        )
+        print(
+            f"Race: {head}; {facts['weeks']} weeks planned. "
+            f"Written to {Path(args.out_dir) / RACE_DASHBOARD_NAME}"
+        )
         return 0
 
-    summary = run_analysis(args.data_dir, args.out_dir, today=today, cfg=cfg)
-    print(f"HTML report written to {summary['report_html']}")
-    print(f"Markdown report written to {summary['report']}")
+    payload = run_analysis(
+        args.data_dir, args.out_dir, today=today, logger=errors_only, cfg=cfg
+    )
+    week = payload.get("week")
+    stance = week["headline"] if week else "no plan"
+    print(
+        f"{payload['summary']['runs']} runs, {payload['summary']['scored']} scored: "
+        f"{stance}. Written to {Path(args.out_dir) / DASHBOARD_NAME}"
+    )
     return 0
 
 

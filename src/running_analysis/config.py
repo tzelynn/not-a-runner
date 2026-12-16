@@ -299,9 +299,20 @@ class AnalysisConfig:
     race_member_rho_family: float = 0.90   # two re-pricings of one estimate
     race_member_rho_cross: float = 0.30    # different models, same athlete
 
-    # Report presentation.
-    report_recent_runs: int = 15           # rows in the recent-runs table
-    report_table_rows: int = 20            # rows per markdown companion table
+    # Dashboard presentation (spec: 2026-12-14-mac-app-dashboards-design.md).
+    report_recent_runs: int = 15           # runs on the dashboard's recent list
+    dashboard_trace_points: int = 300      # max points per run trace, time-bucketed
+    dashboard_max_changes: int = 3         # "things to change this week" shown
+    dashboard_max_words: int = 25          # longest main-screen sentence, in words
+
+    # Week schedule: the fewest days between two hard days (a quality session
+    # or the long run). 2 = never on consecutive days, at least one easy or rest
+    # day between. Seiler, Haugen & Kuffel, Med Sci Sports Exerc
+    # 39(8):1366-73, 2007: autonomic recovery is substantially delayed after
+    # sessions above the second ventilatory threshold compared with sessions
+    # below the first; Daniels, Daniels' Running Formula (3rd ed., Human
+    # Kinetics, 2014) schedules quality days with easy days between them.
+    plan_min_hard_gap_days: int = 2
 
     # Athlete profile.
     hr_rest_percentile: float = 5.0   # percentile of wellness resting_hr for HRrest

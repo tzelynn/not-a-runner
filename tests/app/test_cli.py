@@ -59,3 +59,54 @@ def test_the_opening_url_carries_a_token_and_the_browser_is_not_forced(
     assert 'http://127.0.0.1:' in printed
     assert '?token=' in printed
     assert opened == []
+
+
+def _no_serving(monkeypatch, tmp_path):
+    from runner_app import paths
+
+    monkeypatch.setenv(paths.APP_DIR_ENV, str(tmp_path))
+    import uvicorn
+
+    served = []
+    monkeypatch.setattr(uvicorn, 'run', lambda *a, **k: served.append(k))
+    opened = []
+    monkeypatch.setattr('webbrowser.open', opened.append)
+    return served, opened
+
+
+def test_the_app_opens_in_its_own_window_by_default(monkeypatch, tmp_path):
+    from runner_app import window
+
+    served, opened = _no_serving(monkeypatch, tmp_path)
+    shown = []
+    monkeypatch.setattr(
+        window, 'run', lambda app, host, port, url: shown.append((host, url))
+    )
+    assert cli.main([]) == 0
+    assert len(shown) == 1
+    host, url = shown[0]
+    # the window gets the same loopback server and the same one-off key
+    assert host == '127.0.0.1'
+    assert url.startswith('http://127.0.0.1:') and '?token=' in url
+    assert served == [] and opened == []
+
+
+def test_browser_mode_serves_without_a_window(monkeypatch, tmp_path, capsys):
+    from runner_app import window
+
+    served, _ = _no_serving(monkeypatch, tmp_path)
+    monkeypatch.setattr(window, 'run', lambda *a: pytest.fail('no window wanted'))
+    monkeypatch.setattr(
+        'threading.Timer', lambda *a, **k: type('T', (), {'start': lambda self: None})()
+    )
+    assert cli.main(['--browser']) == 0
+    assert served and served[0]['host'] == '127.0.0.1'
+    assert 'http://127.0.0.1:' in capsys.readouterr().out
+
+
+def test_the_window_refuses_nothing_the_server_would_not(monkeypatch):
+    # The window wraps the same app; the loopback refusal happens before it.
+    from runner_app import window
+
+    monkeypatch.setattr(window, 'run', lambda *a: pytest.fail('never reached'))
+    assert cli.main(['--host', '0.0.0.0']) == 2

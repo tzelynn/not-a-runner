@@ -197,3 +197,75 @@ def daily_trimp_from_details(detail: pd.DataFrame) -> dict[str, float]:
         day = str(start)[:10]
         daily[day] = daily.get(day, 0.0) + float(trimp)
     return daily
+
+
+def _trace_value(value: float) -> float | None:
+    """Round a trace sample for the payload, mapping NaN to ``None``."""
+    return round(float(value), 1) if np.isfinite(value) else None
+
+
+def run_trace(stream: pd.DataFrame | None, cfg: AnalysisConfig = DEFAULTS) -> dict:
+    """Downsample one run's stream into a chartable pace and heart-rate trace.
+
+    The stream is cut into at most ``cfg.dashboard_trace_points`` equal slices
+    of elapsed time and each slice is reduced to its mean, so a two-hour run and
+    a twenty-minute one both arrive as a few hundred points. Pace is taken per
+    slice as elapsed time over distance covered, which is the honest average
+    of a slice rather than a mean of noisy instantaneous paces: distance is
+    interpolated at the slice edges, so a slice holding one sample still has
+    one.
+
+    Args:
+        stream: The run's stream frame, with ``elapsed_s`` and ideally
+            ``distance_m`` and ``hr``.
+        cfg: Analysis configuration.
+
+    Returns:
+        ``{'t_s', 'dist_m', 'pace_s_per_km', 'hr'}``, each a list of equal
+        length, ``None`` where a slice carried no usable value. Every list is
+        empty when the stream cannot support a trace.
+    """
+    empty = {'t_s': [], 'dist_m': [], 'pace_s_per_km': [], 'hr': []}
+    if stream is None or 'elapsed_s' not in stream or len(stream) < 2:
+        return empty
+    t = pd.to_numeric(stream['elapsed_s'], errors='coerce').to_numpy(dtype=float)
+    dist = (
+        pd.to_numeric(stream['distance_m'], errors='coerce').to_numpy(dtype=float)
+        if 'distance_m' in stream
+        else np.full(len(t), np.nan)
+    )
+    hr = (
+        pd.to_numeric(stream['hr'], errors='coerce').to_numpy(dtype=float)
+        if 'hr' in stream
+        else np.full(len(t), np.nan)
+    )
+    keep = np.isfinite(t)
+    t, dist, hr = t[keep], dist[keep], hr[keep]
+    if len(t) < 2 or t[-1] <= t[0]:
+        return empty
+    n = max(2, min(int(cfg.dashboard_trace_points), len(t)))
+    edges = np.linspace(t[0], t[-1], n + 1)
+    idx = np.clip(np.searchsorted(edges, t, side='right') - 1, 0, n - 1)
+    finite = np.isfinite(dist)
+    edge_d = np.interp(edges, t[finite], dist[finite]) if finite.sum() >= 2 else None
+    out = {key: [] for key in empty}
+    for i in range(n):
+        mask = idx == i
+        if not mask.any():
+            continue
+        seg_d = dist[mask]
+        seg_hr = hr[mask]
+        pace = np.nan
+        if edge_d is not None:
+            moved = edge_d[i + 1] - edge_d[i]
+            if moved > 0:
+                pace = (edges[i + 1] - edges[i]) / (moved / 1000.0)
+        out['t_s'].append(_trace_value(t[mask].mean()))
+        out['dist_m'].append(
+            _trace_value(np.nanmean(seg_d)) if np.isfinite(seg_d).any() else None
+        )
+        out['pace_s_per_km'].append(_trace_value(pace))
+        out['hr'].append(
+            _trace_value(np.nanmean(seg_hr)) if np.isfinite(seg_hr).any() else None
+        )
+    return out

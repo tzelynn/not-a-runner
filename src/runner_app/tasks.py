@@ -1,28 +1,35 @@
-"""The work the buttons do, and the summary the dashboard reads.
+"""The work the app does, and the dashboards it reads back.
 
 This is the only module that reaches into ``garmin_export`` and
 ``running_analysis``. It calls their public orchestration functions and
 nothing else, so the two packages stay unaware of the app -- and of each
 other. The CSV directory remains the interface between them.
+
+There is no Analyse button. The dashboard is rebuilt by the sync that brought
+new data (one job: pull, analyse, re-project the saved race) and, failing
+that, whenever :func:`dashboard` finds its payload older than what it was
+built from.
 """
 
 from __future__ import annotations
 
 import csv
+import json
 import shutil
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import date, datetime
+from importlib import resources
 from pathlib import Path
 
 from runner_app import credentials as creds
 from runner_app import paths
 from runner_app.paths import Settings
 
-#: The report files the UI offers to open, keyed by the name it uses for them.
-REPORTS = {
-    'analysis': ('report.html', 'report.md'),
-    'race': ('race_report.html', 'race_report.md'),
+#: The two payloads the analysis writes, keyed by the name the app uses.
+PAYLOADS = {
+    'dashboard': 'dashboard.json',
+    'race': 'race_dashboard.json',
 }
 
 #: Race distances the UI offers, in metres, with how to print them.
@@ -32,6 +39,9 @@ DISTANCES = {
     'half': (21097.5, 'half marathon'),
     'marathon': (42195.0, 'marathon'),
 }
+
+#: The export CSVs whose change makes a dashboard stale.
+_INPUTS = ('activities.csv', 'wellness_daily.csv')
 
 
 def _config(settings: Settings):
@@ -49,18 +59,74 @@ def _config(settings: Settings):
     return replace(DEFAULTS, age=settings.age, sex=settings.sex)
 
 
+def _stage(log: Callable[[str], None], message: str) -> None:
+    """Log ``message`` as the job's current stage, for the progress pill."""
+    getattr(log, 'stage', log)(message)
+
+
 # --- jobs ------------------------------------------------------------------
 
 
+def _analyse(settings: Settings, log: Callable[[str], None]) -> dict:
+    """Run the analysis and return the few numbers the job log reports."""
+    from running_analysis.cli import run_analysis
+
+    settings.out_path.mkdir(parents=True, exist_ok=True)
+    payload = run_analysis(
+        settings.data_path,
+        settings.out_path,
+        today=date.today().isoformat(),
+        logger=log,
+        cfg=_config(settings),
+        run_days=list(settings.run_days) if settings.run_days else None,
+        long_run_day=settings.long_run_day,
+    )
+    week = payload.get('week') or {}
+    return {**payload['summary'], 'headline': week.get('headline')}
+
+
+def _project(settings: Settings, params: dict, log: Callable[[str], None]) -> dict:
+    """Project the race and return its summary."""
+    from running_analysis.cli import run_race
+
+    settings.out_path.mkdir(parents=True, exist_ok=True)
+    parsed = parse_race_params(params)
+    log(f'Projecting a {parsed["distance_label"]} on {parsed["race_date"]}.')
+    payload = run_race(
+        settings.data_path,
+        settings.out_path,
+        race_date=parsed['race_date'],
+        distance_m=parsed['distance_m'],
+        distance_label=parsed['distance_label'],
+        goal_s=parsed['goal_s'],
+        temp_c=parsed['temp_c'],
+        windows=parsed['windows'],
+        today=date.today().isoformat(),
+        logger=log,
+        cfg=_config(settings),
+        inputs=params,
+    )
+    summary = payload['summary']
+    if summary.get('refused'):
+        log(summary['refused'])
+    return dict(summary)
+
+
 def sync(settings: Settings, mfa_prompt: Callable[[str], str]) -> Callable:
-    """Return a task that pulls new Garmin data into the CSVs.
+    """Return a task that pulls new data, then rebuilds every dashboard.
+
+    One job, so nothing can interleave between the pull and the analysis, and
+    it keeps the ``sync`` kind so the multi-factor gate and its displacement
+    rule apply exactly as before. A pull that fails part-way still analyses
+    what is on disk, and says so; a code prompt that was abandoned does not,
+    because a displacing job is about to run.
 
     Args:
         settings: Where to write, and which account to use.
         mfa_prompt: Blocking callable returning the multi-factor code.
 
     Returns:
-        A callable taking a logger and returning the pull summary.
+        A callable taking a logger and returning the run's summary.
 
     Raises:
         RuntimeError: If no credentials are configured. Raised when the task
@@ -70,6 +136,7 @@ def sync(settings: Settings, mfa_prompt: Callable[[str], str]) -> Callable:
     def task(log: Callable[[str], None]) -> dict:
         from garmin_export import auth
         from garmin_export.cli import run_pull
+        from runner_app.jobs import MfaAbandoned
 
         pair = creds.load()
         if not pair.complete:
@@ -77,93 +144,145 @@ def sync(settings: Settings, mfa_prompt: Callable[[str], str]) -> Callable:
                 'No Garmin credentials are configured. Add them under '
                 'Settings; the password goes to your OS keychain.'
             )
+        result: dict = {'pull': None, 'pull_error': None}
+        _stage(log, 'Signing in to Garmin…')
         log(f'Signing in as {pair.email} (credentials from the {pair.source}).')
-        client = auth.get_client(mfa_prompt=mfa_prompt)
-        log('Signed in. Pulling everything newer than the last sync.')
+        try:
+            client = auth.get_client(mfa_prompt=mfa_prompt)
+            _stage(log, 'Fetching new runs…')
+            data_dir = settings.data_path
+            data_dir.mkdir(parents=True, exist_ok=True)
+            summary = run_pull(
+                client,
+                str(data_dir),
+                str(paths.state_path()),
+                date.today().isoformat(),
+                logger=log,
+            )
+            log(
+                f'Pulled {summary["activities"]} activities, '
+                f'{summary["streams"]} streams, '
+                f'{summary["wellness_days"]} wellness days, '
+                f'{summary["errors"]} errors.'
+            )
+            result['pull'] = dict(summary)
+        except MfaAbandoned:
+            raise
+        except Exception as exc:  # noqa: BLE001 - analyse what is on disk anyway
+            result['pull_error'] = f'{type(exc).__name__}: {exc}'
+            log(f'The pull failed ({exc}); updating from the data already on disk.')
 
-        data_dir = settings.data_path
-        data_dir.mkdir(parents=True, exist_ok=True)
-        summary = run_pull(
-            client,
-            str(data_dir),
-            str(paths.state_path()),
-            date.today().isoformat(),
-            logger=log,
-        )
-        log(
-            f'Done: {summary["activities"]} activities, '
-            f'{summary["splits"]} splits, {summary["streams"]} streams, '
-            f'{summary["wellness_days"]} wellness days, '
-            f'{summary["errors"]} errors.'
-        )
-        return dict(summary)
+        if not (settings.data_path / 'activities.csv').is_file():
+            if result['pull_error']:
+                raise RuntimeError(result['pull_error'])
+            return result
+        _stage(log, 'Reading your runs…')
+        result['analysis'] = _analyse(settings, log)
+        params = load_race_params()
+        if params is not None:
+            _stage(log, 'Updating race projection…')
+            try:
+                result['race'] = _project(settings, params, log)
+            except ValueError as exc:
+                log(f'The saved race could not be projected: {exc}')
+        _stage(log, 'Done')
+        return result
 
     return task
 
 
 def analyze(settings: Settings) -> Callable:
-    """Return a task that runs the full analysis and writes ``report.*``.
+    """Return a task that rebuilds ``dashboard.json`` from the CSVs on disk.
 
     Args:
-        settings: Where the CSVs are, and the age/sex the report is built for.
+        settings: Where the CSVs are, and the age/sex/run days to build for.
 
     Returns:
         A callable taking a logger and returning the analysis summary.
     """
 
     def task(log: Callable[[str], None]) -> dict:
-        from running_analysis.cli import run_analysis
-
-        settings.out_path.mkdir(parents=True, exist_ok=True)
-        log('Reading the export and scoring every run.')
-        summary = run_analysis(
-            settings.data_path,
-            settings.out_path,
-            today=date.today().isoformat(),
-            logger=log,
-            cfg=_config(settings),
-        )
-        log(f'Report written: {summary["report_html"]}')
-        return dict(summary)
+        _stage(log, 'Reading your runs…')
+        return _analyse(settings, log)
 
     return task
 
 
 def race(settings: Settings, params: dict) -> Callable:
-    """Return a task that projects a race and writes ``race_report.*``.
+    """Return a task that projects a race and writes ``race_dashboard.json``.
 
     Args:
         settings: Where the CSVs are, and the age/sex to project for.
-        params: The parsed race inputs from :func:`parse_race_params`.
+        params: The race form as submitted, already checked by
+            :func:`parse_race_params` and saved by :func:`save_race_params`.
 
     Returns:
         A callable taking a logger and returning the race summary.
     """
 
     def task(log: Callable[[str], None]) -> dict:
-        from running_analysis.cli import run_race
-
-        settings.out_path.mkdir(parents=True, exist_ok=True)
-        log(f'Projecting a {params["distance_label"]} on {params["race_date"]}.')
-        summary = run_race(
-            settings.data_path,
-            settings.out_path,
-            race_date=params['race_date'],
-            distance_m=params['distance_m'],
-            distance_label=params['distance_label'],
-            goal_s=params['goal_s'],
-            temp_c=params['temp_c'],
-            windows=params['windows'],
-            today=date.today().isoformat(),
-            logger=log,
-            cfg=_config(settings),
-        )
-        if summary.get('refused'):
-            log(summary['refused'])
-        log(f'Report written: {summary["race_report_html"]}')
-        return dict(summary)
+        _stage(log, 'Updating race projection…')
+        return _project(settings, params, log)
 
     return task
+
+
+# --- the saved race --------------------------------------------------------
+
+#: The race-form fields that are persisted. Nothing else from a request body
+#: is written to disk.
+_RACE_FIELDS = ('race_date', 'distance', 'goal_time', 'goal_pace', 'temp_c')
+
+
+def save_race_params(payload: dict) -> dict:
+    """Validate the race form and store it as the race to keep projecting.
+
+    Args:
+        payload: The race form's JSON body.
+
+    Returns:
+        The stored inputs.
+
+    Raises:
+        ValueError: If :func:`parse_race_params` rejects the inputs.
+    """
+    parse_race_params(payload)
+    stored = {key: payload.get(key) for key in _RACE_FIELDS}
+    stored['unavailable'] = [
+        {k: entry.get(k) for k in ('start', 'end', 'retained')}
+        for entry in payload.get('unavailable') or []
+        if isinstance(entry, dict)
+    ]
+    path = paths.race_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(stored, indent=2), encoding='utf-8')
+    return stored
+
+
+def load_race_params() -> dict | None:
+    """Return the saved race inputs, or ``None`` when no race is saved."""
+    path = paths.race_path()
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+    except OSError, ValueError:
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def clear_race(settings: Settings) -> bool:
+    """Forget the saved race and its dashboard.
+
+    Returns:
+        Whether there was a race to forget.
+    """
+    removed = False
+    for path in (paths.race_path(), settings.out_path / PAYLOADS['race']):
+        if path.is_file():
+            path.unlink()
+            removed = True
+    return removed
 
 
 # --- request parsing -------------------------------------------------------
@@ -276,8 +395,8 @@ def parse_race_params(payload: dict) -> dict:
 def _csv_summary(path: Path, date_column: str) -> dict:
     """Count the rows of a CSV and find the newest value of one column.
 
-    Reads with the stdlib reader rather than pandas: this runs on every poll
-    of the dashboard and only needs two numbers.
+    Reads with the stdlib reader rather than pandas: this runs on every
+    status poll and only needs two numbers.
 
     Args:
         path: The CSV to read.
@@ -302,59 +421,190 @@ def _csv_summary(path: Path, date_column: str) -> dict:
     return {'exists': True, 'rows': rows, 'latest': latest}
 
 
-def _file_facts(path: Path) -> dict | None:
-    """Describe one output file, or return ``None`` if it is not there.
-
-    Args:
-        path: The file to describe.
-
-    Returns:
-        A mapping with ``name``, ``bytes`` and ``modified``, or ``None``.
-    """
-    if not path.is_file():
-        return None
-    stat = path.stat()
-    return {
-        'name': path.name,
-        'bytes': stat.st_size,
-        'modified': datetime.fromtimestamp(stat.st_mtime).strftime('%Y-%m-%d %H:%M'),
-    }
-
-
 def data_summary(settings: Settings) -> dict:
-    """Describe what has been exported and what has been generated from it.
+    """Describe what has been exported, for Settings and the onboarding card.
 
     Args:
         settings: Where to look.
 
     Returns:
-        A JSON-safe mapping covering the export, the stream files, the two
-        reports and every companion file in the output directory.
+        A JSON-safe mapping covering the export and the stream files.
     """
     data_dir = settings.data_path
     streams = data_dir / 'activity_streams'
     stream_count = len(list(streams.glob('*.csv'))) if streams.is_dir() else 0
-    reports = {}
-    for name, (html_name, md_name) in REPORTS.items():
-        reports[name] = {
-            'html': _file_facts(settings.out_path / html_name),
-            'markdown': _file_facts(settings.out_path / md_name),
-        }
-    files = []
-    if settings.out_path.is_dir():
-        for path in sorted(settings.out_path.iterdir()):
-            facts = _file_facts(path)
-            if facts is not None:
-                files.append(facts)
     return {
         'data_dir': str(data_dir),
         'out_dir': str(settings.out_path),
         'activities': _csv_summary(data_dir / 'activities.csv', 'start_time_local'),
         'wellness': _csv_summary(data_dir / 'wellness_daily.csv', 'date'),
         'streams': stream_count,
-        'reports': reports,
-        'files': files,
     }
+
+
+def has_data(settings: Settings) -> bool:
+    """Whether there is an export on disk to build a dashboard from."""
+    return (settings.data_path / 'activities.csv').is_file()
+
+
+def _mtime(path: Path) -> float:
+    """A file's modification time, or 0 when it is not there."""
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _read_payload(path: Path) -> dict | None:
+    """Read one payload file, or ``None`` when it is missing or unreadable."""
+    try:
+        raw = json.loads(path.read_text(encoding='utf-8'))
+    except OSError, ValueError:
+        return None
+    return raw if isinstance(raw, dict) else None
+
+
+def _stale(payload: dict | None, path: Path, inputs: list[Path]) -> bool:
+    """Whether a payload must be rebuilt before it is trusted.
+
+    It is stale when it is missing, when the running build writes a different
+    ``schema_version``, when it was built for another day (the week strip and
+    "today" move), or when any input changed after it was written.
+    """
+    from running_analysis.dashboard import SCHEMA_VERSION
+
+    if payload is None or payload.get('schema_version') != SCHEMA_VERSION:
+        return True
+    if payload.get('kind') == 'dashboard' and payload.get('today') != (
+        date.today().isoformat()
+    ):
+        return True
+    written = _mtime(path)
+    return any(_mtime(p) > written for p in inputs)
+
+
+def _inputs(settings: Settings) -> list[Path]:
+    """The files a dashboard is built from: the export and the settings."""
+    data = settings.data_path
+    return [data / name for name in _INPUTS] + [
+        data / 'activity_streams',
+        paths.settings_path(),
+    ]
+
+
+def input_signature(settings: Settings, kind: str) -> tuple:
+    """What a rebuild of ``kind`` would be built from, as modification times.
+
+    Two equal signatures mean nothing a rebuild reads has changed, so a
+    rebuild that failed would fail again.
+    """
+    inputs = _inputs(settings)
+    if kind == 'race':
+        inputs.append(paths.race_path())
+    return (date.today().isoformat(), *(_mtime(p) for p in inputs))
+
+
+def dashboard(settings: Settings) -> tuple[dict | None, bool]:
+    """Read ``dashboard.json`` and say whether it needs rebuilding.
+
+    Args:
+        settings: Where the payload and its inputs live.
+
+    Returns:
+        ``(payload, stale)``. The payload is ``None`` when none was ever
+        written. A stale one is still returned, so the page can show it
+        dimmed while the rebuild runs.
+    """
+    path = settings.out_path / PAYLOADS['dashboard']
+    payload = _read_payload(path)
+    return payload, has_data(settings) and _stale(payload, path, _inputs(settings))
+
+
+def race_dashboard(settings: Settings) -> tuple[dict | None, bool]:
+    """Read ``race_dashboard.json`` and say whether it needs re-projecting.
+
+    Args:
+        settings: Where the payload and its inputs live.
+
+    Returns:
+        ``(payload, stale)``. Never stale when no race is saved: there is
+        nothing to project.
+    """
+    path = settings.out_path / PAYLOADS['race']
+    payload = _read_payload(path)
+    if load_race_params() is None or not has_data(settings):
+        return payload, False
+    inputs = [*_inputs(settings), paths.race_path()]
+    return payload, _stale(payload, path, inputs)
+
+
+# --- the HTML export --------------------------------------------------------
+
+#: The page files an export inlines. ``app.js`` is never among them: it is
+#: the only file that ever holds the session token.
+EXPORT_FILES = ('app.css', 'charts.js', 'render.js')
+
+
+def web_file(name: str) -> str:
+    """Read one of the page's files from the package's ``web/`` directory.
+
+    Args:
+        name: A file name under ``runner_app/web``.
+
+    Returns:
+        Its text.
+    """
+    return resources.files('runner_app').joinpath('web', name).read_text('utf-8')
+
+
+def _inline_json(payload: dict | None) -> str:
+    """Serialise a payload so it cannot close the script element holding it."""
+    text = json.dumps(payload, allow_nan=False)
+    # `<` only ever occurs inside JSON strings, where \u003c means the same
+    return text.replace('<', '\\u003c')
+
+
+def export_html(settings: Settings, dest_dir: Path | None = None) -> Path:
+    """Write the dashboards as one self-contained, offline HTML file.
+
+    A snapshot built from the files the app serves rather than by a second
+    renderer: the stylesheet, ``charts.js`` and the pure ``render.js`` inlined,
+    with the payloads beside them as JSON. ``app.js`` is never included, so no
+    session token can reach the file, and nothing in it makes a request.
+
+    Args:
+        settings: Where the payloads are.
+        dest_dir: Directory to write into; ``~/Downloads`` by default.
+
+    Returns:
+        The written file.
+
+    Raises:
+        FileNotFoundError: If no dashboard has been built yet.
+    """
+    board = _read_payload(settings.out_path / PAYLOADS['dashboard'])
+    if board is None:
+        raise FileNotFoundError('There is no dashboard to export yet. Sync first.')
+    race_board = _read_payload(settings.out_path / PAYLOADS['race'])
+    css, charts, render = (web_file(name) for name in EXPORT_FILES)
+    stamp = datetime.now().strftime('%Y-%m-%d')
+    page = (
+        '<!doctype html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        f'<title>not a runner — {stamp}</title>\n<style>{css}</style>\n'
+        '</head>\n<body class="export">\n<div id="app"></div>\n'
+        '<script type="application/json" id="payload">'
+        f'{_inline_json(board)}</script>\n'
+        '<script type="application/json" id="race-payload">'
+        f'{_inline_json(race_board)}</script>\n'
+        f'<script>{charts}</script>\n<script>{render}</script>\n'
+        '<script>NAR.mountExport();</script>\n</body>\n</html>\n'
+    )
+    dest_dir = dest_dir or Path.home() / 'Downloads'
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    path = dest_dir / f'not-a-runner-{stamp}.html'
+    path.write_text(page, encoding='utf-8')
+    return path
 
 
 # --- data custody ----------------------------------------------------------
@@ -363,9 +613,10 @@ def data_summary(settings: Settings) -> dict:
 def erase(settings: Settings, *, forget_credentials: bool = True) -> dict:
     """Delete everything this app stores on the machine.
 
-    Removes the export directory, the generated reports, the sync watermarks,
-    the cached Garmin OAuth tokens and -- unless asked otherwise -- the
-    keychain entry. Nothing is sent anywhere; nothing is kept back.
+    Removes the export directory (and the dashboards inside it), the sync
+    watermarks, the saved race, the cached Garmin OAuth tokens and -- unless
+    asked otherwise -- the keychain entry. Nothing is sent anywhere; nothing
+    is kept back. Files the user exported on purpose are theirs and stay.
 
     Args:
         settings: Which data directory to remove.
@@ -379,7 +630,12 @@ def erase(settings: Settings, *, forget_credentials: bool = True) -> dict:
 
     removed: list[str] = []
     failed: list[str] = []
-    targets = [settings.data_path, paths.state_path(), Path(TOKEN_DIR).expanduser()]
+    targets = [
+        settings.data_path,
+        paths.state_path(),
+        paths.race_path(),
+        Path(TOKEN_DIR).expanduser(),
+    ]
     for target in targets:
         try:
             if target.is_dir():

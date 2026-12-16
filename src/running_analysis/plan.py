@@ -15,6 +15,8 @@ cannot decide degrades to ``hold``.
 
 from __future__ import annotations
 
+import datetime as dt
+import itertools
 import math
 from dataclasses import dataclass
 
@@ -46,6 +48,10 @@ class Session:
         note: One sentence on what the session is for.
         zone: The Daniels pace zone it is run at (``E``/``T``/``I``), or
             ``None`` when no zone applies.
+        km: Distance of one such session, or ``None`` when it is not sized
+            (no weekly history, or a session prescribed as repetitions).
+        pace: The ``(fast, slow)`` pace band in sec/km, or ``None`` when the
+            pace zones could not be built.
     """
 
     name: str
@@ -53,6 +59,8 @@ class Session:
     detail: str
     note: str
     zone: str | None
+    km: float | None = None
+    pace: tuple[float, float] | None = None
 
 
 @dataclass(frozen=True)
@@ -64,8 +72,10 @@ class WeekPlan:
         tier: ``good`` / ``neutral`` / ``warning``, matching the insight tiers
             so the report colours the stance the same way.
         headline: The stance in the imperative, e.g. ``'Hold this week'``.
+        summary: The plan's primary text: why this stance, in one plain
+            sentence the dashboard shows under the headline.
         reasons: The drivers behind the stance, one sentence each, with the
-            numbers that produced them.
+            numbers that produced them. Shown in Details.
         volume_km: Target distance for the week, or ``None`` when there is no
             weekly history to set one from.
         volume_line: The volume target in words, including where it came from.
@@ -75,6 +85,8 @@ class WeekPlan:
             currently running.
         next_run: The single next session, e.g. ``'Easy run, about 8 km'``.
         next_run_reason: Why that one comes next.
+        next_session: The ``Session`` that ``next_run`` names, or ``None``
+            when the week has no session menu.
         sessions: The week's session menu.
         fixes: Recurring changes the recent runs asked for, most frequent first.
     """
@@ -82,6 +94,7 @@ class WeekPlan:
     stance: str
     tier: str
     headline: str
+    summary: str
     reasons: list[str]
     volume_km: float | None
     volume_line: str
@@ -92,6 +105,7 @@ class WeekPlan:
     next_run_reason: str
     sessions: list[Session]
     fixes: list[readouts_mod.AdviceItem]
+    next_session: Session | None = None
 
 
 def _num(value) -> float | None:
@@ -149,16 +163,21 @@ def _stance(
         cfg: Analysis configuration.
 
     Returns:
-        ``(stance, reasons)`` — the stance and one sentence per driver that
-        contributed to it, in the order they were read.
+        ``(stance, reasons, summary)`` — the stance, one sentence per driver
+        that contributed to it in the order they were read, and the plain
+        sentence for the driver that decided it.
     """
     reasons: list[str] = []
     ease = build = False
+    plain: dict[str, str] = {}
 
     acwr = _latest_acwr(training_load)
     if acwr is not None:
         if acwr > cfg.acwr_sweet_high:
             ease = True
+            plain.setdefault(
+                EASE, f'Your training load is climbing fast — {acwr:.1f}× your usual.'
+            )
             reasons.append(
                 f'Acute:chronic load is {acwr:.2f}, above the '
                 f'{cfg.acwr_sweet_high:.1f} top of the sweet spot — the last '
@@ -166,12 +185,17 @@ def _stance(
             )
         elif acwr < cfg.acwr_sweet_low:
             build = True
+            plain.setdefault(
+                BUILD,
+                'Your training load is below your usual, so there is room to add.',
+            )
             reasons.append(
                 f'Acute:chronic load is {acwr:.2f}, below the '
                 f'{cfg.acwr_sweet_low:.1f} floor of the sweet spot — there is '
                 'room to add.'
             )
         else:
+            plain.setdefault(HOLD, 'Your training load is in a safe range.')
             reasons.append(
                 f'Acute:chronic load is {acwr:.2f}, inside the '
                 f'{cfg.acwr_sweet_low:.1f}–{cfg.acwr_sweet_high:.1f} sweet spot.'
@@ -187,18 +211,27 @@ def _stance(
             ramp = (latest - float(baseline.mean())) / float(baseline.mean()) * 100.0
             if ramp > cfg.weekly_ramp_warn_pct:
                 ease = True
+                plain.setdefault(
+                    EASE,
+                    f'Last week jumped {ramp:.0f}% on your usual; let it settle '
+                    'before adding more.',
+                )
                 reasons.append(
                     f'Last week was {latest:.1f} km, {ramp:+.0f}% on the '
                     f'four-week average of {float(baseline.mean()):.1f} km — past '
                     f'the {cfg.weekly_ramp_warn_pct:.0f}% guideline.'
                 )
             elif ramp < -cfg.weekly_ramp_warn_pct:
+                plain.setdefault(
+                    HOLD, 'Last week was lighter than usual; get back to normal first.'
+                )
                 reasons.append(
                     f'Last week was {latest:.1f} km, {ramp:+.0f}% on the '
                     'four-week average — the week to return to the baseline, '
                     'not to exceed it.'
                 )
             else:
+                plain.setdefault(HOLD, 'Your weekly distance is growing steadily.')
                 reasons.append(
                     f'Last week was {latest:.1f} km, {ramp:+.0f}% on the '
                     'four-week average — a steady progression.'
@@ -209,16 +242,21 @@ def _stance(
         form = _num(ff['performance'].iloc[-1])
         if form is not None and form < 0:
             ease = True
+            plain.setdefault(
+                EASE,
+                'Fatigue is currently ahead of fitness, so ease off and absorb it.',
+            )
             reasons.append(
                 f'Banister form is {form:,.0f} — fatigue is currently ahead of '
                 'fitness (descriptive, read the direction rather than the digits).'
             )
 
+    fallback = 'Not enough history to call it, so hold steady.'
     if ease:
-        return EASE, reasons
+        return EASE, reasons, plain.get(EASE, fallback)
     if build:
-        return BUILD, reasons
-    return HOLD, reasons
+        return BUILD, reasons, plain.get(BUILD, fallback)
+    return HOLD, reasons, plain.get(HOLD, fallback)
 
 
 def _volume_target(
@@ -341,6 +379,8 @@ def _session_menu(
                 'The one session that should feel controlled-hard: comfortably '
                 'uncomfortable, held, not raced.',
                 'T',
+                per_quality,
+                zones.get('T'),
             )
         )
     if n_quality >= 2:
@@ -352,6 +392,8 @@ def _session_menu(
                 "The week's top end, run as short repeats rather than as one "
                 'long hard effort.',
                 'I',
+                per_quality,
+                zones.get('I'),
             )
         )
     long_detail = (
@@ -365,6 +407,8 @@ def _session_menu(
             'The aerobic anchor of the week — run it slow enough that the last '
             'kilometre costs the same heart rate as the first.',
             'E',
+            long_km,
+            zones.get('E'),
         )
     )
     if n_easy > 0:
@@ -380,6 +424,8 @@ def _session_menu(
                 'These carry the volume. If they cost anything, they were run '
                 'too fast.',
                 'E',
+                per_easy,
+                zones.get('E'),
             )
         )
     return sessions
@@ -390,10 +436,11 @@ def _next_run(
     reads: list[readouts_mod.RunReadout],
     sessions: list[Session],
     stance: str,
-) -> tuple[str, str]:
+) -> tuple[str, str, Session | None]:
     """Name the single next session and say why it comes first."""
-    by_zone = {s.zone: s for s in sessions}
-    easy = by_zone.get('E')
+    easy = next((s for s in sessions if s.name == 'Easy run'), None) or next(
+        (s for s in sessions if s.zone == 'E'), None
+    )
     quality = next((s for s in sessions if s.zone in ('T', 'I')), None)
 
     def _as_text(session: Session | None, fallback: str) -> str:
@@ -413,26 +460,26 @@ def _next_run(
         readouts_mod.STEADY,
         readouts_mod.LONG_EASY,
     ):
-        text = _as_text(easy, 'An easy run')
+        chosen = easy
         reason = (
             f'Your last run was a {last.session.lower()} session. The easy day '
             'after it is what makes the next quality session repeatable.'
         )
     elif stance == EASE:
-        text = _as_text(easy, 'An easy run')
+        chosen = easy
         reason = (
             'While the load comes back down, every run is an easy run — the '
             'quality day is worth more once it is fresh.'
         )
     else:
-        text = _as_text(quality or easy, 'An easy run')
+        chosen = quality or easy
         reason = (
             "Your last run was easy, so the legs are ready for the week's one "
             'genuinely hard session.'
         )
     if gap_days is not None and gap_days >= 1:
         reason += f' Last run was {gap_days} day{"s" if gap_days != 1 else ""} ago.'
-    return text, reason
+    return _as_text(chosen, 'An easy run'), reason, chosen
 
 
 def build_week_plan(
@@ -462,11 +509,11 @@ def build_week_plan(
         return None
     reads = reads or []
     weekly = insights_mod.weekly_summary(detail)
-    stance, reasons = _stance(weekly, training_load or {}, cfg)
+    stance, reasons, summary = _stance(weekly, training_load or {}, cfg)
     target_km, volume_line = _volume_target(weekly, stance, cfg)
     easy_km, quality_km, intensity_line = _intensity_target(detail, target_km, cfg)
     sessions = _session_menu(weekly, profile, stance, target_km, quality_km, cfg)
-    next_run, next_reason = _next_run(detail, reads, sessions, stance)
+    next_run, next_reason, next_session = _next_run(detail, reads, sessions, stance)
     headline = {
         BUILD: 'Build on this week',
         HOLD: 'Hold this week',
@@ -477,6 +524,7 @@ def build_week_plan(
         stance=stance,
         tier=_STANCE_TIER[stance],
         headline=headline,
+        summary=summary,
         reasons=reasons,
         volume_km=target_km,
         volume_line=volume_line,
@@ -487,4 +535,305 @@ def build_week_plan(
         next_run_reason=next_reason,
         sessions=sessions,
         fixes=readouts_mod.advice_summary(window),
+        next_session=next_session,
+    )
+
+
+# --- the week on days --------------------------------------------------------
+
+WEEKDAYS = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
+
+HABIT = 'habit'
+CHOSEN = 'chosen'
+
+LONG = 'long'
+QUALITY = 'quality'
+EASY_KIND = 'easy'
+REST = 'rest'
+
+
+@dataclass(frozen=True)
+class ScheduledDay:
+    """One day of the coming week, with the session placed on it.
+
+    Attributes:
+        date: The calendar day.
+        weekday: ``Mon`` … ``Sun``.
+        kind: ``long`` / ``quality`` / ``easy`` / ``rest``.
+        session: The session's name, e.g. ``'Threshold session'``, or
+            ``'Rest'``.
+        km: Planned distance, or ``None`` when the session is not sized.
+        pace: ``(fast, slow)`` pace band in sec/km, or ``None``.
+        zone: The Daniels zone it is run at, or ``None`` on a rest day.
+        detail: The full prescription, as the session menu words it.
+        note: What the session is for.
+    """
+
+    date: dt.date
+    weekday: str
+    kind: str
+    session: str
+    km: float | None
+    pace: tuple[float, float] | None
+    zone: str | None
+    detail: str
+    note: str
+
+
+@dataclass(frozen=True)
+class WeekSchedule:
+    """The week's session menu placed on days.
+
+    Attributes:
+        days: Seven ``ScheduledDay`` entries, Monday first, or empty when the
+            history cannot say which days to use and the user has not chosen.
+        source: ``habit`` (read from the athlete's own run days) or
+            ``chosen`` (the user picked them).
+        run_days: The weekdays used, ``Mon`` … ``Sun``.
+        long_day: The weekday the long run went on, or ``None``.
+        notes: One sentence per compromise made — sessions merged because
+            there were fewer days than sessions, or hard days that could not be
+            kept apart — so nothing is dropped or moved silently.
+    """
+
+    days: list[ScheduledDay]
+    source: str
+    run_days: list[str]
+    long_day: str | None
+    notes: list[str]
+
+
+def _weekday_index(name: str) -> int | None:
+    """``'Tue'`` / ``'tuesday'`` → 1, or ``None`` when unrecognised."""
+    key = (name or '').strip()[:3].title()
+    return WEEKDAYS.index(key) if key in WEEKDAYS else None
+
+
+def _history_weeks(detail: pd.DataFrame) -> float:
+    """How many weeks the run history spans."""
+    if detail is None or detail.empty:
+        return 0.0
+    times = pd.to_datetime(detail['start_time_local'], errors='coerce').dropna()
+    if times.empty:
+        return 0.0
+    return (times.max() - times.min()).days / 7.0
+
+
+def _gap(a: int, b: int) -> int:
+    """Days between two weekdays in a repeating week."""
+    diff = abs(a - b) % 7
+    return min(diff, 7 - diff)
+
+
+def _slots(plan: WeekPlan) -> list[tuple[str, Session]]:
+    """The menu as one ``(kind, session)`` slot per run, hardest first."""
+    out: list[tuple[str, Session]] = []
+    for session in plan.sessions:
+        if session.zone in ('T', 'I', 'M', 'R'):
+            kind = QUALITY
+        elif session.name.startswith('Long'):
+            kind = LONG
+        else:
+            kind = EASY_KIND
+        out.extend((kind, session) for _ in range(max(1, session.count)))
+    order = {LONG: 0, QUALITY: 1, EASY_KIND: 2}
+    return sorted(out, key=lambda slot: order[slot[0]])
+
+
+def _merge_easy(
+    slots: list[tuple[str, Session]], days: int, notes: list[str]
+) -> list[tuple[str, Session]]:
+    """Fit the slots onto ``days`` by combining easy runs, then saying so."""
+    wanted = len(slots)
+    if wanted <= days:
+        return slots
+    easy = [slot for slot in slots if slot[0] == EASY_KIND]
+    hard = [slot for slot in slots if slot[0] != EASY_KIND]
+    room = max(0, days - len(hard))
+    if easy and room == 0:
+        notes.append(
+            f'{wanted} sessions on {days} days: the easy runs are left out, '
+            'so add a day if you can.'
+        )
+        easy = []
+    elif len(easy) > room:
+        merged = len(easy) - room + 1
+        base = easy[0][1]
+        total = sum(s.km for _, s in easy[:merged] if s.km is not None)
+        km = total if all(s.km is not None for _, s in easy[:merged]) else None
+        combined = Session(
+            base.name,
+            1,
+            f'about {km:.0f} km{_pace(base.pace)}' if km else base.detail,
+            base.note,
+            base.zone,
+            km,
+            base.pace,
+        )
+        easy = [(EASY_KIND, combined), *easy[merged:]]
+        notes.append(
+            f'{wanted} sessions on {days} days: {merged} easy runs are combined '
+            'into one.'
+        )
+    if len(hard) > days:
+        dropped = len(hard) - days
+        notes.append(
+            f'{wanted} sessions on {days} days: {dropped} hard session'
+            f'{"s are" if dropped > 1 else " is"} left out this week.'
+        )
+        hard = hard[:days]
+    return hard + easy
+
+
+def week_schedule(
+    plan: WeekPlan | None,
+    detail: pd.DataFrame,
+    today: dt.date,
+    run_days: list[str] | None = None,
+    long_run_day: str | None = None,
+    cfg: AnalysisConfig = DEFAULTS,
+) -> WeekSchedule:
+    """Place the week's session menu on the days of the current week.
+
+    The long run goes on the chosen long-run day, else on the day carrying
+    the most of the athlete's habitual volume. Each quality session goes on
+    the remaining day furthest from every other hard day, never closer than
+    ``cfg.plan_min_hard_gap_days`` when the days allow it; easy runs fill what
+    is left. Easy distance is shared out by the athlete's own weekday habit
+    where there is one, evenly otherwise.
+
+    Args:
+        plan: The week's plan from :func:`build_week_plan`.
+        detail: Per-run detail frame; supplies the habitual run days.
+        today: Any day in the week to schedule; the week runs Monday to
+            Sunday around it.
+        run_days: The user's chosen weekdays (``'Tue'`` …), or ``None`` to use
+            habit. A user choice always wins.
+        long_run_day: The user's chosen long-run weekday, or ``None``.
+        cfg: Analysis configuration.
+
+    Returns:
+        The schedule. Its ``days`` are empty — and the dashboard shows the
+        menu without days — when there is no menu, or when nothing was chosen
+        and the history is shorter than ``cfg.race_volume_window_weeks``.
+    """
+    from .raceplan import weekday_volume_shares
+
+    chosen = [i for i in (_weekday_index(d) for d in run_days or []) if i is not None]
+    chosen = sorted(set(chosen))
+    source = CHOSEN if chosen else HABIT
+    empty = WeekSchedule([], source, [], None, [])
+    if plan is None or not plan.sessions:
+        return empty
+    have_habit = _history_weeks(detail) >= cfg.race_volume_window_weeks
+    shares = weekday_volume_shares(detail, cfg) if have_habit else [1 / 7] * 7
+    notes: list[str] = []
+
+    slots = _slots(plan)
+    if chosen:
+        candidates = list(chosen)
+    else:
+        if not have_habit:
+            return empty
+        # every day the athlete habitually runs is a candidate; the hard days
+        # are placed first and the easy runs then take the biggest of the rest
+        candidates = [i for i in range(7) if shares[i] > 0]
+        if not candidates:
+            return empty
+    slots = _merge_easy(slots, len(candidates), notes)
+
+    placed: dict[int, tuple[str, Session]] = {}
+    free = list(candidates)
+    long_slot = next((slot for slot in slots if slot[0] == LONG), None)
+    long_idx = _weekday_index(long_run_day) if long_run_day else None
+    if long_slot is not None:
+        if long_idx is None or long_idx not in free:
+            long_idx = max(free, key=lambda i: (shares[i], i))
+        placed[long_idx] = long_slot
+        free.remove(long_idx)
+
+    quality = [s for s in slots if s[0] == QUALITY][: len(free)]
+    if quality:
+        wanted = cfg.plan_min_hard_gap_days
+
+        def spread(combo: tuple[int, ...]) -> int:
+            hard = [*placed, *combo]
+            return min(
+                (_gap(a, b) for i, a in enumerate(hard) for b in hard[i + 1 :]),
+                default=7,
+            )
+
+        best = max(
+            itertools.combinations(sorted(free), len(quality)),
+            key=lambda c: (
+                min(spread(c), wanted),
+                sum(shares[i] for i in c),
+                spread(c),
+                [-i for i in c],
+            ),
+        )
+        if spread(best) < wanted:
+            notes.append(
+                'Your days put two hard sessions next to each other; run the '
+                'second one easy if your legs feel heavy.'
+            )
+        for i, slot in zip(best, quality, strict=True):
+            placed[i] = slot
+            free.remove(i)
+
+    easy_slots = [s for s in slots if s[0] == EASY_KIND]
+    easy_days = sorted(sorted(free, key=lambda i: (-shares[i], i))[: len(easy_slots)])
+    pool = [s.km for _, s in easy_slots]
+    if pool and all(km is not None for km in pool) and easy_days:
+        total = float(sum(pool))
+        weights = [shares[i] for i in easy_days]
+        if have_habit and sum(weights) > 0:
+            split = [total * w / sum(weights) for w in weights]
+        else:
+            split = [total / len(easy_days)] * len(easy_days)
+    else:
+        split = [None] * len(easy_days)
+    for i, slot, km in zip(easy_days, easy_slots, split, strict=False):
+        session = slot[1]
+        placed[i] = (
+            EASY_KIND,
+            Session(
+                session.name,
+                1,
+                f'about {km:.0f} km{_pace(session.pace)}' if km else session.detail,
+                session.note,
+                session.zone,
+                km,
+                session.pace,
+            ),
+        )
+
+    monday = today - dt.timedelta(days=today.weekday())
+    out: list[ScheduledDay] = []
+    for i in range(7):
+        day = monday + dt.timedelta(days=i)
+        if i in placed:
+            kind, session = placed[i]
+            out.append(
+                ScheduledDay(
+                    day,
+                    WEEKDAYS[i],
+                    kind,
+                    session.name,
+                    session.km,
+                    session.pace,
+                    session.zone,
+                    session.detail,
+                    session.note,
+                )
+            )
+        else:
+            out.append(
+                ScheduledDay(
+                    day, WEEKDAYS[i], REST, 'Rest', None, None, None, '', 'Rest day.'
+                )
+            )
+    long_day = next((d.weekday for d in out if d.kind == LONG), None)
+    return WeekSchedule(
+        out, source, [WEEKDAYS[i] for i in sorted(placed)], long_day, notes
     )

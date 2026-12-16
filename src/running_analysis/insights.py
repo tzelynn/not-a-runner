@@ -32,10 +32,18 @@ class Insight:
         key: Stable identifier for the finding.
         title: Short headline, sentence case.
         detail: One to three sentences with the numbers behind the headline.
+            Shown in Details, never on the main screen.
         action: What to do about it, or ``None`` when nothing is called for.
+            For a ``warning``/``critical`` finding this is something to do on
+            a run in the coming week, said in one short plain sentence,
+            because the dashboard lists it under "change this week".
         tier: ``good`` / ``warning`` / ``critical`` / ``neutral``.
         confidence: ``observed`` (measured), ``exploratory`` or ``descriptive``
             (model-dependent, per the design spec's contested-metric rule).
+        summary: The finding's primary text: one plain sentence of at most
+            ``cfg.dashboard_max_words`` words, free of jargon, that the
+            dashboard shows as the "because" beside the action. ``None``
+            means the title says it.
     """
 
     key: str
@@ -44,6 +52,7 @@ class Insight:
     action: str | None
     tier: str
     confidence: str = 'observed'
+    summary: str | None = None
 
 
 def _times(detail: pd.DataFrame) -> pd.Series:
@@ -190,14 +199,18 @@ def _form_insight(
         f'{float(latest["fatigue"]):,.0f}.'
     )
     action = (
-        'Hold two genuinely easy days before the next quality session; form '
-        'this negative usually shows up as flat legs rather than as bad fitness.'
+        'Take two genuinely easy days before your next hard session.'
         if tier == WARNING
         else 'Fitness is the number to grow here — add volume before intensity.'
         if tier == GOOD
         else None
     )
-    return Insight('form', title, detail, action, tier, 'descriptive')
+    summary = (
+        'Recent fatigue is ahead of your fitness, so expect flat legs.'
+        if tier == WARNING
+        else None
+    )
+    return Insight('form', title, detail, action, tier, 'descriptive', summary)
 
 
 def _acwr_insight(
@@ -215,9 +228,8 @@ def _acwr_insight(
         tier = WARNING
         title = 'Acute load is running ahead of your base'
         action = (
-            'Keep the next 7 days at or below the chronic load '
-            f'({float(acwr["chronic"].iloc[-1]):,.0f} TRIMP/day equivalent) '
-            'rather than adding another hard week.'
+            'Keep this week no bigger than a normal week, and skip any extra '
+            'hard session.'
         )
     elif value < low:
         tier = NEUTRAL
@@ -236,7 +248,12 @@ def _acwr_insight(
         f'{float(acwr["acute"].iloc[-1]):,.0f} and chronic at '
         f'{float(acwr["chronic"].iloc[-1]):,.0f}.'
     )
-    return Insight('acwr', title, detail, action, tier, 'exploratory')
+    summary = (
+        f'Your training load is climbing fast — {value:.1f}× your usual.'
+        if tier == WARNING
+        else None
+    )
+    return Insight('acwr', title, detail, action, tier, 'exploratory', summary)
 
 
 def _perf_trend_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | None:
@@ -261,16 +278,19 @@ def _perf_trend_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | 
         f'{prior:.2f} over the {n} before that ({change:+.1f}%).'
     )
     action = (
-        'A drop of this size is usually load, heat or sleep rather than lost '
-        'fitness — check the training-load and recovery panels before changing '
-        'the plan.'
+        'Keep this week easy, and look at sleep and heat before changing the plan.'
         if tier == WARNING
         else 'Whatever the last block was, it worked; repeat its shape before '
         'escalating.'
         if tier == GOOD
         else None
     )
-    return Insight('perf_trend', title, detail_text, action, tier)
+    summary = (
+        f'Your fitness score fell {abs(change):.0f}% over your last {n} runs.'
+        if tier == WARNING
+        else None
+    )
+    return Insight('perf_trend', title, detail_text, action, tier, 'observed', summary)
 
 
 def _volume_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | None:
@@ -285,10 +305,8 @@ def _volume_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | None
     if ramp is not None and ramp > cfg.weekly_ramp_warn_pct:
         tier = WARNING
         title = 'Volume stepped up faster than the 10% guideline'
-        action = (
-            'Repeat this week rather than adding to it — the injury risk in a '
-            'ramp lands two to three weeks later, not the same week.'
-        )
+        action = "Repeat last week's distance rather than adding to it."
+
     elif ramp is not None and ramp < -cfg.weekly_ramp_warn_pct:
         tier = NEUTRAL
         title = 'Volume dropped off the recent baseline'
@@ -307,7 +325,13 @@ def _volume_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | None
     )
     if ramp is not None:
         detail_text += f' That is {ramp:+.0f}% week-on-week.'
-    return Insight('volume', title, detail_text, action, tier)
+    summary = (
+        f'Last week was {ramp:+.0f}% on your four-week average, past the '
+        f'{cfg.weekly_ramp_warn_pct:.0f}% guideline.'
+        if tier == WARNING
+        else None
+    )
+    return Insight('volume', title, detail_text, action, tier, 'observed', summary)
 
 
 def _intensity_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | None:
@@ -324,9 +348,7 @@ def _intensity_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | N
         tier = WARNING
         title = 'Too much time in the moderate grey zone'
         action = (
-            'Slow the easy runs until they sit in Z1–Z2 and keep the hard work '
-            'genuinely hard; the middle buys fatigue without the adaptation of '
-            'either end.'
+            'Slow your easy runs right down, and keep the hard days genuinely hard.'
         )
     elif easy >= target:
         tier = GOOD
@@ -344,7 +366,12 @@ def _intensity_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | N
         f'easy (Z1–Z2), {moderate * 100:.0f}% moderate (Z3) and '
         f'{hard * 100:.0f}% hard (Z4–Z5).'
     )
-    return Insight('intensity', title, detail_text, action, tier)
+    summary = (
+        f'{moderate * 100:.0f}% of your running sat in the moderate middle zone.'
+        if tier == WARNING
+        else None
+    )
+    return Insight('intensity', title, detail_text, action, tier, 'observed', summary)
 
 
 def _easy_pace_insight(
@@ -373,15 +400,18 @@ def _easy_pace_insight(
     if share >= 0.5:
         tier = WARNING
         title = 'Easy runs are being run too fast'
-        action = (
-            f'Cap the easy runs at {fmt.fmt_pace(zone[0])}–{fmt.fmt_pace(zone[1])} '
-            'and let the quality days carry the intensity.'
-        )
+        action = f'Run your easy days at {fmt.fmt_pace_range(zone[0], zone[1])}.'
     else:
         tier = GOOD
         title = 'Easy-day discipline is holding'
         action = None
-    return Insight('easy_pace', title, detail_text, action, tier)
+    summary = (
+        f'{len(too_fast)} of your last {len(easy_runs)} easy runs were faster '
+        'than your easy zone.'
+        if tier == WARNING
+        else None
+    )
+    return Insight('easy_pace', title, detail_text, action, tier, 'observed', summary)
 
 
 def _durability_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | None:
@@ -403,9 +433,8 @@ def _durability_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | 
         tier = WARNING
         title = 'Long runs decouple more than they should'
         action = (
-            'Aerobic base work — longer runs at a genuinely conversational '
-            'effort, plus attention to fuelling and heat — is what pulls '
-            'decoupling back under 5%.'
+            'Run the long run at a conversational pace, and take fuel from '
+            'about an hour in.'
         )
     detail_text = (
         f'Across {int(long_runs.sum())} runs of an hour or more, median aerobic '
@@ -413,7 +442,12 @@ def _durability_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | 
         f'the {threshold:.0f}% reference; median HR drift is '
         f'{float(drift[long_runs].median()):.1f}%.'
     )
-    return Insight('durability', title, detail_text, action, tier)
+    summary = (
+        'Your long runs lose efficiency in the second half.'
+        if tier == WARNING
+        else None
+    )
+    return Insight('durability', title, detail_text, action, tier, 'observed', summary)
 
 
 def _efficiency_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | None:
@@ -438,12 +472,16 @@ def _efficiency_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | 
         f'that ({change:+.1f}%).'
     )
     action = (
-        'Economy responds to cadence, strength work and consistent easy volume '
-        'rather than to more intensity.'
+        'Keep the easy volume steady and add strides to one easy run.'
         if tier == WARNING
         else None
     )
-    return Insight('efficiency', title, detail_text, action, tier)
+    summary = (
+        f'Your aerobic efficiency slipped {abs(change):.0f}% over your last {n} runs.'
+        if tier == WARNING
+        else None
+    )
+    return Insight('efficiency', title, detail_text, action, tier, 'observed', summary)
 
 
 def _pacing_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | None:
@@ -462,15 +500,17 @@ def _pacing_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | None
     if share >= 0.4:
         tier = WARNING
         title = 'You fade in the back half more often than not'
-        action = (
-            'Start the first kilometre 10–15 s/km slower than target; a fade '
-            'this frequent is a pacing habit, not a fitness ceiling.'
-        )
+        action = 'Start the first kilometre 10–15 s/km slower than you mean to finish.'
     else:
         tier = GOOD
         title = 'Pacing control is good'
         action = None
-    return Insight('pacing', title, detail_text, action, tier)
+    summary = (
+        f'{positive} of your last {len(known)} runs slowed down in the second half.'
+        if tier == WARNING
+        else None
+    )
+    return Insight('pacing', title, detail_text, action, tier, 'observed', summary)
 
 
 def _heat_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | None:
@@ -550,9 +590,10 @@ def _resting_hr_insight(
             'resting_hr',
             'Resting HR is elevated against its own baseline',
             detail_text,
-            'Treat this as a recovery signal: an elevated multi-day resting HR '
-            'usually precedes a bad session. Sleep and an easy day first.',
+            'Sleep well and keep runs easy until your resting heart rate settles.',
             WARNING,
+            'observed',
+            f'Your resting heart rate is {delta:.0f} bpm above your usual.',
         )
     return Insight(
         'resting_hr',
