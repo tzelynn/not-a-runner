@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import threading
 import time
+from importlib import resources
 
 #: How long to wait for the server to accept connections before giving up.
 STARTUP_TIMEOUT_S = 20.0
@@ -112,7 +113,9 @@ def run(app, host: str, port: int, url: str, title: str = 'not a runner') -> Non
             min_size=MIN_SIZE,
             text_select=True,
         )
-        webview.start(menu=_menu(window))
+        # the Dock icon when run from source; the .app bundle has its own .icns
+        icon = resources.files('runner_app') / 'web' / 'icon.png'
+        webview.start(menu=_menu(window), icon=str(icon))
     finally:
         server.should_exit = True
         thread.join(timeout=10)

@@ -28,6 +28,7 @@ uv run pyinstaller \
   --clean \
   --windowed \
   --name "Not a Runner" \
+  --icon "$PWD/scripts/icon/icon.icns" \
   --osx-bundle-identifier io.github.not-a-runner \
   --collect-data runner_app \
   --collect-submodules runner_app \
