@@ -1,8 +1,17 @@
-"""Retry/backoff wrapper for throttled Garmin endpoint calls."""
+"""Retry/backoff and bounded concurrency for Garmin endpoint calls."""
 
+import copy
+import re
+import threading
 import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 
 _RETRYABLE = ('429', '500', '502', '503', '504')
+
+#: Items fetched at once. Enough to hide the network latency that dominates a
+#: pull, few enough to stay a polite client of an unofficial API.
+MAX_WORKERS = 4
 
 
 def call_with_retry(
@@ -40,3 +49,77 @@ def call_with_retry(
                 raise
             sleep(base_delay * (2**attempt))
             attempt += 1
+
+
+def is_throttled(exc: Exception) -> bool:
+    """Say whether ``exc`` is Garmin refusing further requests (HTTP 429).
+
+    Matches 429 as a whole number, because the message usually carries the URL
+    and an activity id may contain those digits.
+
+    Args:
+        exc: An exception raised by a Garmin call.
+
+    Returns:
+        ``True`` when the failure is rate limiting rather than a bad item.
+    """
+    return re.search(r'\b429\b', str(exc)) is not None
+
+
+def _worker_client(garmin):
+    """Copy a client so one thread can use it without seeing another's replies.
+
+    ``garth`` stores each reply on itself (``last_resp``) and returns it from
+    there, so two threads sharing one client can be handed each other's data.
+    The copy keeps the session, and with it the connection pool and tokens.
+
+    Args:
+        garmin: Authenticated Garmin client.
+
+    Returns:
+        A shallow copy owning its own ``garth`` client, where it has one.
+    """
+    clone = copy.copy(garmin)
+    if hasattr(garmin, 'garth'):
+        clone.garth = copy.copy(garmin.garth)
+    return clone
+
+
+def fetch_ahead(garmin, items, fetch, workers: int = MAX_WORKERS):
+    """Fetch items concurrently, yielding the results in the order given.
+
+    Order is what lets the caller advance a watermark as results arrive. At
+    most ``workers`` results are in flight or waiting at once, so a long
+    history is never held in memory. Closing the generator early drops the
+    fetches that have not started.
+
+    Args:
+        garmin: Authenticated Garmin client; each worker uses its own copy.
+        items: Items to fetch.
+        fetch: Callable taking ``(client, item)``. It should return failures
+            rather than raise them: an exception here ends the iteration.
+        workers: Number of concurrent fetches.
+
+    Yields:
+        ``(item, result)`` pairs, in the order of ``items``.
+    """
+    local = threading.local()
+
+    def run(item):
+        if not hasattr(local, 'client'):
+            local.client = _worker_client(garmin)
+        return fetch(local.client, item)
+
+    pool = ThreadPoolExecutor(max_workers=workers)
+    pending = deque()
+    try:
+        for item in items:
+            pending.append((item, pool.submit(run, item)))
+            if len(pending) >= workers:
+                done, future = pending.popleft()
+                yield done, future.result()
+        while pending:
+            done, future = pending.popleft()
+            yield done, future.result()
+    finally:
+        pool.shutdown(wait=True, cancel_futures=True)

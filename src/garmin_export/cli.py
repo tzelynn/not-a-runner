@@ -1,6 +1,7 @@
 """Orchestrate an incremental Garmin -> CSV pull."""
 
 import argparse
+import csv
 import os
 import time
 from datetime import date, timedelta
@@ -9,7 +10,30 @@ from garmin_export import activities as A
 from garmin_export import auth
 from garmin_export import state as S
 from garmin_export import wellness as W
+from garmin_export.client import fetch_ahead, is_throttled
 from garmin_export.writers import append_rows
+
+_THROTTLED_NOTE = (
+    'Garmin is limiting requests, so this pull stopped early. '
+    'The next one carries on from here.'
+)
+
+
+def _attempt(fn, *args, **kwargs):
+    """Call ``fn``, returning ``(result, None)`` or ``(None, exception)``."""
+    try:
+        return fn(*args, **kwargs), None
+    except Exception as exc:  # noqa: BLE001 - reported per item by run_pull
+        return None, exc
+
+
+def _earliest_activity_date(activities_csv: str) -> str | None:
+    """Return the date of the oldest exported activity, if there is one."""
+    if not os.path.exists(activities_csv):
+        return None
+    with open(activities_csv, encoding='utf-8', newline='') as fh:
+        starts = [row.get('start_time_local') for row in csv.DictReader(fh)]
+    return min((start[:10] for start in starts if start), default=None)
 
 
 def run_pull(
@@ -25,8 +49,13 @@ def run_pull(
     rather than aborting the pull. Watermarks are saved as each item lands, so
     an interrupted run resumes where it stopped.
 
+    Items are fetched a few at a time (:func:`client.fetch_ahead`) but written
+    one by one in date order, which is what keeps the watermarks truthful. If
+    Garmin is still rate limiting after the retries, the pull stops without
+    moving the watermark past the item it could not get.
+
     On a first run (no wellness watermark) the wellness backfill is anchored to
-    the earliest activity's date, so every training day gets matching recovery
+    the earliest exported activity's date, so every training day gets matching recovery
     data. If the activities fetch itself failed on such a run, the backfill is
     skipped entirely rather than anchored to today -- that would poison the
     watermark and permanently lose history.
@@ -40,8 +69,8 @@ def run_pull(
             run is deterministic under test.
         logger: Callable taking one message string, used for per-item error
             reports. Defaults to :func:`print`.
-        sleep: Sleep function used to pace requests, injectable so tests run
-            without real delays.
+        sleep: Sleep function used between pages and retries, injectable so
+            tests run without real delays.
 
     Returns:
         Counts of what the run did, under the keys ``'activities'``,
@@ -72,7 +101,14 @@ def run_pull(
         summary['errors'] += 1
         activities_fetch_ok = False
 
-    for act in raw_acts:
+    def fetch_detail(worker, act):
+        aid = act.get('activityId')
+        splits = _attempt(A.fetch_splits_raw, worker, aid, sleep=sleep)
+        if os.path.exists(os.path.join(streams_dir, f'{aid}.csv')):
+            return splits, (None, None)
+        return splits, _attempt(A.fetch_stream_raw, worker, aid, sleep=sleep)
+
+    for act, (splits_got, stream_got) in fetch_ahead(garmin, raw_acts, fetch_detail):
         aid = act.get('activityId')
         try:
             append_rows(
@@ -88,7 +124,10 @@ def run_pull(
             continue
 
         try:
-            splits = A.flatten_splits(aid, A.fetch_splits_raw(garmin, aid))
+            raw_splits, error = splits_got
+            if error:
+                raise error
+            splits = A.flatten_splits(aid, raw_splits)
             if splits:
                 append_rows(
                     splits_csv, splits, A.SPLIT_COLUMNS, ('activity_id', 'split_index')
@@ -98,16 +137,22 @@ def run_pull(
             logger(f'ERROR splits {aid}: {exc}')
             summary['errors'] += 1
 
-        stream_path = os.path.join(streams_dir, f'{aid}.csv')
-        if not os.path.exists(stream_path):
-            try:
-                stream = A.flatten_stream(aid, A.fetch_stream_raw(garmin, aid))
-                if stream:
-                    append_rows(stream_path, stream, A.STREAM_COLUMNS, 'timestamp')
-                    summary['streams'] += 1
-            except Exception as exc:  # noqa: BLE001
-                logger(f'ERROR stream {aid}: {exc}')
-                summary['errors'] += 1
+        try:
+            raw_stream, error = stream_got
+            if error:
+                raise error
+            stream = A.flatten_stream(aid, raw_stream)
+            if stream:
+                stream_path = os.path.join(streams_dir, f'{aid}.csv')
+                append_rows(stream_path, stream, A.STREAM_COLUMNS, 'timestamp')
+                summary['streams'] += 1
+        except Exception as exc:  # noqa: BLE001
+            logger(f'ERROR stream {aid}: {exc}')
+            summary['errors'] += 1
+
+        if any(error and is_throttled(error) for _, error in (splits_got, stream_got)):
+            logger(_THROTTLED_NOTE)
+            return summary
 
         # Advance the activity watermark once the summary row is written.
         # Splits/stream errors above are logged and counted but do NOT block
@@ -119,7 +164,6 @@ def run_pull(
         if ts:
             S.set_last_activity_start(st, ts)
             S.save_state(state_path, st)
-        sleep(1.0)
 
     # --- Daily wellness ---
     # First run backfills wellness from the earliest activity's date (so every
@@ -135,15 +179,23 @@ def run_pull(
                 're-run once it succeeds to backfill from your earliest activity.'
             )
             return summary
-        earliest_ts = raw_acts[0].get('startTimeLocal') if raw_acts else None
-        if earliest_ts:
-            anchor = date.fromisoformat(earliest_ts[:10]) - timedelta(days=1)
+        # Read from the CSV, not from this run's activities: a first run that
+        # was interrupted leaves only the newer ones for the run resuming it.
+        earliest = _earliest_activity_date(activities_csv)
+        if earliest:
+            anchor = date.fromisoformat(earliest) - timedelta(days=1)
         else:
             anchor = date.fromisoformat(today) - timedelta(days=1)
         since_well = anchor.isoformat()
-    for day in W.iter_dates(since_well, today):
+
+    def fetch_wellness(worker, day):
+        return _attempt(W.fetch_day, worker, day, sleep=sleep)
+
+    days = W.iter_dates(since_well, today)
+    for day, (payloads, error) in fetch_ahead(garmin, days, fetch_wellness):
         try:
-            payloads = W.fetch_day(garmin, day)
+            if error:
+                raise error
             row = W.flatten_wellness(
                 day, payloads['stats'], payloads['sleep'], payloads['hrv']
             )
@@ -158,7 +210,9 @@ def run_pull(
         except Exception as exc:  # noqa: BLE001
             logger(f'ERROR wellness {day}: {exc}')
             summary['errors'] += 1
-        sleep(1.0)
+            if is_throttled(exc):
+                logger(_THROTTLED_NOTE)
+                return summary
 
     return summary
 
