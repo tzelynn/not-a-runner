@@ -148,7 +148,9 @@ def sync(settings: Settings, mfa_prompt: Callable[[str], str]) -> Callable:
         _stage(log, 'Signing in to Garmin…')
         log(f'Signing in as {pair.email} (credentials from the {pair.source}).')
         try:
-            client = auth.get_client(mfa_prompt=mfa_prompt)
+            client = auth.get_client(
+                mfa_prompt=mfa_prompt, email=pair.email, password=pair.password
+            )
             _stage(log, 'Fetching new runs…')
             data_dir = settings.data_path
             data_dir.mkdir(parents=True, exist_ok=True)

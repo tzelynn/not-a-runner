@@ -22,7 +22,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from runner_app import paths
+from garmin_export import auth
+from runner_app import credentials, paths
 from runner_app.server import create_app
 
 TOKEN = 'test-session-token'
@@ -203,6 +204,11 @@ def app_home(tmp_path, monkeypatch):
     home = tmp_path / 'home'
     home.mkdir()
     monkeypatch.setenv(paths.APP_DIR_ENV, str(home))
+    # The developer's own sign-in lives outside the app home. Reading their
+    # keychain blocks on a macOS permission dialog, and erase() would delete
+    # their real Garmin token cache.
+    monkeypatch.setattr(credentials, '_keyring', lambda: None)
+    monkeypatch.setattr(auth, 'TOKEN_DIR', str(tmp_path / 'garmin_tokens'))
     data_dir = tmp_path / 'data'
     make_export(data_dir)
     paths.save_settings(paths.Settings(data_dir=str(data_dir), age=30, sex='F'))

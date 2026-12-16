@@ -134,7 +134,7 @@ on Python 3.14. The lazily imported packages (`running_analysis`,
 
 | File | Responsibility |
 |------|----------------|
-| `auth.py` | Login: resume from token cache (`~/.garmin_export/`), else fresh login with MFA prompt. `garminconnect` import is **deferred** inside `_default_factory` so the module imports without the dep. |
+| `auth.py` | Login: resume from token cache (`~/.garmin_export/`), else fresh login with MFA prompt, using the `email`/`password` arguments when given (the app's keychain pair) and the environment/`.env` otherwise. `garminconnect` import is **deferred** inside `_default_factory` so the module imports without the dep. |
 | `client.py` | `call_with_retry(fn, ...)` — exponential backoff on HTTP 429/5xx. All network calls route through this. |
 | `state.py` | Read/write `.sync_state.json` watermarks (`last_activity_start`, `last_wellness_date`). |
 | `writers.py` | `append_rows(csv_path, rows, columns, key)` — the ONLY CSV writer. Stable schema + dedupe. |
@@ -225,9 +225,9 @@ nothing here decides a number.
 functions with the same arguments the CLI would pass, so the payloads it
 writes are the CLI's, and the page draws them without deciding anything.
 
-Tests mirror modules: `tests/` covers `garmin_export` (36 tests),
+Tests mirror modules: `tests/` covers `garmin_export` (37 tests),
 `tests/analysis/` covers `running_analysis` (521), `tests/app/` covers
-`runner_app` (151). Pure logic is unit-tested against fixtures; network is
+`runner_app` (152). Pure logic is unit-tested against fixtures; network is
 exercised via injected fakes (no real API in the suite). The app tests are the
 exception to "fakes": `tests/app/conftest.py` starts **a real uvicorn server on
 a real port** and drives it over real HTTP with `urllib`, because the cookie,
@@ -785,6 +785,15 @@ layer and a mocked transport would assert nothing.
 
 ### App
 
+- **The keychain password must be handed to `auth.get_client`.** It reads only
+  the environment on its own, so `tasks.sync` passes `email=`/`password=`.
+  In a checkout a `.env` hides the omission; in the `.app` every sync failed.
+  `test_a_sync_signs_in_with_the_keychain_credentials` drives the real
+  `get_client` for this reason; don't stub it out there.
+- **`app_home` replaces the keychain and `auth.TOKEN_DIR`.** Both live outside
+  `$NOT_A_RUNNER_HOME`, so without it the server tests hang on a macOS keychain
+  dialog once the app has stored a password, and the erase tests delete the
+  developer's real Garmin tokens.
 - **`load_dotenv()` searches upward from the calling module's own file, not the
   cwd.** In a checkout that means `credentials.load` finds the repository's
   `.env` whatever directory the app was started from, so a test asserting "no
@@ -879,7 +888,7 @@ user's file, made on purpose, and `erase` leaves it alone.
 
 ## Status / known follow-ups
 
-- Fully unit-tested (708 tests: 36 export + 521 analysis + 151 app).
+- Fully unit-tested (710 tests: 37 export + 521 analysis + 152 app).
 - **The Mac app is built** — `src/runner_app/`, console script
   `not-a-runner`, spec at
   `docs/superpowers/specs/2026-12-14-mac-app-dashboards-design.md`. Against the

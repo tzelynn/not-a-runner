@@ -244,7 +244,7 @@ def _fake_garmin(monkeypatch, pull=None):
     monkeypatch.setattr(
         creds, 'load', lambda: creds.Credentials('a@b.test', 'pw', creds.KEYCHAIN)
     )
-    monkeypatch.setattr(auth, 'get_client', lambda mfa_prompt=None: object())
+    monkeypatch.setattr(auth, 'get_client', lambda **kwargs: object())
 
     def run_pull(client, data_dir, state_path, today, logger=print):
         if pull is not None:
@@ -278,6 +278,40 @@ def test_a_sync_pulls_then_rebuilds_the_dashboard_and_the_race(live, monkeypatch
     assert race['refreshing'] is False
     assert race['payload']['kind'] == 'race_dashboard'
     assert race['params']['distance'] == 'half'
+
+
+def test_a_sync_signs_in_with_the_keychain_credentials(live, monkeypatch):
+    # The real get_client, with only the Garmin library faked: the password is
+    # in the keychain and nowhere in the environment, so it must be passed on.
+    from garmin_export import auth
+
+    real_get_client = auth.get_client
+    _fake_garmin(monkeypatch)
+    monkeypatch.setattr(auth, 'get_client', real_get_client)
+    monkeypatch.setattr(auth, 'load_dotenv', lambda *a, **k: None)
+    monkeypatch.delenv('GARMIN_EMAIL', raising=False)
+    monkeypatch.delenv('GARMIN_PASSWORD', raising=False)
+    logins = []
+
+    class Garmin:
+        def __init__(self, email=None, password=None, prompt_mfa=None):
+            self.pair = (email, password)
+            self.garth = self
+
+        def login(self, tokenstore=None):
+            if tokenstore:
+                raise FileNotFoundError('no tokens')
+            logins.append(self.pair)
+
+        def dump(self, path):
+            pass
+
+    monkeypatch.setattr(auth, '_default_factory', Garmin)
+    live.request('/api/sync', 'POST', {})
+    job = live.wait_for_job()
+    assert job['state'] == 'done', job['error']
+    assert job['result']['pull_error'] is None
+    assert logins == [('a@b.test', 'pw')]
 
 
 def test_a_failed_pull_still_rebuilds_from_what_is_on_disk(live, monkeypatch):
