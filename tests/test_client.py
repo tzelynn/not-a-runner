@@ -1,3 +1,6 @@
+import threading
+import time
+
 import pytest
 
 from garmin_export import client
@@ -39,3 +42,49 @@ def test_gives_up_after_max_retries():
 
     with pytest.raises(RuntimeError):
         client.call_with_retry(always429, max_retries=2, sleep=lambda s: None)
+
+
+def test_fetch_ahead_overlaps_but_yields_in_order():
+    # Every fetch waits for a second one to be running, so a sequential
+    # implementation breaks the barrier instead of passing slowly.
+    barrier = threading.Barrier(2, timeout=5)
+
+    def fetch(worker, item):
+        barrier.wait()
+        return item * 10
+
+    out = list(client.fetch_ahead(object(), [1, 2, 3, 4], fetch, workers=2))
+    assert out == [(1, 10), (2, 20), (3, 30), (4, 40)]
+
+
+def test_fetch_ahead_workers_never_see_each_others_replies():
+    # The shape of garth.Client.request: store the reply, then return it.
+    class Garth:
+        last_resp = None
+
+        def request(self, item):
+            self.last_resp = item
+            time.sleep(0.005)
+            return self.last_resp
+
+    class Garmin:
+        def __init__(self):
+            self.garth = Garth()
+
+    items = list(range(40))
+    out = client.fetch_ahead(Garmin(), items, lambda g, i: g.garth.request(i))
+    assert [result for _, result in out] == items
+
+
+def test_real_client_copies_do_not_share_garth():
+    from garminconnect import Garmin
+
+    garmin = Garmin()
+    clone = client._worker_client(garmin)
+    assert clone.garth is not garmin.garth
+    assert clone.garth.sess is garmin.garth.sess
+
+
+def test_is_throttled_ignores_429_inside_an_activity_id():
+    assert client.is_throttled(RuntimeError('429 Client Error: Too Many Requests'))
+    assert not client.is_throttled(RuntimeError('404 for url: /activity/19429503193'))

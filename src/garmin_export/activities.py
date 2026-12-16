@@ -243,8 +243,8 @@ def fetch_activities(
             are kept. ``None`` fetches the full history.
         page_size: Activities per request; also the signal that the last page
             has been reached (a short page ends pagination).
-        sleep: Sleep function used to pace requests between pages, injectable
-            so tests run without real delays.
+        sleep: Sleep function used to pace requests between pages and
+            retries, injectable so tests run without real delays.
 
     Returns:
         The new activity dicts, oldest-first, so callers can advance the
@@ -253,7 +253,7 @@ def fetch_activities(
     collected = []
     start = 0
     while True:
-        batch = call_with_retry(garmin.get_activities, start, page_size)
+        batch = call_with_retry(garmin.get_activities, start, page_size, sleep=sleep)
         if not batch:
             break
         stop = False
@@ -271,25 +271,29 @@ def fetch_activities(
     return collected
 
 
-def fetch_splits_raw(garmin, activity_id) -> dict:
+def fetch_splits_raw(garmin, activity_id, sleep=time.sleep) -> dict:
     """Fetch one activity's raw lap payload.
 
     Args:
         garmin: Authenticated Garmin client.
         activity_id: Activity to fetch laps for.
+        sleep: Sleep function used between retries, injectable so tests run
+            without real delays.
 
     Returns:
         The raw ``get_activity_splits`` payload, for :func:`flatten_splits`.
     """
-    return call_with_retry(garmin.get_activity_splits, activity_id)
+    return call_with_retry(garmin.get_activity_splits, activity_id, sleep=sleep)
 
 
-def fetch_stream_raw(garmin, activity_id) -> dict:
+def fetch_stream_raw(garmin, activity_id, sleep=time.sleep) -> dict:
     """Fetch one activity's raw per-sample detail payload at full resolution.
 
     Args:
         garmin: Authenticated Garmin client.
         activity_id: Activity to fetch samples for.
+        sleep: Sleep function used between retries, injectable so tests run
+            without real delays.
 
     Returns:
         The raw ``get_activity_details`` payload, for :func:`flatten_stream`.
@@ -297,5 +301,9 @@ def fetch_stream_raw(garmin, activity_id) -> dict:
     # Pass large maxchart/maxpoly so long runs aren't downsampled/truncated;
     # garminconnect defaults (maxchart=2000, maxpoly=4000) cap the sample count.
     return call_with_retry(
-        garmin.get_activity_details, activity_id, maxchart=1000000, maxpoly=1000000
+        garmin.get_activity_details,
+        activity_id,
+        maxchart=1000000,
+        maxpoly=1000000,
+        sleep=sleep,
     )

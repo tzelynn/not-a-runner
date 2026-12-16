@@ -1,5 +1,6 @@
 """Fetch and flatten Garmin daily wellness metrics."""
 
+import time
 from datetime import date, timedelta
 
 from garmin_export.client import call_with_retry
@@ -110,19 +111,21 @@ def iter_dates(since, today: str) -> list[str]:
     return out
 
 
-def fetch_day(garmin, date_str: str) -> dict:
+def fetch_day(garmin, date_str: str, sleep=time.sleep) -> dict:
     """Fetch the three raw wellness payloads for one day.
 
     Args:
         garmin: Authenticated Garmin client.
         date_str: ISO-8601 date to fetch.
+        sleep: Sleep function used between retries, injectable so tests run
+            without real delays.
 
     Returns:
         The raw payloads under keys ``'stats'``, ``'sleep'`` and ``'hrv'``,
         shaped for :func:`flatten_wellness`.
     """
     return {
-        'stats': call_with_retry(garmin.get_stats, date_str),
-        'sleep': call_with_retry(garmin.get_sleep_data, date_str),
-        'hrv': call_with_retry(garmin.get_hrv_data, date_str),
+        'stats': call_with_retry(garmin.get_stats, date_str, sleep=sleep),
+        'sleep': call_with_retry(garmin.get_sleep_data, date_str, sleep=sleep),
+        'hrv': call_with_retry(garmin.get_hrv_data, date_str, sleep=sleep),
     }

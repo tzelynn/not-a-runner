@@ -135,7 +135,7 @@ on Python 3.14. The lazily imported packages (`running_analysis`,
 | File | Responsibility |
 |------|----------------|
 | `auth.py` | Login: resume from token cache (`~/.garmin_export/`), else fresh login with MFA prompt, using the `email`/`password` arguments when given (the app's keychain pair) and the environment/`.env` otherwise. `garminconnect` import is **deferred** inside `_default_factory` so the module imports without the dep. |
-| `client.py` | `call_with_retry(fn, ...)` — exponential backoff on HTTP 429/5xx. All network calls route through this. |
+| `client.py` | `call_with_retry(fn, ...)` — exponential backoff on HTTP 429/5xx. All network calls route through this. `fetch_ahead` — a few items fetched at once, yielded in order, one client copy per worker. `is_throttled` — is this failure a 429. |
 | `state.py` | Read/write `.sync_state.json` watermarks (`last_activity_start`, `last_wellness_date`). |
 | `writers.py` | `append_rows(csv_path, rows, columns, key)` — the ONLY CSV writer. Stable schema + dedupe. |
 | `activities.py` | Pure flatteners (`flatten_activity/_splits/_stream`) + column lists (`ACTIVITY_COLUMNS`, `SPLIT_COLUMNS`, `STREAM_COLUMNS`), and fetch functions (`fetch_activities` pagination, `fetch_splits_raw`, `fetch_stream_raw`). |
@@ -225,7 +225,7 @@ nothing here decides a number.
 functions with the same arguments the CLI would pass, so the payloads it
 writes are the CLI's, and the page draws them without deciding anything.
 
-Tests mirror modules: `tests/` covers `garmin_export` (37 tests),
+Tests mirror modules: `tests/` covers `garmin_export` (44 tests),
 `tests/analysis/` covers `running_analysis` (521), `tests/app/` covers
 `runner_app` (152). Pure logic is unit-tested against fixtures; network is
 exercised via injected fakes (no real API in the suite). The app tests are the
@@ -576,6 +576,17 @@ layer and a mocked transport would assert nothing.
   decision — every training day gets matching recovery data). If the activities
   fetch fails on a first run, `run_pull` skips the wellness backfill so the
   watermark isn't poisoned; a later successful run backfills correctly.
+- **Never share one Garmin client between threads.** `garth` stores each reply
+  on itself (`last_resp`) and returns it from there, so a concurrent call can
+  be handed another day's data with no error. `client.fetch_ahead` gives each
+  worker its own copy. It yields in order because the watermark only means
+  anything if everything before it has landed; don't switch to `as_completed`.
+- **A 429 that outlives the retries stops the pull.** Any other per-item error
+  is counted and passed over, but carrying on through rate limiting would move
+  the watermark past data that was merely refused, and lose it.
+- **The first wellness backfill is anchored on `activities.csv`**, not on the
+  activities this run fetched: after an interrupted first run, those are only
+  the newer ones.
 - **Today's wellness is fetched but not marked synced** (`if day < today`), so
   the still-finalizing current day is re-fetched and overwritten next run.
 
@@ -888,7 +899,7 @@ user's file, made on purpose, and `erase` leaves it alone.
 
 ## Status / known follow-ups
 
-- Fully unit-tested (710 tests: 37 export + 521 analysis + 152 app).
+- Fully unit-tested (717 tests: 44 export + 521 analysis + 152 app).
 - **The Mac app is built** — `src/runner_app/`, console script
   `not-a-runner`, spec at
   `docs/superpowers/specs/2026-12-14-mac-app-dashboards-design.md`. Against the
