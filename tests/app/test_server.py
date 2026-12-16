@@ -18,7 +18,14 @@ def test_the_page_loads_once_the_opening_url_has_been_followed(live):
 
 def test_a_client_without_the_token_gets_nothing(live):
     stranger = Client(live.base)
-    for path in ('/', '/app.js', '/api/status', '/report/analysis'):
+    for path in (
+        '/',
+        '/app.js',
+        '/render.js',
+        '/api/status',
+        '/api/dashboard',
+        '/api/race/dashboard',
+    ):
         reply = stranger.request(path)
         assert reply.status == 403, path
         assert 'error' in reply.json()
@@ -53,7 +60,7 @@ def test_a_mutating_request_without_the_header_is_refused(live):
 
 
 def test_every_response_carries_the_security_headers(live):
-    for path in ('/', '/app.css', '/api/status'):
+    for path in ('/', '/app.css', '/charts.js', '/api/status', '/api/dashboard'):
         headers = live.request(path).headers
         assert headers['Content-Security-Policy'] == security.CSP
         assert headers['X-Content-Type-Options'] == 'nosniff'
@@ -75,7 +82,7 @@ def test_the_session_cookie_cannot_be_read_by_script_or_sent_cross_site(live):
 def test_the_script_carries_the_token_and_needs_the_cookie_to_be_fetched(live):
     reply = live.request('/app.js')
     assert reply.status == 200
-    assert f'const TOKEN = "{TOKEN}"' in reply.body
+    assert f"const TOKEN = '{TOKEN}';" in reply.body
     # a cross-site <script src> arrives without the SameSite=strict cookie
     assert Client(live.base).request('/app.js').status == 403
 
@@ -100,25 +107,107 @@ def test_the_status_never_returns_a_password(live):
     assert 'password' not in body.lower()
 
 
-# --- running the analysis --------------------------------------------------
+# --- the dashboards --------------------------------------------------------
 
 
-def test_analysing_writes_a_report_the_app_can_serve(live):
-    started = live.request('/api/analyze', 'POST', {})
-    assert started.status == 200
-    assert started.json()['kind'] == 'analyze'
+def _build(live):
+    """Ask for the dashboard and wait for the rebuild that request starts."""
+    first = live.request('/api/dashboard').json()
+    if first['refreshing']:
+        job = live.wait_for_job()
+        assert job['state'] == 'done', job['error']
+    return live.request('/api/dashboard').json()
 
+
+def test_a_first_visit_builds_the_dashboard_while_the_page_waits(live):
+    first = live.request('/api/dashboard').json()
+    assert first == {'payload': None, 'refreshing': True, 'has_data': True}
     job = live.wait_for_job()
+    assert job['kind'] == 'analyze'
     assert job['state'] == 'done', job['error']
     assert job['result']['runs'] == 2
-    assert job['result']['errors'] == 0
 
-    report = live.request('/report/analysis')
-    assert report.status == 200
-    assert report.body.startswith('<!doctype html>')
-    assert '<h2>Your week</h2>' in report.body
-    # the served report reaches nothing off this machine
-    assert 'http://' not in report.body.replace('http://www.w3.org', '')
+    second = live.request('/api/dashboard').json()
+    assert second['refreshing'] is False
+    payload = second['payload']
+    assert payload['kind'] == 'dashboard'
+    assert payload['schema_version'] >= 1
+    assert payload['summary']['runs'] == 2
+
+
+def test_a_fresh_dashboard_is_served_without_rebuilding_it(live):
+    _build(live)
+    before = live.request('/api/job').json()['id']
+    again = live.request('/api/dashboard').json()
+    assert again['refreshing'] is False
+    assert live.request('/api/job').json()['id'] == before
+
+
+def test_new_data_on_disk_makes_the_dashboard_stale(live):
+    import os
+
+    _build(live)
+    data_dir = Path(live.request('/api/status').json()['data']['data_dir'])
+    later = time.time() + 5
+    os.utime(data_dir / 'activities.csv', (later, later))
+    reply = live.request('/api/dashboard').json()
+    # the stale payload is still served, so the page can show it dimmed
+    assert reply['payload'] is not None
+    assert reply['refreshing'] is True
+    assert live.wait_for_job()['state'] == 'done'
+
+
+def test_choosing_run_days_rebuilds_the_week_on_them(live):
+    _build(live)
+    reply = live.request(
+        '/api/settings',
+        'POST',
+        {'run_days': ['tue', 'Thu', 'Sun'], 'long_run_day': 'Sun'},
+    )
+    assert reply.status == 200
+    assert reply.json()['run_days'] == ['Tue', 'Thu', 'Sun']
+    assert reply.json()['long_run_day'] == 'Sun'
+    assert reply.json()['age'] == 30  # a partial update keeps the rest
+    assert live.request('/api/dashboard').json()['refreshing'] is True
+    assert live.wait_for_job()['state'] == 'done'
+
+
+def test_run_days_reject_what_is_not_a_weekday(live):
+    reply = live.request('/api/settings', 'POST', {'run_days': ['Funday']})
+    assert reply.status == 400
+    reply = live.request(
+        '/api/settings', 'POST', {'run_days': ['Tue'], 'long_run_day': 'Sat'}
+    )
+    assert reply.status == 400
+
+
+def test_a_failed_rebuild_is_not_retried_on_every_page_load(live, monkeypatch):
+    from runner_app import tasks
+
+    def broken(settings):
+        def task(log):
+            raise RuntimeError('the analysis fell over')
+
+        return task
+
+    monkeypatch.setattr(tasks, 'analyze', broken)
+    assert live.request('/api/dashboard').json()['refreshing'] is True
+    failed = live.wait_for_job()
+    assert failed['state'] == 'error'
+    again = live.request('/api/dashboard').json()
+    assert again['refreshing'] is False
+    assert live.request('/api/job').json()['id'] == failed['id']
+
+
+def test_a_dashboard_with_no_export_is_not_rebuilt(live, app_home, tmp_path):
+    empty = tmp_path / 'empty'
+    live.request('/api/settings', 'POST', {'data_dir': str(empty)})
+    assert live.request('/api/dashboard').json() == {
+        'payload': None,
+        'refreshing': False,
+        'has_data': False,
+    }
+    assert live.request('/api/job').json() is None
 
 
 def test_a_second_run_is_refused_while_one_is_in_flight(live, monkeypatch):
@@ -138,15 +227,116 @@ def test_a_second_run_is_refused_while_one_is_in_flight(live, monkeypatch):
     assert live.wait_for_job()['state'] == 'done'
 
 
-def test_the_report_says_so_when_it_has_not_been_written(live):
-    reply = live.request('/report/analysis')
-    assert reply.status == 404
-    assert 'has not been written' in reply.json()['error']
+def test_the_report_routes_are_gone(live):
+    for path in ('/report/analysis', '/download/run_detail.csv'):
+        assert live.request(path).status == 404, path
 
 
-def test_there_is_no_report_by_a_made_up_name(live):
-    assert live.request('/report/../../etc/passwd').status in (403, 404)
-    assert live.request('/report/nonsense').status == 404
+# --- syncing: pull, analyse, re-project, as one job -------------------------
+
+
+def _fake_garmin(monkeypatch, pull=None):
+    """Stand in for the account and the pull; the rest runs for real."""
+    from garmin_export import auth
+    from garmin_export import cli as export_cli
+    from runner_app import credentials as creds
+
+    monkeypatch.setattr(
+        creds, 'load', lambda: creds.Credentials('a@b.test', 'pw', creds.KEYCHAIN)
+    )
+    monkeypatch.setattr(auth, 'get_client', lambda **kwargs: object())
+
+    def run_pull(client, data_dir, state_path, today, logger=print):
+        if pull is not None:
+            pull()
+        return {'activities': 0, 'streams': 0, 'wellness_days': 0, 'errors': 0}
+
+    monkeypatch.setattr(export_cli, 'run_pull', run_pull)
+
+
+def test_a_sync_pulls_then_rebuilds_the_dashboard_and_the_race(live, monkeypatch):
+    from runner_app import tasks
+
+    _fake_garmin(monkeypatch)
+    tasks.save_race_params({'race_date': '2027-06-05', 'distance': 'half'})
+
+    started = live.request('/api/sync', 'POST', {})
+    assert started.status == 200
+    job = live.wait_for_job()
+    # one job, still a sync: the code-prompt rules apply to all of it
+    assert job['kind'] == 'sync'
+    assert job['state'] == 'done', job['error']
+    assert job['stage'] == 'Done'
+    assert job['result']['pull']['errors'] == 0
+    assert job['result']['analysis']['runs'] == 2
+    assert 'race' in job['result']
+
+    board = live.request('/api/dashboard').json()
+    assert board['refreshing'] is False
+    assert board['payload']['kind'] == 'dashboard'
+    race = live.request('/api/race/dashboard').json()
+    assert race['refreshing'] is False
+    assert race['payload']['kind'] == 'race_dashboard'
+    assert race['params']['distance'] == 'half'
+
+
+def test_a_sync_signs_in_with_the_keychain_credentials(live, monkeypatch):
+    # The real get_client, with only the Garmin library faked: the password is
+    # in the keychain and nowhere in the environment, so it must be passed on.
+    from garmin_export import auth
+
+    real_get_client = auth.get_client
+    _fake_garmin(monkeypatch)
+    monkeypatch.setattr(auth, 'get_client', real_get_client)
+    monkeypatch.setattr(auth, 'load_dotenv', lambda *a, **k: None)
+    monkeypatch.delenv('GARMIN_EMAIL', raising=False)
+    monkeypatch.delenv('GARMIN_PASSWORD', raising=False)
+    logins = []
+
+    class Garmin:
+        def __init__(self, email=None, password=None, prompt_mfa=None):
+            self.pair = (email, password)
+            self.garth = self
+
+        def login(self, tokenstore=None):
+            if tokenstore:
+                raise FileNotFoundError('no tokens')
+            logins.append(self.pair)
+
+        def dump(self, path):
+            pass
+
+    monkeypatch.setattr(auth, '_default_factory', Garmin)
+    live.request('/api/sync', 'POST', {})
+    job = live.wait_for_job()
+    assert job['state'] == 'done', job['error']
+    assert job['result']['pull_error'] is None
+    assert logins == [('a@b.test', 'pw')]
+
+
+def test_a_failed_pull_still_rebuilds_from_what_is_on_disk(live, monkeypatch):
+    def down():
+        raise ConnectionError('Garmin is down')
+
+    _fake_garmin(monkeypatch, pull=down)
+    live.request('/api/sync', 'POST', {})
+    job = live.wait_for_job()
+    assert job['state'] == 'done', job['error']
+    assert 'Garmin is down' in job['result']['pull_error']
+    assert job['result']['analysis']['runs'] == 2
+    assert live.request('/api/dashboard').json()['payload'] is not None
+
+
+def test_syncing_without_credentials_fails_with_an_explanation(live, monkeypatch):
+    from runner_app import credentials as creds
+
+    monkeypatch.setattr(
+        creds, 'load', lambda: creds.Credentials(None, None, creds.NONE)
+    )
+    live.request('/api/sync', 'POST', {})
+    job = live.wait_for_job()
+    assert job['state'] == 'error'
+    assert 'No Garmin credentials' in job['error']
 
 
 # --- the race form ---------------------------------------------------------
@@ -204,10 +394,34 @@ def test_a_race_the_history_cannot_support_is_refused_in_words(live):
     assert reply.status == 200
     job = live.wait_for_job()
     assert job['state'] == 'done', job['error']
-    # two 5-minute runs are not a training history; the report says so rather
-    # than inventing a prediction
+    # two 5-minute runs are not a training history; the dashboard says so
+    # rather than inventing a prediction
     assert job['result']['refused']
-    assert Path(job['result']['race_report_html']).is_file()
+    race = live.request('/api/race/dashboard').json()
+    assert race['payload']['prediction'] is None
+    assert race['payload']['refusal']
+
+
+def test_the_race_is_kept_and_can_be_forgotten(live, app_home):
+    race = {'race_date': '2027-06-05', 'distance': '10k', 'goal_time': '45:00'}
+    assert live.request('/api/race', 'POST', race).status == 200
+    live.wait_for_job()
+    saved = paths.race_path()
+    assert saved.is_file()
+    assert saved.parent == app_home
+    params = live.request('/api/race/dashboard').json()['params']
+    assert params['distance'] == '10k'
+    assert params['goal_time'] == '45:00'
+
+    assert live.request('/api/race', 'DELETE').json() == {'removed': True}
+    assert not saved.exists()
+    after = live.request('/api/race/dashboard').json()
+    assert after == {'payload': None, 'params': None, 'refreshing': False}
+
+
+def test_a_rejected_race_is_not_saved(live):
+    live.request('/api/race', 'POST', {'race_date': 'soon', 'distance': 'half'})
+    assert not paths.race_path().exists()
 
 
 # --- settings --------------------------------------------------------------
@@ -247,21 +461,50 @@ def test_a_blank_age_means_no_age_rather_than_an_error(live):
 # --- files, archive and erasure --------------------------------------------
 
 
-def test_the_companion_files_can_be_downloaded_and_nothing_else_can(live):
-    live.request('/api/analyze', 'POST', {})
-    live.wait_for_job()
+def test_there_is_nothing_to_export_before_a_dashboard_exists(live):
+    reply = live.request('/api/export', 'POST', {})
+    assert reply.status == 404
+    assert 'Sync first' in reply.json()['error']
 
-    listing = live.request('/api/status').json()['data']['files']
-    names = {f['name'] for f in listing}
-    assert 'report.html' in names
-    assert 'run_detail.csv' in names
 
-    csv = live.request('/download/run_detail.csv')
-    assert csv.status == 200
-    assert csv.headers['content-type'].startswith('text/csv')
+def test_the_export_is_one_offline_file_without_the_session_key(
+    live, monkeypatch, tmp_path
+):
+    import re
 
-    for attempt in ('../../../etc/passwd', '..%2F..%2F.env', 'no-such-file.csv'):
-        assert live.request(f'/download/{attempt}').status in (403, 404)
+    from runner_app import server, tasks
+
+    monkeypatch.setenv('HOME', str(tmp_path / 'user'))
+    _build(live)
+    reply = live.request('/api/export', 'POST', {})
+    assert reply.status == 200
+    out = Path(reply.json()['path'])
+    assert out.parent == tmp_path / 'user' / 'Downloads'
+    page = out.read_text(encoding='utf-8')
+
+    # the payload and the renderer are in it; the app's own script is not
+    assert '<script type="application/json" id="payload">' in page
+    assert tasks.web_file('render.js') in page
+    assert tasks.web_file('charts.js') in page
+    assert 'NAR.mountExport()' in page
+    assert tasks.web_file('app.js') not in page
+    assert 'async function api(' not in page
+    for secret in (TOKEN, server.TOKEN_PLACEHOLDER, 'X-Session-Token'):
+        assert secret not in page, secret
+    # nothing in it reaches off the file
+    assert not re.search(r'(src|href)\s*=\s*["\']?(https?:)?//', page)
+    assert not re.search(r'<script[^>]+src=', page)
+    assert not re.search(r'<link[^>]+href=', page)
+
+
+def test_an_activity_name_cannot_close_the_payload_element(tmp_path):
+    from runner_app import tasks
+
+    text = tasks._inline_json({'name': '</script><script>alert(1)</script>'})
+    assert '</script' not in text
+    import json
+
+    assert json.loads(text)['name'].startswith('</script>')
 
 
 def test_the_archive_is_a_zip_of_everything_held(live):
@@ -282,6 +525,15 @@ def test_erasing_really_deletes_the_files(live):
     after = live.request('/api/status').json()['data']
     assert after['activities']['rows'] == 0
     assert after['streams'] == 0
+
+
+def test_erasing_removes_the_saved_race_too(live):
+    from runner_app import tasks
+
+    tasks.save_race_params({'race_date': '2027-06-05', 'distance': 'half'})
+    reply = live.request('/api/erase', 'POST', {'forget_credentials': False})
+    assert str(paths.race_path()) in reply.json()['removed']
+    assert not paths.race_path().exists()
 
 
 def test_erasing_with_nothing_to_erase_is_not_an_error(live):
@@ -362,18 +614,3 @@ def test_cancelling_a_code_prompt_needs_the_csrf_header(live, monkeypatch):
     assert live.request('/api/job').json()['state'] == 'awaiting_mfa'
     live.request('/api/mfa', 'DELETE')
     live.wait_for_job()
-
-
-# --- syncing without credentials -------------------------------------------
-
-
-def test_syncing_without_credentials_fails_with_an_explanation(live, monkeypatch):
-    from runner_app import credentials as creds
-
-    monkeypatch.setattr(
-        creds, 'load', lambda: creds.Credentials(None, None, creds.NONE)
-    )
-    live.request('/api/sync', 'POST', {})
-    job = live.wait_for_job()
-    assert job['state'] == 'error'
-    assert 'No Garmin credentials' in job['error']

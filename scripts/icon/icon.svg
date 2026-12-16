@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- A running track from above, one runner on it. 824px tile on Apple's 1024px grid. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3f92ee"/>
+      <stop offset="1" stop-color="#104281"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <g transform="rotate(-45 512 512)" fill="none" stroke="#fff">
+    <rect x="202" y="322" width="620" height="380" rx="190" stroke-width="40"/>
+    <rect x="280" y="400" width="464" height="224" rx="112" stroke-width="40" stroke-opacity=".6"/>
+    <rect x="358" y="478" width="308" height="68" rx="34" fill="#fff" fill-opacity=".3" stroke="none"/>
+  </g>
+  <g transform="rotate(-45 512 512)">
+    <circle cx="640" cy="322" r="74" fill="#eb6834" stroke="#fff" stroke-width="26"/>
+  </g>
+</svg>

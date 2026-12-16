@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import numpy as np
@@ -32,60 +33,51 @@ def _make_data(data_dir: Path):
     ).to_csv(data_dir / "wellness_daily.csv", index=False)
 
 
-def test_run_analysis_writes_report_and_is_rerunnable(tmp_path):
+def _analyse(tmp_path, cfg=None, data=None):
     data_dir = tmp_path / "data"
     out_dir = tmp_path / "out"
-    _make_data(data_dir)
-    summary = cli.run_analysis(data_dir, out_dir, today="2026-01-15", logger=lambda *a: None)
-    assert summary["runs"] == 2
-    assert summary["perf_scored"] == 2
-    assert summary["errors"] == 0
-    assert Path(summary["report"]).exists()
-    assert "Your Paces and Zones" in Path(summary["report"]).read_text()
-    # rerun is safe
-    summary2 = cli.run_analysis(data_dir, out_dir, today="2026-01-15", logger=lambda *a: None)
-    assert summary2["runs"] == 2
-
-
-def test_run_analysis_writes_the_html_report(tmp_path):
-    data_dir = tmp_path / "data"
-    out_dir = tmp_path / "out"
-    _make_data(data_dir)
-    summary = cli.run_analysis(
-        data_dir, out_dir, today="2026-01-15", logger=lambda *a: None
+    if data is None:
+        _make_data(data_dir)
+    kwargs = {"cfg": cfg} if cfg is not None else {}
+    payload = cli.run_analysis(
+        data_dir, out_dir, today="2026-01-15", logger=lambda *a: None, **kwargs
     )
-    html_path = Path(summary["report_html"])
-    assert html_path.name == "report.html"
-    page = html_path.read_text()
-    assert page.startswith("<!doctype html>")
-    assert "<h2>Your week</h2>" in page
-    assert "<h2>What your recent runs said</h2>" in page
-    assert "<h2>Your paces and zones</h2>" in page
-    # the markdown twin links to it
-    assert "report.html" in Path(summary["report"]).read_text()
+    return payload, out_dir
 
 
-def test_run_analysis_writes_the_per_run_detail_csv(tmp_path):
-    data_dir = tmp_path / "data"
-    out_dir = tmp_path / "out"
-    _make_data(data_dir)
-    cli.run_analysis(
-        data_dir, out_dir, today="2026-01-15", logger=lambda *a: None
+def _comparisons(payload):
+    return payload["details"]["comparisons"]
+
+
+def test_run_analysis_writes_the_dashboard_and_is_rerunnable(tmp_path):
+    payload, out_dir = _analyse(tmp_path)
+    assert payload["summary"] == {"runs": 2, "scored": 2, "errors": 0}
+    written = json.loads((out_dir / "dashboard.json").read_text())
+    assert written == payload
+    # the dashboard is the only output: no report, no companion files
+    assert sorted(p.name for p in out_dir.iterdir()) == ["dashboard.json"]
+    again = cli.run_analysis(
+        tmp_path / "data", out_dir, today="2026-01-15", logger=lambda *a: None
     )
-    detail = pd.read_csv(out_dir / "run_detail.csv")
-    assert len(detail) == 2
-    # the previously unwired efficiency + pacing metrics now reach the report
-    columns = ("ef", "decoupling_pct", "hr_drift_pct", "pacing", "gap_pace_s_per_km")
-    for column in columns:
-        assert column in detail.columns
-    assert detail["ef"].notna().all()
+    assert again["summary"]["runs"] == 2
+
+
+def test_every_run_carries_its_metrics_and_a_trace(tmp_path):
+    payload, _ = _analyse(tmp_path)
+    assert len(payload["runs"]) == 2
+    newest = payload["recent_runs"][0]
+    assert newest["date"] == "2026-01-08"  # newest first
+    terms = {m["term"] for m in newest["metrics"]}
+    assert {"ef", "decoupling", "hr_drift", "gap"} <= terms
+    trace = newest["trace"]
+    assert len(trace["t_s"]) == len(trace["pace_s_per_km"]) == len(trace["hr"]) > 10
+    assert trace["hr"][0] == 150.0
 
 
 def test_run_analysis_reports_a_negative_d_prime_as_unclassified(tmp_path):
     # Sub-maximal efforts fit a distance-time line with a negative intercept,
     # which is not a physiological D'; the runner type must not be asserted.
     data_dir = tmp_path / "data"
-    out_dir = tmp_path / "out"
     _make_data(data_dir)
     pd.DataFrame(
         {
@@ -101,12 +93,10 @@ def test_run_analysis_reports_a_negative_d_prime_as_unclassified(tmp_path):
         }
     ).to_csv(data_dir / "activities.csv", index=False)
 
-    summary = cli.run_analysis(
-        data_dir, out_dir, today="2026-01-15", logger=lambda *a: None
-    )
-    text = Path(summary["report"]).read_text()
-    assert "unclassified" in text
-    assert "D' negative" in text
+    payload, _ = _analyse(tmp_path, data=data_dir)
+    text = json.dumps(payload)
+    assert "unclassified" in payload["details"]["runner_type"]["text"]
+    assert "D' negative" in payload["details"]["runner_type"]["text"]
     assert "endurance-leaning" not in text and "speed-leaning" not in text
 
 
@@ -145,23 +135,20 @@ def test_run_analysis_benchmarks_the_profile_when_age_and_sex_are_known(tmp_path
 
     from running_analysis.config import DEFAULTS
 
-    data_dir = tmp_path / "data"
-    out_dir = tmp_path / "out"
-    _make_data(data_dir)
     cfg = dataclasses.replace(DEFAULTS, age=42, sex="F")
-    cli.run_analysis(
-        data_dir, out_dir, today="2026-01-15", logger=lambda *a: None, cfg=cfg
-    )
-    md = (out_dir / "report.md").read_text()
-    page = (out_dir / "report.html").read_text()
-    assert "## How You Compare" in md and "How you compare" in page
+    payload, _ = _analyse(tmp_path, cfg=cfg)
+    comparisons = _comparisons(payload)
+    cohorts = " ".join(c["cohort"] for c in comparisons)
+    sources = " ".join(c["source"] for c in comparisons)
     # the fixture has no effort over 1500 m, so there is no VDOT to place; the
     # age- and sex-keyed heart-rate distributions are still built
-    assert "adults aged 42" in md and "adults aged 42" in page
-    assert "women of all ages" in md and "women of all ages" in page
-    assert 'class="ch-strip-outer"' in page
-    assert "Tanaka" in md and "Quer" in md  # citations travel with the numbers
-    assert "not matched cohorts of runners" in md
+    assert "adults aged 42" in cohorts
+    assert "women of all ages" in cohorts
+    assert "Tanaka" in sources and "Quer" in sources  # citations travel along
+    for comp in comparisons:
+        # a percentile never ships without its direction
+        assert comp["verdict"] and comp["direction_phrase"] and comp["caveat"]
+    assert any("not matched cohorts of runners" in c for c in payload["caveats"])
 
 
 def test_run_analysis_places_a_vdot_against_its_age_band(tmp_path):
@@ -170,7 +157,6 @@ def test_run_analysis_places_a_vdot_against_its_age_band(tmp_path):
     from running_analysis.config import DEFAULTS
 
     data_dir = tmp_path / "data"
-    out_dir = tmp_path / "out"
     _make_data(data_dir)
     # a 5 km effort gives derive_profile something to compute a VDOT from
     activities = pd.read_csv(data_dir / "activities.csv")
@@ -178,46 +164,34 @@ def test_run_analysis_places_a_vdot_against_its_age_band(tmp_path):
     activities.loc[0, "duration_s"] = 1500.0
     activities.to_csv(data_dir / "activities.csv", index=False)
     cfg = dataclasses.replace(DEFAULTS, age=42, sex="F")
-    cli.run_analysis(
-        data_dir, out_dir, today="2026-01-15", logger=lambda *a: None, cfg=cfg
-    )
-    md = (out_dir / "report.md").read_text()
-    assert "women aged 40–49" in md
-    assert "Kaminsky" in md
-    assert "| 50th percentile | 26.7 |" in md
+    payload, _ = _analyse(tmp_path, cfg=cfg, data=data_dir)
+    vdot = next(c for c in _comparisons(payload) if c["metric"] == "vdot")
+    assert "women aged 40–49" in vdot["cohort"]
+    assert "Kaminsky" in vdot["source"]
+    assert vdot["percentiles"]["50"] == 26.7
 
 
 def test_run_analysis_names_what_is_missing_without_an_age(tmp_path):
-    data_dir = tmp_path / "data"
-    out_dir = tmp_path / "out"
-    _make_data(data_dir)
-    cli.run_analysis(data_dir, out_dir, today="2026-01-15", logger=lambda *a: None)
-    md = (out_dir / "report.md").read_text()
+    payload, _ = _analyse(tmp_path)
+    cohorts = [c["cohort"] for c in _comparisons(payload)]
     # the sex-only distribution still renders; the age-banded ones cannot
-    assert "men of all ages" in md
-    assert "aged" not in md.split("## What the Terms Mean")[0]
-    assert "pass --age (20-79)" in md
-    assert "re-run with `--age`" in md
+    assert any("men of all ages" in c for c in cohorts)
+    assert not any("aged" in c for c in cohorts)
+    assert any("pass --age (20-79)" in c for c in payload["caveats"])
 
 
-def test_run_analysis_omits_the_section_entirely_when_sex_is_unreadable(tmp_path):
+def test_run_analysis_omits_comparisons_entirely_when_sex_is_unreadable(tmp_path):
     import dataclasses
 
     from running_analysis.config import DEFAULTS
 
-    data_dir = tmp_path / "data"
-    out_dir = tmp_path / "out"
-    _make_data(data_dir)
     cfg = dataclasses.replace(DEFAULTS, age=None, sex="unspecified")
-    cli.run_analysis(
-        data_dir, out_dir, today="2026-01-15", logger=lambda *a: None, cfg=cfg
-    )
-    md = (out_dir / "report.md").read_text()
-    assert "percentile" not in md.split("## What the Terms Mean")[0]
-    assert "pass --sex M or --sex F" in md
+    payload, _ = _analyse(tmp_path, cfg=cfg)
+    assert _comparisons(payload) == []
+    assert any("pass --sex M or --sex F" in c for c in payload["caveats"])
 
 
-def test_main_accepts_age_and_sex_flags(tmp_path):
+def test_main_accepts_age_and_sex_flags(tmp_path, capsys):
     data_dir = tmp_path / "data"
     out_dir = tmp_path / "out"
     _make_data(data_dir)
@@ -235,21 +209,27 @@ def test_main_accepts_age_and_sex_flags(tmp_path):
         ]
     )
     assert code == 0
-    md = (out_dir / "report.md").read_text()
-    assert "adults aged 38" in md
-    assert "women of all ages" in md
+    payload = json.loads((out_dir / "dashboard.json").read_text())
+    cohorts = " ".join(c["cohort"] for c in _comparisons(payload))
+    assert "adults aged 38" in cohorts
+    assert "women of all ages" in cohorts
+    # one line, naming the file
+    out = capsys.readouterr().out.strip().splitlines()
+    assert len(out) == 1 and "dashboard.json" in out[0]
 
 
-def test_run_analysis_still_writes_a_glossary_for_every_term(tmp_path):
+def test_every_term_the_payload_uses_is_glossed_with_a_direction(tmp_path):
     from running_analysis import glossary
 
-    data_dir = tmp_path / "data"
-    out_dir = tmp_path / "out"
-    _make_data(data_dir)
-    cli.run_analysis(data_dir, out_dir, today="2026-01-15", logger=lambda *a: None)
-    md = (out_dir / "report.md").read_text()
-    for term in glossary.entries():
-        assert term.definition in md
+    payload, _ = _analyse(tmp_path)
+    used = {m["term"] for r in payload["runs"] for m in r["metrics"]}
+    assert used
+    for key in used:
+        entry = payload["glossary"][key]
+        term = glossary.term(key)
+        assert entry["definition"] == term.definition
+        assert entry["direction_phrase"] == glossary.direction_phrase(term.direction)
+        assert entry["improve"] == term.improve
 
 
 def _add_long_run(data_dir: Path):
@@ -280,48 +260,27 @@ def _add_long_run(data_dir: Path):
 
 
 def test_run_analysis_reads_every_run_in_plain_language(tmp_path):
-    data_dir = tmp_path / "data"
-    out_dir = tmp_path / "out"
-    _make_data(data_dir)
-    cli.run_analysis(data_dir, out_dir, today="2026-01-15", logger=lambda *a: None)
-    md = (out_dir / "report.md").read_text()
-    html = (out_dir / "report.html").read_text()
-    # the reading table replaces the raw one, which moves behind its own heading
-    assert "| Session | vs recent form | What it says |" in md
-    assert "### What to Change" in md
-    assert "### The Numbers Behind Them" in md
-    assert "Show the underlying numbers for these runs" in html
+    payload, _ = _analyse(tmp_path)
     # both fixture runs sit in Z3 throughout, so both read as grey-zone runs
-    table = md.split("## What Your Recent Runs Said")[1].split(
-        "### The Numbers Behind Them"
-    )[0]
-    assert table.count("**Stuck in the moderate middle**") == 2
-    # and the repeated advice is collapsed into one line, in the plan at the top
-    assert "- **Stuck in the moderate middle** (2 of your recent runs) —" in md
-    assert md.index("### What to Change") < md.index("## What Your Recent Runs Said")
+    verdicts = [r["verdict"] for r in payload["recent_runs"]]
+    assert verdicts == ["Stuck in the moderate middle"] * 2
+    for run in payload["recent_runs"]:
+        assert run["summary"] and run["advice"]
+    # the repeated advice is collapsed into one change, linked to both runs
+    change = next(c for c in payload["week"]["changes"] if c["key"] == "intensity")
+    assert change["because"].startswith("2 of your last 2 runs")
+    assert sorted(change["run_ids"]) == ["1", "2"]
 
 
-def test_run_analysis_tells_the_athlete_how_to_raise_vdot(tmp_path):
+def test_run_analysis_carries_the_zones_and_the_vdot_gloss(tmp_path):
     data_dir = tmp_path / "data"
-    out_dir = tmp_path / "out"
     _make_data(data_dir)
     _add_long_run(data_dir)
-    cli.run_analysis(data_dir, out_dir, today="2026-01-15", logger=lambda *a: None)
-    for name in ("report.md", "report.html"):
-        text = (out_dir / name).read_text()
-        assert "VDOT is the number every pace zone below is cut from." in text
-        assert "threshold pace" in text
-        assert "Daniels" in text
-
-
-def test_run_analysis_says_which_way_is_better_for_every_glossary_term(tmp_path):
-    from running_analysis import glossary
-
-    data_dir = tmp_path / "data"
-    out_dir = tmp_path / "out"
-    _make_data(data_dir)
-    cli.run_analysis(data_dir, out_dir, today="2026-01-15", logger=lambda *a: None)
-    md = (out_dir / "report.md").read_text()
-    for term in glossary.entries():
-        assert f"_({glossary.direction_phrase(term.direction)})_" in md
-        assert term.improve in md, term.key
+    payload, _ = _analyse(tmp_path, data=data_dir)
+    zones = payload["trends"]["zones"]
+    assert {z["zone"] for z in zones["pace"]} >= {"E", "T", "I"}
+    for zone in zones["pace"]:
+        assert zone["fast_s"] < zone["slow_s"] and "/km" in zone["label"]
+    vdot = payload["glossary"]["vdot"]
+    assert "threshold pace" in vdot["improve"]
+    assert "Daniels" in vdot["definition"] + vdot["source"]

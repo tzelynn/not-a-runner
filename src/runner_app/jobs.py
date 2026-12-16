@@ -65,6 +65,8 @@ class Job:
         lines: Log lines emitted so far.
         result: The task's return value once it has one.
         error: The exception message when ``state`` is :data:`ERROR`.
+        stage: What the job is doing now, in a few words, for the progress
+            pill -- set by the task through its logger's ``stage``.
     """
 
     id: str
@@ -75,10 +77,21 @@ class Job:
     lines: list[str] = field(default_factory=list)
     result: dict | None = None
     error: str | None = None
+    stage: str | None = None
 
 
 class JobBusy(RuntimeError):
     """Raised when a job is asked for while another is still running."""
+
+
+class MfaAbandoned(RuntimeError):
+    """Raised out of the code prompt when it is cancelled or times out.
+
+    Distinct from any other sync failure because what follows differs: a
+    failed pull still analyses the export on disk, but a prompt abandoned
+    because another job displaced it must unwind at once -- analysing then
+    would run underneath the job that displaced it.
+    """
 
 
 class JobRunner:
@@ -149,6 +162,13 @@ class JobRunner:
             # worker unwinding out of the code prompt must not write its
             # farewell into the log of the job that displaced it.
             self._append(job, message)
+
+        def stage(message: str) -> None:
+            with self._lock:
+                job.stage = str(message)
+            self._append(job, message)
+
+        emit.stage = stage  # type: ignore[attr-defined]
 
         def runner() -> None:
             try:
@@ -228,13 +248,13 @@ class JobRunner:
             if self._job is not None and self._job.state == AWAITING_MFA:
                 self._job.state = RUNNING
         if cancelled:
-            raise RuntimeError(
+            raise MfaAbandoned(
                 'The multi-factor prompt was cancelled, so the sync stopped. '
                 'Nothing was downloaded, and the export already on disk is '
                 'untouched \u2014 analysing it needs no Garmin sign-in.'
             )
         if not got or not code:
-            raise RuntimeError(
+            raise MfaAbandoned(
                 'No multi-factor code was entered in time; the sync was '
                 'abandoned. Start it again when you have the code to hand.'
             )
@@ -320,6 +340,7 @@ class JobRunner:
                 'state': job.state,
                 'started_at': job.started_at,
                 'finished_at': job.finished_at,
+                'stage': job.stage,
                 'lines': list(job.lines[start:]),
                 'next_line': len(job.lines),
                 'result': job.result,

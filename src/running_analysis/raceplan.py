@@ -942,6 +942,8 @@ def _threshold(km: float, zones: dict) -> Session:
         'and cool-down',
         'Controlled-hard: comfortably uncomfortable, held rather than raced.',
         'T',
+        km,
+        zones.get('T'),
     )
 
 
@@ -954,6 +956,8 @@ def _second_quality(distance_m: float, phase: str, km: float, zones: dict) -> Se
             'Rehearses the pace you intend to race at, so race day is a '
             'repeat rather than an experiment.',
             'M',
+            km,
+            zones.get('M'),
         )
     return Session(
         'Interval session',
@@ -961,6 +965,8 @@ def _second_quality(distance_m: float, phase: str, km: float, zones: dict) -> Se
         f'repetitions{_pace(zones.get("I"))} with equal-time easy recoveries',
         "The week's top end, run as short repeats rather than one long effort.",
         'I',
+        None,
+        zones.get('I'),
     )
 
 
@@ -979,7 +985,7 @@ def _long_run(distance_m: float, phase: str, km: float, zones: dict) -> Session:
             'Long runs are where a marathon is decided. Finishing at race pace '
             'teaches the legs to hold it tired.'
         )
-    return Session('Long easy run', 1, detail, note, 'E')
+    return Session('Long easy run', 1, detail, note, 'E', km, zones.get('E'))
 
 
 def _easy(km: float, count: int, zones: dict) -> Session:
@@ -990,6 +996,8 @@ def _easy(km: float, count: int, zones: dict) -> Session:
         f'about {km:.0f} km{each}{_pace(zones.get("E"))}',
         'These carry the volume. If they cost anything, they were run too fast.',
         'E',
+        km,
+        zones.get('E'),
     )
 
 

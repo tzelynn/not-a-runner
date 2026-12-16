@@ -16,6 +16,10 @@ APP_DIR_ENV = 'NOT_A_RUNNER_HOME'
 DEFAULT_APP_DIR = Path.home() / '.not-a-runner'
 SETTINGS_NAME = 'settings.json'
 STATE_NAME = 'sync_state.json'
+RACE_NAME = 'race.json'
+
+#: Weekday names as the settings store them, Monday first.
+WEEKDAYS = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
 
 
 def app_dir() -> Path:
@@ -39,6 +43,11 @@ def state_path() -> Path:
     return app_dir() / STATE_NAME
 
 
+def race_path() -> Path:
+    """Return the path of the last-submitted race inputs."""
+    return app_dir() / RACE_NAME
+
+
 @dataclass(frozen=True)
 class Settings:
     """The user's choices, none of which are science constants.
@@ -52,12 +61,17 @@ class Settings:
             reference distributions.
         email: Garmin account e-mail, when the password is held in the OS
             keychain. Never a password -- see :mod:`runner_app.secrets`.
+        run_days: The weekdays the user chose to run on (``'Tue'`` ...), or
+            ``None`` to place the week on the days they habitually run.
+        long_run_day: The weekday chosen for the long run, or ``None``.
     """
 
     data_dir: str
     age: int | None = None
     sex: str = 'M'
     email: str | None = None
+    run_days: tuple[str, ...] | None = None
+    long_run_day: str | None = None
 
     @property
     def data_path(self) -> Path:
@@ -111,6 +125,21 @@ def load_settings() -> Settings:
     return normalise(settings)
 
 
+def normalise_weekday(value) -> str | None:
+    """``'tuesday'`` / ``'TUE'`` -> ``'Tue'``, or ``None`` when unrecognised."""
+    key = str(value or '').strip()[:3].title()
+    return key if key in WEEKDAYS else None
+
+
+def normalise_run_days(values) -> tuple[str, ...] | None:
+    """Clean a list of weekdays into canonical order, or ``None`` for habit."""
+    if not values or isinstance(values, str):
+        return None
+    days = {normalise_weekday(v) for v in values}
+    days.discard(None)
+    return tuple(d for d in WEEKDAYS if d in days) or None
+
+
 def normalise(settings: Settings) -> Settings:
     """Return ``settings`` with out-of-range values brought back in range.
 
@@ -118,8 +147,9 @@ def normalise(settings: Settings) -> Settings:
         settings: The settings to check.
 
     Returns:
-        The same settings with ``sex`` upper-cased to ``'M'``/``'F'`` and an
-        implausible ``age`` dropped to ``None``.
+        The same settings with ``sex`` upper-cased to ``'M'``/``'F'``, an
+        implausible ``age`` dropped to ``None``, run days in canonical
+        weekday order, and a long-run day that is not a run day dropped.
     """
     sex = (settings.sex or 'M').upper()
     if sex not in ('M', 'F'):
@@ -128,8 +158,17 @@ def normalise(settings: Settings) -> Settings:
     if age is not None and not (10 <= int(age) <= 100):
         age = None
     email = (settings.email or '').strip() or None
+    run_days = normalise_run_days(settings.run_days)
+    long_day = normalise_weekday(settings.long_run_day)
+    if run_days is None or long_day not in run_days:
+        long_day = None
     return replace(
-        settings, sex=sex, age=None if age is None else int(age), email=email
+        settings,
+        sex=sex,
+        age=None if age is None else int(age),
+        email=email,
+        run_days=run_days,
+        long_run_day=long_day,
     )
 
 

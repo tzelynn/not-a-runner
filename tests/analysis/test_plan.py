@@ -1,9 +1,15 @@
+import datetime as _dt
+
 import numpy as np
 import pandas as pd
+import pytest
 
 from running_analysis import plan, readouts
 from running_analysis.athlete import AthleteProfile
 from running_analysis.config import DEFAULTS
+from running_analysis.plan import Session as _Session
+from running_analysis.plan import WeekPlan as _WeekPlan
+from running_analysis.plan import week_schedule
 
 PROFILE = AthleteProfile(
     hr_max=190.0,
@@ -235,3 +241,150 @@ def test_every_number_the_plan_prints_is_finite():
     week = _plan()
     for value in (week.volume_km, week.easy_km, week.quality_km):
         assert value is not None and np.isfinite(value)
+
+
+# --- the week on days ----------------------------------------------------------
+
+_E = (400.0, 440.0)
+_T = (300.0, 310.0)
+_MONDAY = _dt.date(2026, 12, 14)
+
+
+def _habit_detail(weeks=10, days=(1, 3, 5, 6), long_day=6):
+    """Runs on fixed weekdays for `weeks` weeks, the long one on `long_day`."""
+    rows = []
+    start = _MONDAY - _dt.timedelta(weeks=weeks)
+    for w in range(weeks):
+        for d in days:
+            day = start + _dt.timedelta(days=7 * w + d)
+            rows.append(
+                {
+                    'start_time_local': f'{day} 07:00:00',
+                    'distance_m': 16000.0 if d == long_day else 7000.0,
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def _menu(n_easy=2, n_quality=1, volume=40.0):
+    sessions = []
+    if n_quality:
+        sessions.append(_Session('Threshold session', 1, 'x', 'n', 'T', 6.0, _T))
+    if n_quality >= 2:
+        sessions.append(_Session('Interval session', 1, 'x', 'n', 'I', 6.0, _T))
+    sessions.append(_Session('Long easy run', 1, 'x', 'n', 'E', 14.0, _E))
+    if n_easy:
+        sessions.append(_Session('Easy run', n_easy, 'x', 'n', 'E', 10.0, _E))
+    return _WeekPlan(
+        'hold',
+        'neutral',
+        'Hold this week',
+        's',
+        [],
+        volume,
+        '',
+        32.0,
+        8.0,
+        '',
+        'Easy run',
+        'r',
+        sessions,
+        [],
+    )
+
+
+def _hard(days):
+    return [i for i, d in enumerate(days) if d.kind in ('long', 'quality')]
+
+
+def test_habit_puts_the_long_run_on_the_biggest_day():
+    out = week_schedule(_menu(), _habit_detail(), _MONDAY)
+    assert out.source == 'habit'
+    assert len(out.days) == 7
+    assert out.long_day == 'Sun'
+    assert {d.weekday for d in out.days if d.kind != 'rest'} == {
+        'Tue',
+        'Thu',
+        'Sat',
+        'Sun',
+    }
+
+
+def test_no_two_hard_days_are_adjacent_when_the_days_allow_it():
+    out = week_schedule(
+        _menu(n_easy=2, n_quality=2), _habit_detail(days=(0, 1, 2, 3, 5, 6)), _MONDAY
+    )
+    hard = _hard(out.days)
+    assert len(hard) == 3
+    for a in hard:
+        for b in hard:
+            if a != b:
+                gap = min(abs(a - b), 7 - abs(a - b))
+                assert gap >= DEFAULTS.plan_min_hard_gap_days
+    assert out.notes == []
+
+
+def test_the_week_adds_up_to_the_menu():
+    plan = _menu()
+    out = week_schedule(plan, _habit_detail(), _MONDAY)
+    menu_km = sum((s.km or 0) * s.count for s in plan.sessions)
+    assert sum(d.km or 0 for d in out.days) == pytest.approx(menu_km)
+
+
+def test_easy_distance_follows_the_habit():
+    # Tuesday runs are habitually twice as long as Thursday ones
+    rows = _habit_detail(days=(1, 3, 6))
+    tuesdays = pd.to_datetime(rows['start_time_local']).dt.weekday == 1
+    rows.loc[tuesdays, 'distance_m'] = 14000.0
+    out = week_schedule(_menu(n_quality=0), rows, _MONDAY)
+    by_day = {d.weekday: d for d in out.days}
+    assert by_day['Tue'].kind == by_day['Thu'].kind == 'easy'
+    assert by_day['Tue'].km > by_day['Thu'].km
+
+
+def test_thin_history_and_no_choice_gives_no_days():
+    out = week_schedule(_menu(), _habit_detail(weeks=3), _MONDAY)
+    assert out.days == []
+
+
+def test_chosen_days_are_the_only_days_used_and_win_over_habit():
+    out = week_schedule(
+        _menu(),
+        _habit_detail(),
+        _MONDAY,
+        run_days=['Mon', 'Wed', 'Fri', 'Sat'],
+        long_run_day='Sat',
+    )
+    assert out.source == 'chosen'
+    assert out.long_day == 'Sat'
+    used = {d.weekday for d in out.days if d.kind != 'rest'}
+    assert used == {'Mon', 'Wed', 'Fri', 'Sat'}
+
+
+def test_chosen_days_work_without_any_history():
+    out = week_schedule(
+        _menu(), _habit_detail(weeks=1), _MONDAY, run_days=['Tue', 'Thu', 'Sat', 'Sun']
+    )
+    assert len(out.days) == 7 and out.source == 'chosen'
+
+
+def test_too_few_days_merges_easy_runs_and_says_so():
+    plan = _menu(n_easy=2)
+    out = week_schedule(plan, _habit_detail(), _MONDAY, run_days=['Tue', 'Thu', 'Sun'])
+    kinds = sorted(d.kind for d in out.days if d.kind != 'rest')
+    assert kinds == ['easy', 'long', 'quality']
+    easy = next(d for d in out.days if d.kind == 'easy')
+    assert easy.km == pytest.approx(20.0)  # nothing dropped: both easy runs
+    assert any('combined' in note for note in out.notes)
+
+
+def test_back_to_back_hard_days_are_stated_not_hidden():
+    out = week_schedule(
+        _menu(n_easy=0), _habit_detail(), _MONDAY, run_days=['Sat', 'Sun']
+    )
+    assert len(_hard(out.days)) == 2
+    assert any('next to each other' in note for note in out.notes)
+
+
+def test_no_menu_no_schedule():
+    assert week_schedule(None, _habit_detail(), _MONDAY).days == []

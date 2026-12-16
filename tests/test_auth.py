@@ -62,6 +62,18 @@ def test_fresh_login_when_no_tokens(tmp_path, monkeypatch):
     assert client.dumped_to == str(tmp_path)
 
 
+def test_given_credentials_win_over_the_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv('GARMIN_EMAIL', 'env@x.com')
+    monkeypatch.setenv('GARMIN_PASSWORD', 'env-pw')
+    client = auth.get_client(
+        token_dir=str(tmp_path),
+        garmin_factory=_factory(token_missing=True),
+        email='e@x.com',
+        password='pw',
+    )
+    assert (client.email, client.password) == ('e@x.com', 'pw')
+
+
 def test_missing_credentials_raises_runtimeerror(tmp_path, monkeypatch):
     import pytest
 

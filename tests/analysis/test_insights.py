@@ -153,7 +153,8 @@ def test_easy_pace_insight_flags_fast_easy_runs():
     detail['gap_pace_s_per_km'] = 250.0  # faster than the E fast bound of 300
     found = insights._easy_pace_insight(detail, _profile(), DEFAULTS)
     assert found.tier == 'warning'
-    assert '5:00/km' in found.action
+    assert found.action.startswith('Run your easy days at 5:00')
+    assert found.summary and 'easy' in found.summary
 
 
 def test_easy_pace_insight_absent_without_pace_zones():

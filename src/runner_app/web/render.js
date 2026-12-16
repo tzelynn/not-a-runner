@@ -1,0 +1,876 @@
+/* The dashboards, drawn from their payloads.
+ *
+ * Pure: payload in, DOM out. No fetch, no session token, no timers — which is
+ * what lets an export inline this file and render the same screens offline.
+ * Anything that changes data on disk (choosing run days, editing the race) is
+ * an `actions` callback supplied by app.js; without one the control is not
+ * drawn, so an export shows no buttons that cannot work.
+ *
+ * Every string from the payload is placed with textContent, never parsed as markup:
+ * run names come from Garmin and are not ours to trust.
+ */
+'use strict';
+
+(function (root) {
+  const C = root.Charts;
+
+  // --- DOM helpers ---------------------------------------------------------
+
+  function h(tag, attrs, ...kids) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === null || v === undefined || v === false) continue;
+      if (k === 'class') el.className = v;
+      else if (k === 'text') el.textContent = v;
+      else if (k === 'on') for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
+      else if (k === 'data') for (const [dk, dv] of Object.entries(v)) el.dataset[dk] = dv;
+      else if (k === 'hidden') el.hidden = true;
+      else el.setAttribute(k, v === true ? '' : String(v));
+    }
+    for (const kid of kids.flat()) {
+      if (kid === null || kid === undefined || kid === false) continue;
+      el.appendChild(typeof kid === 'string' || typeof kid === 'number' ? document.createTextNode(String(kid)) : kid);
+    }
+    return el;
+  }
+
+  // Element.append writes null as the text "null"; this skips it, as h() does.
+  function put(el, ...kids) {
+    el.append(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
+    return el;
+  }
+
+  function clear(el) {
+    el.textContent = '';
+    return el;
+  }
+
+  const TIER_WORD = { good: 'on track', warning: 'worth attention', critical: 'act now', neutral: 'context' };
+  const TREND_ARROW = { up: '↑', down: '↓', flat: '→', unknown: '·' };
+  const ZONE_COLOURS = ['var(--ordinal-1)', 'var(--ordinal-1)', 'var(--ordinal-2)', 'var(--ordinal-3)', 'var(--ordinal-3)'];
+  const INTENSITY = [
+    { label: 'Easy', colour: 'var(--ordinal-1)' },
+    { label: 'Moderate', colour: 'var(--ordinal-2)' },
+    { label: 'Hard', colour: 'var(--ordinal-3)' },
+    { label: 'No heart rate', colour: 'var(--grid)' },
+  ];
+
+  function dot(tier) {
+    return h('span', { class: `tier-dot tier-${tier || 'neutral'}`, title: TIER_WORD[tier] || '' });
+  }
+
+  function badge(tier, title) {
+    return tier ? h('span', { class: 'badge', title: title || 'How far this number can be trusted', text: tier }) : null;
+  }
+
+  function card(title, opts, ...body) {
+    opts = opts || {};
+    const head = h('div', { class: 'card-head' }, h('h2', { text: title }), opts.badge || null, opts.aside || null);
+    return h('section', { class: `card ${opts.cls || ''}`, id: opts.id || null }, head, ...body);
+  }
+
+  // A metric name with its gloss on hover: what it is and which way is better.
+  function term(glossary, key, label) {
+    const t = (glossary || {})[key];
+    const title = t ? `${t.short} (${t.direction_phrase})` : '';
+    return h('span', { class: t ? 'term' : '', title, text: label || (t && t.name) || key });
+  }
+
+  function pace(s) {
+    if (!Number.isFinite(s) || s <= 0) return '—';
+    const r = Math.round(s);
+    return `${Math.floor(r / 60)}:${String(r % 60).padStart(2, '0')}`;
+  }
+
+  function hms(s) {
+    if (!Number.isFinite(s)) return '—';
+    const r = Math.round(Math.abs(s));
+    const hh = Math.floor(r / 3600);
+    const mm = Math.floor((r % 3600) / 60);
+    const ss = r % 60;
+    const core = hh ? `${hh}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}` : `${mm}:${String(ss).padStart(2, '0')}`;
+    return s < 0 ? `−${core}` : core;
+  }
+
+  const num = (d) => (v) => (Number.isFinite(v) ? v.toFixed(d) : '—');
+
+  function table(head, rows) {
+    return h('div', { class: 'table-wrap' },
+      h('table', {},
+        h('thead', {}, h('tr', {}, head.map((c) => h('th', { text: c })))),
+        h('tbody', {}, rows.map((r) => h('tr', {}, r.map((c) => h('td', {}, c ?? '—')))))));
+  }
+
+  // A chart with a "Table" toggle beside it, so no value is reachable only by
+  // hovering.
+  function chartCard(title, opts, draw, tableFn) {
+    const body = h('div', { class: 'chart' });
+    const tbl = h('div', { class: 'chart-table', hidden: true });
+    const toggle = h('button', { class: 'link small', type: 'button', text: 'Table' });
+    toggle.addEventListener('click', () => {
+      const showing = !tbl.hidden;
+      tbl.hidden = showing;
+      body.hidden = !showing;
+      toggle.textContent = showing ? 'Table' : 'Chart';
+      if (!showing) { clear(tbl).appendChild(tableFn()); }
+    });
+    const el = card(title, { ...opts, aside: h('div', { class: 'card-aside' }, opts.aside || null, toggle) }, opts.lead ? h('p', { class: 'lead', text: opts.lead }) : null, body, tbl, opts.foot || null);
+    requestAnimationFrame(() => draw(body));
+    return el;
+  }
+
+  // --- state -----------------------------------------------------------------
+
+  const state = {
+    board: null,
+    race: null,
+    params: null,
+    actions: null,
+    range: '12w',
+    runId: null,
+    runFilter: { session: '', tier: '' },
+    traceX: 'time',
+    raceWeek: null,
+    selectedDay: null,
+    detailsQuery: '',
+    tab: 'today',
+    panels: {},
+  };
+
+  function goTo(tab, after) {
+    if (state.actions && state.actions.showTab) state.actions.showTab(tab);
+    else showTab(tab);
+    if (after) requestAnimationFrame(after);
+  }
+
+  function showTab(tab) {
+    state.tab = tab;
+    for (const [name, panel] of Object.entries(state.panels)) panel.hidden = name !== tab;
+    for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false');
+    // charts measure their container, so a newly shown tab is redrawn
+    if (tab === 'trends') drawTrends();
+    if (tab === 'runs') drawRuns();
+    if (tab === 'race') drawRace();
+  }
+
+  function openRun(id) {
+    state.runId = id;
+    goTo('runs');
+  }
+
+  // --- Today -----------------------------------------------------------------
+
+  function ring(done, target) {
+    const size = 64;
+    const r = 26;
+    const frac = target > 0 ? Math.min(1, done / target) : 0;
+    const NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
+    svg.setAttribute('class', 'ring');
+    const bg = document.createElementNS(NS, 'circle');
+    bg.setAttribute('cx', 32); bg.setAttribute('cy', 32); bg.setAttribute('r', r);
+    bg.setAttribute('class', 'ring-bg');
+    const fg = document.createElementNS(NS, 'circle');
+    fg.setAttribute('cx', 32); fg.setAttribute('cy', 32); fg.setAttribute('r', r);
+    fg.setAttribute('class', 'ring-fg');
+    const len = 2 * Math.PI * r;
+    fg.setAttribute('stroke-dasharray', `${len * frac} ${len}`);
+    fg.setAttribute('transform', 'rotate(-90 32 32)');
+    put(svg, bg);
+    if (frac > 0) put(svg, fg);
+    return svg;
+  }
+
+  function banner(week) {
+    const vol = week.volume || {};
+    const target = vol.target;
+    const done = vol.done;
+    const right = h('div', { class: 'banner-volume' });
+    if (target) {
+      put(right, 
+        ring(done ? done.km : 0, target.km),
+        h('div', {},
+          h('div', { class: 'big', text: `${done ? done.label.replace(' km', '') : '0'} / ${target.label}` }),
+          h('div', { class: 'muted', text: 'this week so far' })),
+      );
+    } else {
+      put(right, h('div', { class: 'muted', text: 'No weekly target yet — log a full week first.' }));
+    }
+    const split = h('div', { class: 'split' });
+    if (target) {
+      const share = vol.easy_target_share;
+      const doneShare = vol.done_easy_share;
+      put(split, 
+        h('div', { class: 'split-label' },
+          h('span', { text: `Aim: ${vol.easy ? vol.easy.label : ''} easy, ${vol.quality ? vol.quality.label : ''} hard` }),
+          h('span', { class: 'muted', text: doneShare === null || doneShare === undefined ? 'nothing run yet this week' : `so far ${Math.round(doneShare * 100)}% easy` })),
+        C.zoneBar(null, { parts: [
+          { label: 'Easy target', value: share, colour: 'var(--ordinal-1)' },
+          { label: 'Hard target', value: 1 - share, colour: 'var(--ordinal-3)' },
+        ] }),
+      );
+      if (doneShare !== null && doneShare !== undefined) {
+        put(split, C.zoneBar(null, { height: 6, parts: [
+          { label: 'Easy so far', value: doneShare, colour: 'var(--ordinal-1)' },
+          { label: 'Harder so far', value: 1 - doneShare, colour: 'var(--ordinal-3)' },
+        ] }));
+      }
+    }
+    return h('section', { class: `card banner tier-${week.tier}` },
+      h('div', { class: 'banner-main' },
+        h('div', { class: 'eyebrow', text: 'This week' }),
+        h('h1', { text: week.headline }),
+        h('p', { class: 'lead', text: week.summary })),
+      h('div', { class: 'banner-side' }, right, split));
+  }
+
+  function weekStrip(week) {
+    const days = week.schedule || [];
+    const src = week.run_days || {};
+    const corner = h('div', { class: 'card-aside' },
+      h('span', { class: 'muted', text: days.length ? (src.source === 'chosen' ? 'your chosen days' : 'your usual days') : '' }),
+      state.actions && state.actions.editRunDays
+        ? h('button', { class: 'link small', type: 'button', text: 'change ›', on: { click: () => state.actions.editRunDays() } })
+        : null);
+    if (!days.length) {
+      return card('The week', { aside: corner },
+        h('p', { class: 'muted', text: 'Not enough history yet to know which days you run. Here is the week as a menu.' }),
+        h('div', { class: 'menu' }, (week.sessions || []).map((s) => h('div', { class: 'menu-item' },
+          h('div', { class: 'menu-name', text: `${s.count > 1 ? `${s.count} × ` : ''}${s.name}` }),
+          h('div', { text: s.detail }),
+          h('div', { class: 'muted small', text: s.note })))));
+    }
+    const detail = h('div', { class: 'day-detail' });
+    const showDay = (d) => {
+      state.selectedDay = d.date;
+      clear(detail);
+      if (d.kind === 'rest' && !d.done) {
+        put(detail, h('p', { class: 'muted', text: `${d.weekday}: rest, or an easy walk.` }));
+      } else {
+        put(detail, 
+          h('div', { class: 'day-detail-head' }, h('strong', { text: `${d.weekday} · ${d.session}` }), d.pace ? h('span', { class: 'muted', text: d.pace.label }) : null),
+          d.detail ? h('p', { text: d.detail }) : null,
+          h('p', { class: 'muted', text: d.note }),
+          d.done ? h('p', {}, dot(d.done.tier), ` Ran ${d.done.distance.label}${d.done.verdict ? ` — ${d.done.verdict}` : ''} `,
+            h('button', { class: 'link small', type: 'button', text: 'open run', on: { click: () => openRun(d.done.activity_ids[d.done.activity_ids.length - 1]) } })) : null,
+        );
+      }
+      for (const cell of strip.children) cell.classList.toggle('on', cell.dataset.date === d.date);
+    };
+    const strip = h('div', { class: 'strip' }, days.map((d) => {
+      const cell = h('button', {
+        type: 'button',
+        class: `day kind-${d.kind}${d.is_today ? ' today' : ''}${d.past ? ' past' : ''}`,
+        data: { date: d.date },
+        on: { click: () => showDay(d) },
+      },
+      h('div', { class: 'day-name', text: d.weekday }),
+      d.past && d.done
+        ? h('div', { class: 'day-session' }, dot(d.done.tier), ` ${d.done.distance.label}`)
+        : h('div', { class: 'day-session', text: d.kind === 'rest' ? 'rest' : shortSession(d) }),
+      d.past && d.done ? h('div', { class: 'day-pace muted', text: '✓ done' })
+        : d.pace && !d.past ? h('div', { class: 'day-pace muted', text: d.pace.label }) : null);
+      return cell;
+    }));
+    const notes = (src.notes || []).map((n) => h('p', { class: 'note', text: n }));
+    const el = card('The week', { aside: corner }, strip, notes, detail);
+    const pick = days.find((d) => d.date === state.selectedDay) || days.find((d) => d.is_today) || days.find((d) => d.kind !== 'rest');
+    if (pick) showDay(pick);
+    return el;
+  }
+
+  function shortSession(d) {
+    const name = { long: 'Long', quality: d.zone === 'I' ? 'Intervals' : 'Threshold', easy: 'Easy' }[d.kind] || d.session;
+    return d.distance ? `${name} ${d.distance.label.replace(' km', '')}` : name;
+  }
+
+  function nextRun(week) {
+    const n = week.next_run || {};
+    return card('Next run', { cls: 'next' },
+      h('div', { class: 'big', text: n.title }),
+      n.pace ? h('div', { class: 'pace', text: n.pace.label }) : null,
+      h('p', { class: 'muted', text: n.why }));
+  }
+
+  function changes(week) {
+    const list = week.changes || [];
+    if (!list.length) {
+      return card('Change this week', {}, h('p', { class: 'muted', text: 'Nothing to change: your recent runs did what they were for. Keep going.' }));
+    }
+    return card('Change this week', {},
+      h('ol', { class: 'changes' }, list.map((c) => {
+        const more = h('div', { class: 'change-more', hidden: true },
+          h('p', { class: 'muted', text: c.because }),
+          c.run_ids && c.run_ids.length ? h('div', { class: 'run-links' }, 'Runs: ', c.run_ids.slice(-6).map((id) => {
+            const run = (state.board.runs || []).find((r) => r.activity_id === id);
+            return h('button', { class: 'link small', type: 'button', text: run ? `${run.weekday} ${run.date.slice(5)}` : id, on: { click: () => openRun(id) } });
+          })) : null);
+        const item = h('li', { class: `change tier-${c.tier}` },
+          h('button', { type: 'button', class: 'change-text', on: { click: () => { more.hidden = !more.hidden; item.classList.toggle('open', !more.hidden); } } }, dot(c.tier), ' ', c.text),
+          more);
+        return item;
+      })));
+  }
+
+  function zonesBar(run, height) {
+    const s = run.shares;
+    if (!s) return h('div', { class: 'zonebar zonebar-empty', title: 'No heart-rate data' });
+    return C.zoneBar(null, { height, parts: [
+      { label: 'Easy', value: s.easy, colour: INTENSITY[0].colour },
+      { label: 'Moderate', value: s.moderate, colour: INTENSITY[1].colour },
+      { label: 'Hard', value: s.hard, colour: INTENSITY[2].colour },
+    ] });
+  }
+
+  function runRow(run) {
+    const tail = run.advice
+      ? h('span', { class: 'run-tail', title: run.advice, text: `→ ${run.advice.split(/[.:;]/)[0]}` })
+      : run.form
+        ? h('span', { class: `run-tail form-${run.form.direction}`, title: 'Against your recent form, for the effort it cost', text: `${run.form.direction === 'better' ? '↑' : run.form.direction === 'below' ? '↓' : '→'} ${run.form.label} form` })
+        : h('span', { class: 'run-tail' });
+    return h('button', { type: 'button', class: 'run-row', on: { click: () => openRun(run.activity_id) } },
+      dot(run.tier),
+      h('span', { class: 'run-day', text: `${run.weekday} ${run.date.slice(5)}` }),
+      h('span', { class: 'run-what', text: `${run.session || 'Run'} ${run.distance ? run.distance.label : ''}` }),
+      h('span', { class: 'run-verdict', text: run.verdict || '' }),
+      tail,
+      h('span', { class: 'run-zones' }, zonesBar(run, 8)));
+  }
+
+  function recent(board) {
+    const runs = board.recent_runs || [];
+    return card('What your recent runs said', {
+      aside: h('button', { class: 'link small', type: 'button', text: 'See all →', on: { click: () => goTo('runs') } }),
+    }, runs.length ? h('div', { class: 'run-list' }, runs.slice(0, 8).map(runRow)) : h('p', { class: 'muted', text: 'No runs yet.' }));
+  }
+
+  function stand(board) {
+    const chips = board.stand || [];
+    return card('Where you stand', {},
+      h('div', { class: 'chips' }, chips.map((c) => h('button', {
+        type: 'button',
+        class: `chip tier-${c.tier}`,
+        title: `${c.summary}${c.confidence !== 'observed' ? ` (${c.confidence})` : ''}`,
+        on: { click: () => goTo('trends', () => { const el = document.getElementById(`chart-${c.chart}`); if (el) el.scrollIntoView({ behavior: 'smooth' }); }) },
+      },
+      h('span', { class: 'chip-label', text: c.label }),
+      h('span', { class: 'chip-trend', text: `${TREND_ARROW[c.trend] || ''} ${c.state}` }),
+      h('span', { class: 'chip-summary', text: c.summary })))));
+  }
+
+  function renderToday(panel) {
+    clear(panel);
+    const board = state.board;
+    if (!board) return;
+    if (!board.week) {
+      put(panel, card('This week', {}, h('p', { class: 'muted', text: 'There are no runs with heart-rate streams to plan from yet. Sync, and the week appears here.' })));
+    } else {
+      put(panel, banner(board.week), weekStrip(board.week),
+        h('div', { class: 'two' }, nextRun(board.week), changes(board.week)));
+    }
+    put(panel, recent(board), stand(board));
+  }
+
+  // --- Runs ------------------------------------------------------------------
+
+  function renderRuns(panel) {
+    clear(panel);
+    const board = state.board;
+    if (!board) return;
+    const runs = board.runs || [];
+    if (!runs.length) { put(panel, card('Runs', {}, h('p', { class: 'muted', text: 'No runs yet.' }))); return; }
+    if (!state.runId || !runs.some((r) => r.activity_id === state.runId)) state.runId = runs[0].activity_id;
+    const sessions = Array.from(new Set(runs.map((r) => r.session).filter(Boolean)));
+    const sel = (key, values, words) => h('select', { on: { change: (e) => { state.runFilter[key] = e.target.value; drawRuns(); } } },
+      h('option', { value: '', text: words }), values.map((v) => {
+        const o = h('option', { value: v, text: v });
+        if (state.runFilter[key] === v) o.selected = true;
+        return o;
+      }));
+    const shown = runs.filter((r) => (!state.runFilter.session || r.session === state.runFilter.session) && (!state.runFilter.tier || r.tier === state.runFilter.tier));
+    const list = h('div', { class: 'runs-list' },
+      h('div', { class: 'filters' }, sel('session', sessions, 'Every session'), sel('tier', ['good', 'warning', 'critical', 'neutral'], 'Every verdict')),
+      h('div', { class: 'runs-scroll' }, shown.map((r) => h('button', {
+        type: 'button',
+        class: `runs-item${r.activity_id === state.runId ? ' on' : ''}`,
+        on: { click: () => { state.runId = r.activity_id; drawRuns(); } },
+      }, dot(r.tier), h('div', {},
+        h('div', { class: 'runs-item-top' }, h('strong', { text: `${r.session || 'Run'} · ${r.distance ? r.distance.label : ''}` }), h('span', { class: 'muted small', text: `${r.weekday} ${r.date}` })),
+        h('div', { class: 'muted small', text: r.verdict || '' }))))));
+    const run = runs.find((r) => r.activity_id === state.runId);
+    const full = (board.recent_runs || []).find((r) => r.activity_id === state.runId) || run;
+    put(panel, h('div', { class: 'runs' }, list, runDetail(full, board)));
+  }
+
+  function runDetail(run, board) {
+    const g = board.glossary;
+    const facts = h('div', { class: 'facts' },
+      [['Distance', run.distance && run.distance.label], ['Time', run.duration && run.duration.label], ['Pace', run.pace && run.pace.label], ['Heart rate', run.avg_hr && run.avg_hr.label]]
+        .map(([k, v]) => h('div', { class: 'fact' }, h('div', { class: 'muted small', text: k }), h('div', { class: 'fact-value', text: v || '—' }))));
+    const head = h('div', { class: `run-head tier-${run.tier}` },
+      h('div', { class: 'eyebrow', text: `${run.weekday} ${run.date}${run.time ? ` · ${run.time}` : ''}${run.name ? ` · ${run.name}` : ''}` }),
+      h('h1', {}, dot(run.tier), ` ${run.verdict || 'Run'}`),
+      run.summary ? h('p', { class: 'lead', text: run.summary }) : null,
+      run.advice ? h('p', { class: 'advice', text: `Next time: ${run.advice}` }) : null,
+      facts);
+    const parts = [card(run.session || 'Run', { cls: 'run-card' }, head)];
+
+    const trace = run.trace;
+    if (trace && trace.t_s && trace.t_s.length) {
+      const toggle = h('div', { class: 'seg' }, ['time', 'distance'].map((k) => h('button', {
+        type: 'button', class: state.traceX === k ? 'on' : '', text: k === 'time' ? 'Time' : 'Distance',
+        on: { click: () => { state.traceX = k; drawRuns(); } },
+      })));
+      parts.push(chartCard('Pace and heart rate', { aside: toggle, lead: 'The shaded bands are your pace zones: a line drifting out of its band is the run changing character.' },
+        (el) => traceChart(el, run, board), () => traceTable(run)));
+    }
+    parts.push(card('Where the time went', {},
+      zonesBar(run, 14),
+      h('div', { class: 'legend' }, INTENSITY.slice(0, 3).map((k, i) => h('span', {}, h('span', { class: 'ch-swatch', style: `background:${k.colour}` }), ` ${k.label}${run.shares ? ` ${Math.round(run.shares[['easy', 'moderate', 'hard'][i]] * 100)}%` : ''}`)))));
+    if (run.metrics && run.metrics.length) {
+      parts.push(card('The numbers', {},
+        h('div', { class: 'metrics' }, run.metrics.map((m) => h('div', { class: 'metric' }, term(g, m.term, m.name), h('strong', { text: m.label })))),
+        run.detail ? h('p', { class: 'muted', text: run.detail }) : null));
+    }
+    const same = (board.runs || []).filter((r) => r.session === run.session && r.pace).slice(0, 20).reverse();
+    if (same.length > 2) {
+      parts.push(chartCard(`Against your last ${same.length} ${String(run.session).toLowerCase()} runs`, { lead: 'Pace of each run of this kind; the selected run is the larger dot.' },
+        (el) => C.lineChart(el, {
+          height: 170, x: 'time', invert: true, yFmt: pace,
+          series: [
+            { label: 'Pace', colour: 'var(--series-1)', dots: true, fmt: (v) => `${pace(v)}/km`, points: same.map((r) => ({ x: C.parseDate(r.date), y: r.pace.s_per_km })) },
+            { label: 'This run', colour: 'var(--series-2)', dots: true, r: 6, fmt: (v) => `${pace(v)}/km`, points: [{ x: C.parseDate(run.date), y: run.pace ? run.pace.s_per_km : null }] },
+          ],
+          onPick: (vx) => { const hit = same.find((r) => C.parseDate(r.date) === vx); if (hit) { state.runId = hit.activity_id; drawRuns(); } },
+        }),
+        () => table(['Date', 'Pace', 'Verdict'], same.map((r) => [r.date, r.pace.label, r.verdict || '']))));
+    }
+    return h('div', { class: 'run-detail' }, parts);
+  }
+
+  function traceChart(el, run, board) {
+    const t = run.trace;
+    const xs = state.traceX === 'time' ? t.t_s.map((v) => v / 60) : t.dist_m.map((v) => (v === null ? null : v / 1000));
+    const zones = (board.trends && board.trends.zones && board.trends.zones.pace) || [];
+    const ramp = ['var(--ordinal-1)', 'var(--ordinal-2)', 'var(--ordinal-3)', 'var(--series-2)', 'var(--critical)'];
+    const paceVals = t.pace_s_per_km.filter(Number.isFinite).sort((a, b) => a - b);
+    const lo = paceVals[Math.floor(paceVals.length * 0.02)];
+    const hi = paceVals[Math.floor(paceVals.length * 0.98)];
+    const span = (hi - lo) || 30;
+    // A stop at the lights reads as a pace of twenty minutes a kilometre;
+    // drawn, it is a spike through the chart. Leave a gap there instead.
+    const shown = t.pace_s_per_km.map((v) => (Number.isFinite(v) && v <= hi + span * 0.5 && v >= lo - span * 0.5 ? v : null));
+    C.lineChart(el, {
+      height: 240, x: 'number', invert: true, yFmt: pace, y2Fmt: (v) => `${Math.round(v)}`,
+      xFmt: state.traceX === 'time' ? (v) => `${Math.round(v)} min` : (v) => `${v.toFixed(1)} km`,
+      yDomain: [lo - span * 0.15, hi + span * 0.15],
+      bands: zones.map((z, i) => ({ y0: z.fast_s, y1: z.slow_s, colour: ramp[i % ramp.length], label: z.zone })),
+      series: [
+        { label: 'Pace', colour: 'var(--series-1)', fmt: (v) => `${pace(v)}/km`, points: xs.map((x, i) => ({ x, y: shown[i] })) },
+        { label: 'Heart rate', colour: 'var(--series-2)', axis: 'right', fmt: (v) => `${Math.round(v)} bpm`, points: xs.map((x, i) => ({ x, y: t.hr[i] })) },
+      ],
+    });
+  }
+
+  function traceTable(run) {
+    const t = run.trace;
+    const step = Math.max(1, Math.floor(t.t_s.length / 40));
+    const rows = [];
+    for (let i = 0; i < t.t_s.length; i += step) {
+      rows.push([hms(t.t_s[i]), t.dist_m[i] === null ? '—' : `${(t.dist_m[i] / 1000).toFixed(2)} km`, `${pace(t.pace_s_per_km[i])}/km`, t.hr[i] === null ? '—' : `${Math.round(t.hr[i])} bpm`]);
+    }
+    return table(['Time', 'Distance', 'Pace', 'Heart rate'], rows);
+  }
+
+  // --- Trends ----------------------------------------------------------------
+
+  const RANGES = [['4w', '4 wk', 28], ['12w', '12 wk', 84], ['6m', '6 mo', 183], ['1y', '1 yr', 365], ['all', 'All', null]];
+
+  function rangeStart(board) {
+    const days = (RANGES.find((r) => r[0] === state.range) || RANGES[1])[2];
+    if (!days) return -Infinity;
+    const end = C.parseDate(board.data_through || board.today);
+    return end - days * 86400000;
+  }
+
+  function renderTrends(panel) {
+    clear(panel);
+    const board = state.board;
+    if (!board) return;
+    C.resetGroup('trends');
+    const tr = board.trends || {};
+    const from = rangeStart(board);
+    const end = C.parseDate(board.today);
+    const inRange = (rows, key) => (rows || []).filter((r) => C.parseDate(r[key || 'date']) >= from);
+    const domain = [Math.max(from, Math.min(...(tr.weekly || []).map((w) => C.parseDate(w.week)))), end];
+    const selector = h('div', { class: 'seg' }, RANGES.map(([k, label]) => h('button', {
+      type: 'button', class: state.range === k ? 'on' : '', text: label,
+      on: { click: () => { state.range = k; drawTrends(); } },
+    })));
+    put(panel, h('div', { class: 'toolbar-row' }, h('span', { class: 'muted', text: 'Range' }), selector, h('span', { class: 'muted small', text: 'Hover a date to see it in every chart.' })));
+
+    const weekly = inRange(tr.weekly, 'week');
+    const week = board.week;
+    put(panel, chartCard('How much, and how hard', { id: 'chart-weekly', lead: 'Weekly distance, split by the heart-rate zone it was run in. The outline is this week’s target.' },
+      (el) => C.stackedColumns(el, {
+        group: 'trends', yFmt: (v) => `${v}`, valueFmt: (v) => `${v.toFixed(1)} km`,
+        keys: INTENSITY,
+        rows: weekly.map((w) => ({ x: C.parseDate(w.week), label: w.label, parts: [w.easy_km, w.moderate_km, w.hard_km, w.unknown_km] })),
+        ghost: week && week.volume && week.volume.target ? { x: C.parseDate(week.volume.week_start), value: week.volume.target.km } : null,
+      }),
+      () => table(['Week', 'Runs', 'Distance', 'Easy', 'Moderate', 'Hard'], weekly.map((w) => [w.week, String(w.runs), w.label, `${w.easy_km.toFixed(1)} km`, `${w.moderate_km.toFixed(1)} km`, `${w.hard_km.toFixed(1)} km`]))));
+
+    const fit = inRange(tr.fitness);
+    put(panel, chartCard('Are you getting fitter?', { id: 'chart-fitness', lead: 'Your fitness score on each run — speed for the heart rate it cost, corrected for hills and heat — and its five-run average.', aside: term(board.glossary, 'perf_index', 'what is this?') },
+      (el) => C.lineChart(el, {
+        group: 'trends', x: 'time', xDomain: domain, yFmt: num(2), height: 220,
+        series: [
+          { label: 'Run', colour: 'var(--series-1)', dots: true, r: 2.5, fmt: num(3), points: fit.map((r) => ({ x: C.parseDate(r.date), y: r.value })) },
+          { label: '5-run average', colour: 'var(--series-1)', width: 2.5, fmt: num(3), points: fit.map((r) => ({ x: C.parseDate(r.date), y: r.rolling })) },
+        ],
+        empty: 'No scored runs in this range.',
+      }),
+      () => table(['Date', 'Score', '5-run average'], fit.map((r) => [r.date, num(3)(r.value), num(3)(r.rolling)]))));
+
+    const load = tr.load;
+    if (load) {
+      const rows = inRange(load.rows);
+      put(panel, chartCard('Is the load ramping safely?', {
+        id: 'chart-load',
+        badge: badge(load.tier, load.caveat),
+        lead: `How this week’s training load compares with your usual. The shaded band (${load.band[0]}–${load.band[1]}×) is the range usually read as safe.`,
+        aside: term(board.glossary, 'acwr', 'what is this?'),
+        foot: load.caveat ? h('p', { class: 'note', text: load.caveat }) : null,
+      },
+      (el) => C.lineChart(el, {
+        group: 'trends', x: 'time', xDomain: domain, yFmt: num(1), y2Fmt: (v) => String(Math.round(v)), height: 220,
+        bands: [{ y0: load.band[0], y1: load.band[1], colour: 'var(--good)' }],
+        series: [
+          { label: 'Ratio', colour: 'var(--series-1)', width: 2.2, fmt: (v) => `${v.toFixed(2)}×`, points: rows.map((r) => ({ x: C.parseDate(r.date), y: r.ratio })) },
+          { label: 'This week', colour: 'var(--series-2)', axis: 'right', dashed: true, width: 1.4, fmt: (v) => String(Math.round(v)), points: rows.map((r) => ({ x: C.parseDate(r.date), y: r.acute })) },
+          { label: 'Usual', colour: 'var(--series-4)', axis: 'right', dashed: true, width: 1.4, fmt: (v) => String(Math.round(v)), points: rows.map((r) => ({ x: C.parseDate(r.date), y: r.chronic })) },
+        ],
+      }),
+      () => table(['Date', 'Ratio', 'Acute', 'Chronic'], rows.map((r) => [r.date, num(2)(r.ratio), num(0)(r.acute), num(0)(r.chronic)]))));
+    }
+
+    const rec = inRange(tr.recovery);
+    const recLead = 'Resting heart rate, heart-rate variability and sleep, night by night. Read the direction, not a single night.';
+    put(panel, chartCard('Are you recovering?', { id: 'chart-recovery', lead: recLead },
+      (el) => {
+        const specs = [
+          ['resting_hr', 'Resting heart rate', 'var(--series-2)', (v) => `${Math.round(v)} bpm`],
+          ['hrv_ms', 'HRV', 'var(--series-1)', (v) => `${Math.round(v)} ms`],
+          ['sleep_h', 'Sleep', 'var(--series-3)', (v) => `${v.toFixed(1)} h`],
+        ].filter(([k]) => rec.some((r) => r[k] !== null));
+        if (!specs.length) { put(el, h('p', { class: 'empty', text: 'No recovery data in this range.' })); return; }
+        for (const [k, label, colour, fmt] of specs) {
+          const sub = h('div', { class: 'small-multiple' }, h('div', { class: 'muted small', text: label }));
+          const box = h('div');
+          put(sub, box);
+          put(el, sub);
+          C.lineChart(box, { group: 'trends', x: 'time', xDomain: domain, height: 120, yFmt: (v) => String(Math.round(v)), series: [{ label, colour, fmt, width: 1.6, points: rec.map((r) => ({ x: C.parseDate(r.date), y: r[k] })) }] });
+        }
+      },
+      () => table(['Date', 'Resting HR', 'HRV', 'Sleep'], rec.map((r) => [r.date, r.resting_hr === null ? '—' : `${r.resting_hr} bpm`, r.hrv_ms === null ? '—' : `${r.hrv_ms} ms`, r.sleep_h === null ? '—' : `${r.sleep_h.toFixed(1)} h`]))));
+
+    const zones = tr.zones || {};
+    put(panel, chartCard('Where your runs land', { id: 'chart-zones', lead: 'Your pace zones, slow to fast, with your recent runs’ average paces as dots.', aside: term(board.glossary, 'pace_zones', 'what are these?') },
+      (el) => {
+        C.paceRuler(el, { zones: zones.pace || [], dots: (zones.runs || []).map((r) => ({ s: r.pace.s_per_km, label: r.pace.label, title: `${r.date} · ${r.session || ''}`, colour: `var(--${r.tier === 'neutral' ? 'muted' : r.tier})` })), empty: 'No pace zones yet: they need one hard effort of 1500 m or more.' });
+        if ((zones.hr || []).length) {
+          put(el, h('div', { class: 'hr-zones' }, zones.hr.map((z, i) => h('span', { class: 'hr-zone' }, h('span', { class: 'ch-swatch', style: `background:${ZONE_COLOURS[i]}` }), ` ${z.zone} ${z.label}`))));
+        }
+      },
+      () => table(['Zone', 'Pace', ''], (zones.pace || []).map((z) => [`${z.name} (${z.zone})`, z.label, ''])
+        .concat((zones.hr || []).map((z) => [z.zone, z.label, 'heart rate'])))));
+  }
+
+  // --- Race ------------------------------------------------------------------
+
+  const PHASE_COLOURS = { base: 'var(--ordinal-1)', build: 'var(--ordinal-2)', peak: 'var(--ordinal-3)', taper: 'var(--series-3)' };
+
+  function raceHeader(race, params) {
+    const p = params || (race && race.inputs) || {};
+    const bits = [];
+    if (race && race.race) bits.push(race.race.label, race.race.date);
+    else if (p.race_date) bits.push(p.distance || '', p.race_date);
+    if (race && race.goal) bits.push(`goal ${race.goal.time.label}`);
+    const edit = state.actions && state.actions.editRace
+      ? h('button', { class: 'link', type: 'button', title: 'Edit the race', text: '✎ edit', on: { click: () => state.actions.editRace(p) } })
+      : null;
+    return h('div', { class: 'race-inputs' }, h('span', { text: bits.filter(Boolean).join(' · ') }), edit);
+  }
+
+  function renderRace(panel) {
+    clear(panel);
+    const race = state.race;
+    if (!race && !state.params) {
+      put(panel, card('Your race', {},
+        h('p', { class: 'muted', text: 'Name a race and the app projects it from your own runs, builds the block to it, and re-projects it after every sync.' }),
+        state.actions && state.actions.editRace ? h('button', { class: 'primary', type: 'button', text: 'Set up a race', on: { click: () => state.actions.editRace({}) } }) : null));
+      return;
+    }
+    put(panel, raceHeader(race, state.params));
+    if (!race) { put(panel, card('Your race', {}, h('p', { class: 'muted', text: 'Projecting…' }))); return; }
+    if (!race.prediction) {
+      put(panel, card('Your race', {}, h('p', { class: 'muted', text: 'No projection was made, and none was guessed.' }), h('p', { text: race.refusal || 'There is not enough training history to project this race.' })));
+      caveatCard(panel, race.caveats);
+      return;
+    }
+    const pr = race.prediction;
+    const goal = race.goal;
+    // the range as a bar, with the goal marked on it
+    const lo = pr.lo.s;
+    const hi = pr.hi.s;
+    const pad = (hi - lo) * 0.25 || 60;
+    const min = Math.min(lo - pad, goal ? goal.time.s - pad : Infinity);
+    const max = Math.max(hi + pad, goal ? goal.time.s + pad : -Infinity);
+    const pos = (v) => `${((v - min) / (max - min)) * 100}%`;
+    const rangeBar = h('div', { class: 'range-bar' },
+      h('span', { class: 'range-fill', style: `left:${pos(lo)};width:calc(${pos(hi)} - ${pos(lo)})` }),
+      h('span', { class: 'range-mid', style: `left:${pos(pr.time.s)}` }),
+      goal ? h('span', { class: 'range-goal', style: `left:${pos(goal.time.s)}`, title: `Goal ${goal.time.label}` }) : null);
+    put(panel, h('section', { class: `card banner tier-${goal ? goal.tier : 'neutral'}` },
+      h('div', { class: 'banner-main' },
+        h('div', { class: 'eyebrow' }, 'Predicted time ', badge(pr.tier && `models: ${pr.tier}`, 'How far the five models agree, and how many could be used'), ' ', badge(pr.trajectory_tier && `fitness: ${pr.trajectory_tier}`, race.trajectory ? `How the fitness trajectory was projected: ${race.trajectory.words}` : '')),
+        h('div', { class: 'huge', text: pr.time.label }),
+        h('p', { class: 'lead', text: `${pr.lo.label} to ${pr.hi.label} · ${pr.pace.label} · ${pr.interval_pct}% range` }),
+        rangeBar,
+        pr.caveat ? h('p', { class: 'note', text: pr.caveat }) : null),
+      goal ? h('div', { class: 'banner-side' },
+        h('div', { class: 'big', text: goal.words }),
+        h('p', {}, `Goal ${goal.time.label} — `, term(race.glossary, 'goal_probability', `${goal.probability_label} chance`)),
+        h('p', { class: 'muted', text: `This block delivers about ${goal.achievable.label}.` })) : null));
+
+    const weeks = race.weeks || [];
+    if (state.raceWeek === null || state.raceWeek >= weeks.length) state.raceWeek = 0;
+    const side = h('div', { class: 'week-panel' });
+    const showWeek = (i) => {
+      state.raceWeek = i;
+      const w = weeks[i];
+      put(clear(side), 
+        h('div', { class: 'eyebrow', text: `Week of ${w.week_start} · ${w.phase}${w.inactive ? ' · away' : ''}` }),
+        h('div', { class: 'big', text: w.mid ? w.mid.label : '—' }),
+        h('p', { class: 'muted', text: w.lo && w.hi ? `${w.lo.label} to ${w.hi.label}` : '' }),
+        h('p', { text: `${w.volume ? w.volume.label : '—'}: ${w.easy ? w.easy.label : '—'} easy, ${w.quality ? w.quality.label : '—'} quality` }),
+        w.note ? h('p', { class: 'note', text: w.note }) : null,
+        h('ul', { class: 'sessions' }, (w.sessions || []).map((s) => h('li', {}, h('strong', { text: `${s.count > 1 ? `${s.count} × ` : ''}${s.name}` }), ` — ${s.detail}`))));
+    };
+    const fanPts = weeks.map((w) => ({ x: C.parseDate(w.week_start), mid: w.mid ? w.mid.s : null, lo: w.lo ? w.lo.s : null, hi: w.hi ? w.hi.s : null }));
+    const fan = h('div', { class: 'chart' });
+    put(panel, card('The road to race day', { lead: null, aside: term(race.glossary, 'projection_band', 'about the band') },
+      h('p', { class: 'lead', text: 'Projected race time week by week, with its range. Drag across the chart to see any week’s plan.' }),
+      h('div', { class: 'fan' }, fan, side)));
+    requestAnimationFrame(() => {
+      C.lineChart(fan, {
+        x: 'time', invert: true, yFmt: hms, height: 240,
+        ribbon: { points: fanPts, colour: 'var(--series-1)', label: 'range', fmt: (r) => `${hms(r.lo)}–${hms(r.hi)}` },
+        series: [{ label: 'Projected', colour: 'var(--series-1)', width: 2.4, fmt: hms, points: fanPts.map((p) => ({ x: p.x, y: p.mid })) }]
+          .concat(goal ? [{ label: 'Goal', colour: 'var(--series-2)', dashed: true, width: 1.4, fmt: hms, points: fanPts.map((p) => ({ x: p.x, y: goal.time.s })) }] : []),
+        drag: { x: fanPts[state.raceWeek] ? fanPts[state.raceWeek].x : fanPts[0].x, onMove: (vx) => { const i = fanPts.findIndex((p) => p.x === vx); if (i >= 0) showWeek(i); } },
+      });
+    });
+    showWeek(state.raceWeek);
+
+    const tl = h('div', { class: 'chart' });
+    put(panel, card('The block', {
+      aside: h('div', { class: 'legend' }, Object.entries(PHASE_COLOURS).map(([k, c]) => h('span', {}, h('span', { class: 'ch-swatch', style: `background:${c}` }), ` ${k}`)), h('span', {}, h('span', { class: 'ch-swatch hatch' }), ' away')),
+    },
+    h('p', { class: 'lead', text: state.actions && state.actions.addAway ? 'Click a week to see it. Drag across days you will be away to add them to the plan.' : 'Each week of the block, coloured by phase.' }),
+    tl,
+    awayList()));
+    requestAnimationFrame(() => C.timeline(tl, {
+      phases: PHASE_COLOURS,
+      selected: state.raceWeek,
+      weeks: weeks.map((w) => ({ start: C.parseDate(w.week_start), phase: w.phase, inactive: w.inactive, label: w.volume ? w.volume.label.replace(' km', '') : '', title: `${w.week_start} · ${w.phase}`, tip: [['volume', w.volume ? w.volume.label : '—', null], ['projected', w.mid ? w.mid.label : '—', null]] })),
+      onSelect: (i) => { showWeek(i); drawRace(); },
+      onRange: state.actions && state.actions.addAway ? (a, b) => state.actions.addAway(new Date(a).toISOString().slice(0, 10), new Date(b).toISOString().slice(0, 10)) : null,
+    }));
+
+    const wf = race.waterfall || [];
+    const wfBox = h('div', { class: 'chart' });
+    put(panel, card('Why this is not the calculator time', { aside: term(race.glossary, 'endurance_index', 'about this') },
+      wfBox,
+      h('ul', { class: 'wf-sentences' }, wf.filter((s) => s.sentence).map((s) => h('li', {}, h('strong', { text: `${s.label}${s.delta_label ? ` (${s.delta_label})` : ''}: ` }), s.sentence))),
+      h('p', { class: 'note', text: race.waterfall_disclaimer || '' })));
+    requestAnimationFrame(() => C.waterfall(wfBox, {
+      yFmt: hms,
+      steps: wf.map((s) => (s.value ? { label: s.label, total: s.value.s, valueLabel: s.value.label, sentence: s.sentence } : { label: s.label, delta: s.delta_s, valueLabel: s.delta_label, sentence: s.sentence })),
+    }));
+
+    const members = race.members || [];
+    const mBox = h('div', { class: 'chart' });
+    put(panel, chartCard('The models behind it', { lead: 'Each model’s prediction with its own error. Two re-price one estimate, so they count as one vote; a model reaching far from its evidence is trusted less.' },
+      (el) => C.dotWhisker(put(el, mBox) && mBox, {
+        xFmt: hms,
+        reference: { value: pr.time.s, label: 'combined' },
+        rows: members.map((m) => ({ label: m.name, value: m.time ? m.time.s : null, lo: m.time && m.sigma ? m.time.s - m.sigma.s : null, hi: m.time && m.sigma ? m.time.s + m.sigma.s : null, valueLabel: m.time ? `${m.time.label} ± ${m.sigma ? m.sigma.label : '—'}` : '', note: m.time ? m.reach : m.unavailable_reason, muted: !m.time })),
+      }),
+      () => table(['Model', 'Predicts', 'Its own error', 'Reach', 'Source'], members.map((m) => [m.name, m.time ? m.time.label : m.unavailable_reason, m.sigma ? `±${m.sigma.label}` : '—', m.time ? m.reach : '—', m.source])),
+    ));
+    if (goal && (goal.gaps.length || goal.suggestions.length)) {
+      put(panel, card('What would change it', {},
+        goal.gaps.length ? h('ul', {}, goal.gaps.map((g) => h('li', { text: g }))) : null,
+        goal.suggestions.length ? h('ul', { class: 'suggestions' }, goal.suggestions.map((s) => h('li', { text: s }))) : null));
+    }
+    caveatCard(panel, race.caveats);
+  }
+
+  function awayList() {
+    const windows = ((state.params || {}).unavailable) || [];
+    if (!windows.length) return null;
+    return h('div', { class: 'away-list' }, 'Away: ', windows.map((w, i) => h('span', { class: 'pill' },
+      `${w.start}${w.end && w.end !== w.start ? ` → ${w.end}` : ''}`,
+      state.actions && state.actions.removeAway ? h('button', { class: 'link small', type: 'button', title: 'Remove', text: '×', on: { click: () => state.actions.removeAway(i) } }) : null)));
+  }
+
+  function caveatCard(panel, caveats) {
+    if (!caveats || !caveats.length) return;
+    const d = h('details', { class: 'card folded' }, h('summary', { text: `Caveats (${caveats.length})` }), h('ul', {}, caveats.map((c) => h('li', { text: c }))));
+    put(panel, d);
+  }
+
+  // --- Details ---------------------------------------------------------------
+
+  function fold(title, hint, ...body) {
+    return h('details', { class: 'card folded', data: { search: title.toLowerCase() } },
+      h('summary', {}, h('span', { text: title }), hint ? h('span', { class: 'muted small', text: hint }) : null), ...body);
+  }
+
+  function renderDetails(panel) {
+    clear(panel);
+    const board = state.board;
+    if (!board) return;
+    const d = board.details || {};
+    const g = { ...(state.race && state.race.glossary), ...board.glossary };
+    const search = h('input', { type: 'search', placeholder: 'Search the details', value: state.detailsQuery, class: 'search' });
+    const sections = [];
+    const week = board.week;
+    if (week) {
+      sections.push(fold('Why this week', week.headline,
+        h('ul', {}, (week.reasons || []).map((r) => h('li', { text: r }))),
+        h('p', { text: week.volume_line }), h('p', { text: week.intensity_line })));
+    }
+    sections.push(fold('Every finding', `${(d.insights || []).length}`,
+      (d.insights || []).map((i) => h('div', { class: `finding tier-${i.tier}` },
+        h('div', { class: 'finding-head' }, dot(i.tier), h('strong', { text: i.title }), badge(i.confidence !== 'observed' ? i.confidence : null)),
+        h('p', { text: i.detail }), i.action ? h('p', { class: 'advice', text: i.action }) : null))));
+    const comps = d.comparisons || [];
+    sections.push(fold('How you compare', comps.length ? `${comps.length} published distributions` : 'add age and sex in Settings',
+      comps.length ? comps.map((c) => {
+        const box = h('div', { class: 'chart' });
+        requestAnimationFrame(() => C.percentileStrip(box, { percentiles: c.percentiles, value: c.value, valueLabel: c.value_label, better: c.better }));
+        return h('div', { class: 'comparison' },
+          h('div', { class: 'finding-head' }, term(g, c.metric, c.label), h('strong', { text: ` ${c.value_label} · ${c.percentile_label} percentile` }), h('span', { class: 'muted small', text: ` (${c.direction_phrase})` })),
+          box, h('p', { text: c.verdict }), h('p', { class: 'muted small', text: `${c.cohort}. ${c.caveat}${c.extrapolated ? ' The placement is an extrapolation beyond the published range.' : ''}` }),
+          h('p', { class: 'muted small', text: c.source }));
+      }) : h('p', { class: 'muted', text: 'No comparison is possible without your sex (and, for most, your age). Add them under Settings.' })));
+    const f = d.factors;
+    sections.push(fold('What tracks your performance', f ? 'exploratory' : 'needs 20 scored runs',
+      f ? [badge(f.tier), h('p', { class: 'note', text: f.caveat }), h('p', { class: 'muted', text: `Cross-validated R² ${f.cv_r2_mean} ± ${f.cv_r2_std}.` }),
+        table(['Feature', 'Importance', 'Direction'], f.rows.map((r) => [r.feature, String(r.importance), r.coef > 0 ? 'higher is better' : r.coef < 0 ? 'lower is better' : '—']))]
+        : h('p', { class: 'muted', text: 'Not enough scored runs to attribute anything yet.' })));
+    const rt = d.runner_type || {};
+    sections.push(fold('Runner type', rt.confidence || '',
+      h('p', {}, term(g, 'critical_speed', 'Critical speed'), `: ${rt.cs_pace ? rt.cs_pace.label : '—'}`, ' · ', term(g, 'd_prime', 'D′'), `: ${rt.d_prime_m === null || rt.d_prime_m === undefined ? '—' : `${rt.d_prime_m} m`}`),
+      h('p', { text: rt.text || 'Not fitted.' }), badge(rt.confidence)));
+    const form = d.form;
+    if (form) {
+      const box = h('div', { class: 'chart' });
+      requestAnimationFrame(() => C.lineChart(box, { x: 'time', height: 200, yFmt: (v) => String(Math.round(v)), series: [
+        { label: 'Fitness', colour: 'var(--series-1)', fmt: (v) => String(Math.round(v)), points: form.rows.map((r) => ({ x: C.parseDate(r.date), y: r.fitness })) },
+        { label: 'Fatigue', colour: 'var(--series-2)', fmt: (v) => String(Math.round(v)), points: form.rows.map((r) => ({ x: C.parseDate(r.date), y: r.fatigue })) },
+        { label: 'Form', colour: 'var(--series-3)', fmt: (v) => String(Math.round(v)), points: form.rows.map((r) => ({ x: C.parseDate(r.date), y: r.form })) },
+      ] }));
+      const last = form.rows.slice(-12);
+      sections.push(fold('Fitness and fatigue', form.tier, badge(form.tier, form.caveat), h('p', { class: 'note', text: form.caveat }), box,
+        table(['Date', 'Fitness', 'Fatigue', 'Form'], last.map((r) => [r.date, num(0)(r.fitness), num(0)(r.fatigue), num(0)(r.form)]))));
+    }
+    const best = d.best_efforts || [];
+    sections.push(fold('Best efforts', `${best.length}`, best.length ? table(['Distance', 'Time', 'Pace', 'Date'], best.map((b) => [b.distance.label, b.duration ? b.duration.label : '—', b.pace ? b.pace.label : '—', b.date])) : h('p', { class: 'muted', text: 'None yet.' })));
+    const a = d.athlete || {};
+    sections.push(fold('Your profile', '', h('div', { class: 'metrics' },
+      h('div', { class: 'metric' }, term(g, 'hr_max', 'Max heart rate'), h('strong', { text: a.hr_max ? `${a.hr_max} bpm` : '—' })),
+      h('div', { class: 'metric' }, term(g, 'hr_rest', 'Resting heart rate'), h('strong', { text: a.hr_rest ? `${a.hr_rest} bpm` : '—' })),
+      h('div', { class: 'metric' }, term(g, 'vdot', 'VDOT'), h('strong', { text: a.vdot ? String(a.vdot) : '—' })))));
+    const terms = Object.entries(g).sort((x, y) => x[1].name.localeCompare(y[1].name));
+    sections.push(fold('What the terms mean', `${terms.length} terms`, terms.map(([key, t]) => h('div', { class: 'gloss', data: { search: `${t.name} ${t.definition}`.toLowerCase() } },
+      h('h3', {}, t.name, t.unit ? h('span', { class: 'muted small', text: ` (${t.unit})` }) : null, h('span', { class: 'muted small', text: ` — ${t.direction_phrase}` })),
+      h('p', { text: t.definition }),
+      t.improve ? h('p', {}, h('strong', { text: `${t.improve_label}: ` }), t.improve) : null,
+      t.reference ? h('p', { class: 'muted small', text: `Reference: ${t.reference}` }) : null,
+      h('p', { class: 'muted small', text: [t.source, t.improve_source].filter(Boolean).join(' ') }),
+      h('span', { hidden: true, text: key })))));
+    sections.push(fold('Caveats', `${(board.caveats || []).length}`, h('ul', {}, (board.caveats || []).map((c) => h('li', { text: c })))));
+    const apply = () => {
+      const q = state.detailsQuery.trim().toLowerCase();
+      for (const s of sections) {
+        const hit = !q || s.textContent.toLowerCase().includes(q);
+        s.hidden = !hit;
+        if (q && hit) s.open = true;
+      }
+    };
+    search.addEventListener('input', () => { state.detailsQuery = search.value; apply(); });
+    put(panel, h('div', { class: 'toolbar-row' }, search), ...sections);
+    apply();
+  }
+
+  // --- drawing ---------------------------------------------------------------
+
+  function drawRuns() { if (state.panels.runs && state.tab === 'runs') renderRuns(state.panels.runs); }
+  function drawTrends() { if (state.panels.trends && state.tab === 'trends') renderTrends(state.panels.trends); }
+  function drawRace() { if (state.panels.race && state.tab === 'race') renderRace(state.panels.race); }
+
+  /**
+   * Draw every screen.
+   *
+   * @param {object} opts {board, race, params, panels: {today, runs, trends,
+   *   race, details}, actions, refreshing}
+   */
+  function render(opts) {
+    if ('board' in opts) state.board = opts.board;
+    if ('race' in opts) state.race = opts.race;
+    if ('params' in opts) state.params = opts.params;
+    if (opts.actions !== undefined) state.actions = opts.actions;
+    if (opts.panels) state.panels = opts.panels;
+    const p = state.panels;
+    if (p.today) renderToday(p.today);
+    if (p.details) renderDetails(p.details);
+    drawRuns();
+    drawTrends();
+    drawRace();
+  }
+
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { drawRuns(); drawTrends(); drawRace(); }, 150);
+  });
+
+  /** Entry point for an exported file: the payloads are inlined beside us. */
+  function mountExport() {
+    const read = (id) => {
+      const el = document.getElementById(id);
+      try { return el ? JSON.parse(el.textContent) : null; } catch (err) { return null; }
+    };
+    const board = read('payload');
+    const race = read('race-payload');
+    const app = document.getElementById('app');
+    const tabs = [['today', 'Today'], ['runs', 'Runs'], ['trends', 'Trends'], ['race', 'Race'], ['details', 'Details']];
+    const nav = h('nav', { class: 'sidebar' },
+      h('div', { class: 'brand', text: 'not a runner' }),
+      tabs.map(([k, label]) => h('button', { type: 'button', class: 'nav', data: { tab: k }, text: label, on: { click: () => showTab(k) } })),
+      h('p', { class: 'muted small sidebar-foot', text: `Snapshot of ${board ? board.generated_at.replace('T', ' ') : ''}. Data through ${board ? board.data_through : ''}.` }));
+    const panels = {};
+    const main = h('main', { class: 'content' });
+    for (const [k] of tabs) { panels[k] = h('div', { class: 'panel', id: `panel-${k}` }); put(main, panels[k]); }
+    app.className = 'shell';
+    put(app, nav, h('div', { class: 'main' }, h('header', { class: 'toolbar' }, h('h1', { class: 'toolbar-title', text: 'not a runner' })), main));
+    render({ board, race, params: race ? race.inputs : null, panels, actions: null });
+    showTab('today');
+  }
+
+  root.NAR = { render, showTab, mountExport, openRun, state };
+})(window);

@@ -1,96 +1,91 @@
-# not-a-runner
+# not a runner
 
-One installable distribution, three packages:
+A Mac app that reads your Garmin running history and tells you what to run
+this week.
 
-| Package | Command | What it does |
-|---------|---------|--------------|
-| `runner_app` | `not-a-runner` | **The app.** A private, local-first front end for the other two: one page that syncs, analyses, projects a race and opens the reports. It listens on `127.0.0.1` only — nothing is uploaded, and your Garmin password goes to your operating system's keychain rather than a file. Start here unless you like flags. |
-| `garmin_export` | `garmin-export` | Pulls your Garmin Connect history into clean, stable-schema CSVs. Re-runnable and incremental: the first run backfills history, later runs fetch only what's new. |
-| `running_analysis` | `running-analysis` | Reads those CSVs and produces a training-analysis report that opens with the week to run — a build/hold/ease stance, volume and intensity targets, the session menu in your own pace zones and the next run — then the evidence for it: ranked insights with actions, athlete profile and zones, a calibrated per-run performance index, training load, progression, factor attribution, comparisons against published population distributions, and charts. It writes a standalone `report.html` plus a plain-text `report.md` twin. A second subcommand, `race`, projects a finish time for a race you have on the calendar and builds the training block to it. |
+Press **Sync** and it pulls your runs, heart rate, sleep and recovery data
+from Garmin Connect, then rebuilds its dashboards on its own:
 
-## Setup
+- **Today**: whether to build, hold or ease off this week, and why; the week
+  laid out on the days you actually run; the next run with its pace; at most
+  three things to change; and what each recent run said.
+- **Runs**: every run, with its pace and heart-rate trace drawn against your
+  own training zones, and a comparison with your other runs of the same kind.
+- **Trends**: weekly volume and intensity, fitness, training load and
+  recovery, on one linked timeline.
+- **Race**: name a race and it predicts your time with a range, builds the
+  training block to it week by week, and shows why the prediction differs
+  from what a pace calculator would say. The race is re-projected after every
+  sync.
+- **Details**: every finding, how you compare with published norms for your
+  age and sex, and a glossary for every number on screen.
 
-The project is managed with [uv](https://docs.astral.sh/uv/). Install it first
-(`brew install uv`, or `curl -LsSf https://astral.sh/uv/install.sh | sh`), then
-from a checkout:
+Every threshold is a published value with a citation. Where the evidence is
+thin, the app says so on the number rather than hiding it. See
+`docs/superpowers/specs/` for the reasoning and sources.
 
-```bash
-uv sync --extra app       # creates .venv/ (Python 3.14) and installs everything
-```
+## Privacy
 
-`uv sync` installs the pinned dependencies from `uv.lock` plus the project
-itself in editable mode, and fetches Python 3.14 if you don't have it. All three
-console scripts land in `.venv/bin/`.
+The app runs entirely on your Mac. It listens on `127.0.0.1` only, so nothing
+on your network or the internet can reach it, and it uploads nothing. It has
+no analytics, no tracking and no account with us. Your Garmin password is kept
+in the macOS keychain, never in a file. Your runs, heart rate, sleep and GPS
+traces stay in a folder you choose. The local server also checks a per-launch
+session key, the `Host` header and a request header, and serves a strict
+content-security policy, so a web page you have open cannot drive it.
 
-`--extra app` adds the app's own dependencies (`fastapi`, `uvicorn`,
-`keyring`). Leave it off if you only want the two command-line tools and would
-rather not install a web server — but the test suite needs it.
+The app is local by design. Garmin has no consumer OAuth: signing in takes
+your e-mail, password and an MFA code. A hosted copy would hold other people's
+Garmin passwords along with special-category health data, including GPS
+traces that reveal a home address. So there is no hosted mode and no "share"
+button. Settings lets you export the dashboards as one offline HTML file,
+download all your data as a zip, and erase everything the app stores.
 
-If you use the command-line tools rather than the app, put your credentials in a
-`.env` file (`cp .env.example .env`, then edit). The app doesn't need one: it
-asks for the password once and stores it in your OS keychain.
+## Running it
 
-Add or change dependencies with `uv add <pkg>` / `uv add --optional app <pkg>` /
-`uv add --dev <pkg>` — never by hand-editing `uv.lock`.
-
-To install it as a tool rather than work on it:
-
-```bash
-uv tool install .                 # from a checkout
-uv tool install not-a-runner      # from a built wheel or an index
-```
-
-## Run
-
-`uv run` executes inside the project environment, syncing it first if it's stale:
-
-```bash
-uv run not-a-runner              # open the app — everything below, with buttons
-
-uv run garmin-export pull        # export your Garmin history to CSVs
-uv run running-analysis analyze  # build the training report from those CSVs
-
-# and, if you have a race on the calendar:
-uv run running-analysis race --race-date 2026-12-13 --race-distance half
-```
-
-The packages also run as modules (`uv run python -m garmin_export pull`,
-`uv run python -m running_analysis analyze`), and the console scripts work
-straight off the venv if you'd rather skip `uv run`:
-`.venv/bin/garmin-export pull`.
-
-- **First run:** logs into Garmin Connect (enter the MFA code when prompted) and
-  pulls your history. The session token is cached under `~/.garmin_export/`, so
-  you enter the MFA code only once.
-- **Later runs:** reuse the cached session and fetch only new activities and
-  wellness days.
-
-## The app
+You need macOS, [uv](https://docs.astral.sh/uv/) and Python 3.14.
 
 ```bash
+git clone <this repository>
+cd not-a-runner
+uv sync
 uv run not-a-runner
 ```
 
-It prints an address and opens your browser at it:
+This opens the app in its own window. The first time, enter your Garmin
+e-mail and password, your age and sex (these set your heart-rate zones and
+the norms you are compared with), then press **Sync**. The first sync fetches
+your whole history and can take a while.
 
+On another platform, or for development, `uv run not-a-runner --browser`
+serves the same page in your default browser.
+
+### Building a Mac app (optional)
+
+```bash
+./scripts/build_mac_app.sh
 ```
-not a runner is running on this machine only.
-  http://127.0.0.1:8765/?token=EXAMPLE-one-off-key-regenerated-every-start
-The address carries a one-off key; it changes every time you start.
-Press Ctrl-C to stop.
-```
 
-Five tabs: **Dashboard** (what you have, and the two buttons that sync it and
-read it), **Race** (the race form, including periods you already know you'll be
-away), **Files** (every CSV the analysis wrote), **Settings** (age, sex, data
-directory, Garmin sign-in) and **Privacy** (where your data goes, a zip of all
-of it, and a button that erases the lot).
+This builds `dist/Not a Runner.app` on your own machine with PyInstaller.
+Because you built it yourself, macOS opens it without a Gatekeeper warning.
+The bundle is unsigned and not notarised, and it has no auto-update. Rebuild
+it after you pull new code.
 
-Flags: `--port` (default 8765; the next free one is used if that's busy),
-`--no-browser` to print the address instead of opening it, and `--host`, which
-accepts loopback addresses and refuses anything else.
+## Caveats
 
-### Why it's an app you run, not a website you visit
+- **This uses an unofficial Garmin client.** Sign-in goes through the
+  community [`garminconnect`](https://github.com/cyberjunky/python-garminconnect)
+  library, not a Garmin API. It may break whenever Garmin changes its sign-in.
+  Using it may also fall outside Garmin's terms of use, so read them and decide
+  for yourself.
+- **This is not medical advice.** The training guidance comes from published
+  sports-science models and your own data. It is no substitute for a coach or
+  a doctor, especially if you are injured, ill or new to running.
+- The Garmin export's field mapping has not yet been checked against every
+  device. Fields that are still provisional are listed in the caveats the app
+  shows.
+
+## Why it's an app you run, not a website you visit
 
 Garmin Connect has no way to authorise a third party — no OAuth, no scoped
 token you could grant and revoke. `garminconnect` signs in the way a browser
@@ -107,7 +102,8 @@ writes to your disk.
 What that means concretely:
 
 - **It listens on the loopback interface only.** Nothing outside your machine
-  can reach it. Passing a routable `--host` is refused rather than obeyed.
+  can reach it. Passing a routable `--host` is refused rather than obeyed. The native window
+  is a view onto that same loopback server, not a way around it.
 - **The address carries a one-off key**, regenerated every start, which moves
   into a `HttpOnly`, `SameSite=strict` cookie and out of the address bar. Other
   programs on your machine can't drive the app just by guessing the port.
@@ -124,38 +120,62 @@ What that means concretely:
   session token is cached in `~/.garmin_export/`, so the password is read as
   rarely as possible.
 - **You can take it all with you, or destroy it.** "Download everything" is a
-  zip of the export and every report. "Erase all local data" deletes the
-  export, the reports, the sync watermarks, the cached Garmin tokens and — if
-  you tick the box — the keychain entry. There's no copy anywhere else, because
-  there's nowhere else.
+  zip of the export and the dashboards. "Erase" deletes the export, the
+  dashboards, the saved race, the sync watermarks, the cached Garmin tokens
+  and — if you tick the box — the keychain entry. There's no copy anywhere
+  else, because there's nowhere else.
+- **An exported dashboard carries no key.** "Export dashboards as HTML" writes
+  one offline file built from the same drawing code, with the data inlined;
+  the script that holds the session key is never part of it.
 
-The app stores its settings in `~/.not-a-runner/` (or `$NOT_A_RUNNER_HOME`).
+The app stores its settings and your saved race in `~/.not-a-runner/` (or
+`$NOT_A_RUNNER_HOME`).
 The data directory is configurable; in a checkout that already has `data/`, it
 adopts it, so the app and the command-line tools read the same history.
 
-### `analyze` — the training report
+## Command-line tools
+
+The app drives two packages that also work on their own, and write the same
+files the app reads:
+
+```bash
+uv run garmin-export pull         # Garmin Connect → CSVs in data/
+uv run running-analysis analyze   # CSVs → data/analysis/dashboard.json
+uv run running-analysis race --race-date 2027-04-11 --race-distance half
+```
+
+For the command-line export, put your credentials in a `.env` file
+(`cp .env.example .env`, then edit). The app doesn't need one.
+
+- **First run:** logs into Garmin Connect (enter the MFA code when prompted) and
+  pulls your history. The session token is cached under `~/.garmin_export/`, so
+  you enter the MFA code only once.
+- **Later runs:** reuse the cached session and fetch only new activities and
+  wellness days.
+
+### `analyze` — the dashboard
 
 `analyze` accepts:
 
 | Flag | Default | Purpose |
 |------|---------|---------|
 | `--data-dir` | `data` | Where the export CSVs live |
-| `--out-dir` | `data/analysis` | Where the report and companion CSVs are written |
+| `--out-dir` | `data/analysis` | Where `dashboard.json` is written |
 | `--age` | unset | Age in years (20-79); unlocks the age-banded reference distributions |
 | `--sex` | `M` | Selects the TRIMP coefficients and the sex-specific reference distributions |
 
 `--age` and `--sex` aren't in the Garmin export, so without them the "How you
-compare" section renders an empty state naming the flags, and the report adds a
-caveat saying which half is missing. `--sex` alone still gets you the resting-HR
+compare" section is empty and the dashboard adds a caveat saying which half is
+missing. `--sex` alone still gets you the resting-HR
 comparison, which is sex-specific only.
 
 ### `race` — project a race and build the block to it
 
 ```bash
 uv run running-analysis race \
-  --race-date 2026-12-13 --race-distance half \
+  --race-date 2027-04-11 --race-distance half \
   --goal-time 1:35:00 \
-  --unavailable 2026-11-10:2026-11-24 2026-12-24:2027-01-02:0.4 \
+  --unavailable 2027-02-10:2027-02-24 2027-03-01:2027-03-07:0.4 \
   --age 34 --sex F
 ```
 
@@ -168,19 +188,19 @@ uv run running-analysis race \
 | `--unavailable` | none | `START[:END][:RETAINED]` — a stretch you won't be training normally. Takes several at once, and is repeatable. `RETAINED` is the fraction of normal volume you'll still run (`0` by default, a complete break) |
 | `--race-temp-c` | unset | Expected race-day temperature. Without it the prediction is stated as temperate |
 | `--data-dir` | `data` | Where the export CSVs live |
-| `--out-dir` | `data/analysis` | Where the race report is written |
+| `--out-dir` | `data/analysis` | Where `race_dashboard.json` is written |
 | `--age` / `--sex` | unset / `M` | As for `analyze` |
 
 `--unavailable` takes a single date, a range, or a range with a retained
-fraction — so `--unavailable 2026-12-24:2027-01-02:0.4` means "over Christmas
-I'll manage about 40% of normal volume".
+fraction — so `--unavailable 2027-03-01:2027-03-07:0.4` means "that week I'll manage
+about 40% of normal volume".
 
 Declare as many periods as you need, either after one flag or across repeated
 ones — these are the same block:
 
 ```bash
---unavailable 2026-10-12:2026-10-18 2026-11-23:2026-11-29:0.5
---unavailable 2026-10-12:2026-10-18 --unavailable 2026-11-23:2026-11-29:0.5
+--unavailable 2027-01-12:2027-01-18 2027-02-23:2027-03-01:0.5
+--unavailable 2027-01-12:2027-01-18 --unavailable 2027-02-23:2027-03-01:0.5
 ```
 
 The block reflows around every window, the week after each one is capped rather
@@ -194,9 +214,10 @@ week keeps a session menu at its reduced volume (held to one quality session),
 and it is charged only the days you are not running rather than a full week of
 detraining. A complete break gets no sessions and the full cost.
 
-`race` writes only its own four files — `race_report.html`, `race_report.md`
-and two companion CSVs. `analyze`'s output is left exactly as it was, so a
-runner with no race on the calendar sees nothing new.
+`race` writes only `race_dashboard.json`; `analyze`'s output is left exactly as
+it was. In the app the same inputs are a form on the Race screen (days away can
+also be dragged onto the block), the race is saved, and every sync re-projects
+it.
 
 ## Export output (under `data/`)
 
@@ -214,30 +235,11 @@ stable across runs and loads cleanly into pandas.
 
 | File | Contents |
 |------|----------|
-| `report.html` | **The report to read.** Self-contained, and ordered the way you need it: the week to run, the numbers that decided it, the findings that ask for a change, your recent runs read in plain language, and the paces to run them at — then, folded away, performance/load/intensity charts (inline SVG, light + dark), how you compare to published distributions (each with its favourable direction and what moves it), factor rankings, a glossary of every term, and caveats |
-| `report.md` | The plain-text twin — the same content and order as pipe tables, linking to the HTML |
-| `run_detail.csv` | One row per run: GAP, performance index, TRIMP, efficiency factor, decoupling, HR drift, pacing strategy, seconds in each HR zone |
-| `weekly_summary.csv` | Per week: runs, distance, time, TRIMP, and intensity mix |
-| `factor_importances.csv` | Per-feature elastic-net coefficient and permutation importance |
-| `progression_perf_trend.csv` | Per-run performance index over time, with a 5-run rolling mean |
-| `progression_pace_duration_curve.csv` | Best speed at each standard distance (1k, 3k, 5k, 10k, HM, M) |
-| `training_load_daily_load.csv` | Daily TRIMP, calendar-dense (rest days are zeros) |
-| `training_load_acwr.csv` | EWMA acute and chronic load, and their ratio |
-| `training_load_fitness_fatigue.csv` | Banister fitness, fatigue, and modelled performance |
-| `perf_trend.png` | Performance index over time (used by the markdown report) |
+| `dashboard.json` | Everything the Today, Runs, Trends and Details screens show: the week (stance, targets, schedule, next run, changes), every run read in plain language with a pace/HR trace for the recent ones, the trend series, the comparisons, findings, glossary and caveats. Every value is carried raw and as a formatted label, so the page never formats a number |
+| `race_dashboard.json` | Written by `race`: the predicted time with its range and tier, the week-by-week block and projection, the five models with how far each reached (or why it could not be used), the "why this is not the calculator time" steps, the goal assessment and the caveats |
 
-Written by `race` only, alongside the above:
-
-| File | Contents |
-|------|----------|
-| `race_report.html` | **The race report.** Predicted finish time with its range, why it is not the time a VDOT calculator gives — your endurance index against the one the tables assume, your measured durability, and what your volume and longest run support — whether your goal is on and what would change it, the week-by-week route to race day with a projection fan chart — then, folded away, the block week by week with paces, the five models behind the prediction with how far each had to extrapolate, the glossary and the caveats |
-| `race_report.md` | The plain-text twin |
-| `race_projection.csv` | Per week: phase, volume, easy/quality split, planned TRIMP, projected fitness with its band, and the predicted time with its range |
-| `race_block.csv` | Per week: every session, how many, and what to run it at |
-
-`report.html` makes no external requests — the CSS and every chart are inline,
-so it opens straight off disk and can be mailed as a single file. Every chart
-has a table twin: no value is reachable only by hovering.
+Both carry a `schema_version`; the app rebuilds a payload whose version, day or
+inputs no longer match, so neither ever needs deleting by hand.
 
 ### What the analysis computes
 
@@ -267,16 +269,19 @@ Every metric is a published method, and every constant is a cited default in
 | Race time | Ensemble of Daniels–Gilbert VDOT, an individualised Riegel exponent, critical speed, and Tanda 2011 for the marathon | Combined by confidence; disagreement between them widens the reported range |
 | Taper | Bosquet 2007 meta-analysis | Two weeks, volume down 41–60%, intensity and frequency unchanged |
 
-The report leads with a plan rather than a dashboard. `plan.py` collapses the
+The Today screen leads with a plan rather than the measurements. `plan.py` collapses the
 metrics into one decision for the coming week — whether to build, hold or ease
 off and why, a volume target and its 80/20 easy/quality split, a session menu
 sized from how often you actually run and priced in your own pace zones, the
 single next run, and the changes your recent runs asked for. It measures
 nothing new and invents nothing: a stance the numbers can't decide is `hold`, a
 week with no complete history gets no target, and sessions print without paces
-rather than fabricating zones. Everything after it is the evidence for it.
+rather than fabricating zones. It also lays the week onto days: the ones you
+usually run (or the ones you choose in Settings), the long run on your biggest
+day, and never two hard days in a row. Everything after it is the evidence
+for it.
 
-Everything the report prints in numbers, it also explains in words. The
+Everything the dashboard shows in numbers, it also explains in words. The
 insights layer turns the metrics into ranked findings — each with a title, a
 detail, an action, a status tier (`good` / `warning` / `critical` / `neutral`)
 and a confidence — covering form, ACWR, performance trend, volume, intensity
@@ -284,7 +289,7 @@ distribution, easy-pace discipline, durability, efficiency, pacing, heat
 response, resting HR, runner type and the factor ranking. A finding the data
 can't support is omitted rather than softened.
 
-Every metric the report prints also has a glossary entry: units, a hover gloss
+Every metric on screen also has a glossary entry: units, a hover gloss
 at the point of use, a full definition, which way is the better way for the
 number to move, what actually moves it, the published reference range where the
 literature has one, and a citation. `reference` being absent means the
@@ -312,16 +317,16 @@ for the marathon — Tanda's regression on training volume and pace. They're
 combined by how confident each is, and how much they disagree widens the
 reported range. A model asked to reach a long way past the effort it stands on
 is trusted less than one that isn't, and each says how far it reached. Every
-model that couldn't be used says why, in the report, rather than quietly
+model that couldn't be used says why, on screen, rather than quietly
 vanishing.
 
-Then the report answers the question a calculator can't: **why this is not the
+Then the Race screen answers the question a calculator can't: **why this is not the
 time the calculator gave you.** A VDOT table is a one-parameter model — one
 number fixes your predicted time at every distance, through a fall-off with
 duration that is a population average. The published spread in that fall-off is
 wide (−4.07 to −9.96 %MAS per e-fold of duration, mean −6.40), and over the
 distance from a seven-minute effort to a half marathon it is worth around 9% of
-race pace. So the report fits *your* fall-off to *your* best-effort curve,
+race pace. So the app fits *your* fall-off to *your* best-effort curve,
 controlling for how hard each of those efforts was run, and says where it puts
 you against the table's assumption.
 
@@ -333,7 +338,7 @@ typical is priced in, because the race-fitted models already contain the typical
 decline. **Readiness** prices weekly volume and longest run against the
 distance, because training volume predicts race time over and above any
 pace-based model. Both are reported with their components and their arithmetic,
-never as a single unexplained adjustment, and the report says plainly that the
+never as a single unexplained adjustment, and the app says plainly that the
 coefficients converting them into race pace are its own model rather than a
 fitted one.
 
@@ -345,14 +350,14 @@ decoupling, performance index and TRIMP kept one click away rather than in
 front of you. A run whose stream can't support the reading says so instead of
 receiving a verdict.
 
-Implemented and tested but not yet wired into either report: per-lap split
+Implemented and tested but not yet wired into either dashboard: per-lap split
 analysis (`load_splits`) and the per-sample grade-adjustment series
 (`gap.gap_series`, `gap.grade_adjust_factor`). Splits are exported but nothing
 reads them yet.
 
 ### Confidence tiers — read these before acting on the numbers
 
-The report ends with a caveats section, and the contested metrics carry their
+The dashboards carry a caveats section, and the contested metrics carry their
 tier alongside the data:
 
 - **Factor attribution is predictive, not causal.** The sample is small and
@@ -389,11 +394,11 @@ tier alongside the data:
   the published average is all you get, in which case the endurance-corrected
   model reports itself unavailable rather than repeating Daniels' answer under a
   different name.
-- **Durability and readiness are this report's own model.** The magnitudes they
+- **Durability and readiness are this app's own model.** The magnitudes they
   are sized against are published — Zanini 2025 and Nuuttila 2024 for the
   late-race decline, van Poppel et al. and Vickers & Vertosick 2016 for volume —
   but the coefficients turning them into a percentage of race pace are a
-  modelling choice, not a fitted one. The report says so every time it prints
+  modelling choice, not a fitted one. The app says so every time it shows
   them, and the total is capped at 12% either way.
 - **Durability is not measured without long runs.** Fewer than three runs of an
   hour or more with a usable decoupling reading and no durability adjustment is
@@ -403,8 +408,8 @@ tier alongside the data:
   profile isn't in the export and isn't modelled; `--race-temp-c` adjusts for
   heat if you know it.
 - **Predictions are only as good as your hardest effort.** Every model needs
-  something maximal to anchor on. Without one the report says so explicitly and
-  the range widens — a time trial or a race makes every number here firmer.
+  something maximal to anchor on. Without one the app says so explicitly and
+  the range widens — a time trial or a race makes every number firmer.
 - `temperature_c`, `avg_stride_length_cm` and `split_type` are provisional
   export fields, not yet validated against a real account — and `temperature_c`
   now feeds the fitness estimate and the race-day adjustment as well as the
@@ -412,7 +417,7 @@ tier alongside the data:
 
 Metrics degrade rather than guess: a treadmill run with no altitude, a run with
 no HR, or a profile with no observable HRmax yields `None` and that run is
-skipped, instead of a fabricated number propagating through the report.
+skipped, instead of a fabricated number propagating through the dashboard.
 
 ## Incremental behavior
 
@@ -426,7 +431,10 @@ skipped, instead of a fabricated number propagating through the report.
   are skipped if already present.
 
 Analysis, by contrast, is stateless: both `analyze` and `race` re-read
-everything and rewrite their own outputs on each run.
+everything and rewrite their own payload on each run. In the app, a sync is
+one job — pull, rebuild the dashboard, re-project the saved race — and if the
+pull fails part-way the dashboards are still rebuilt from what is on disk.
+The app keeps its own watermarks in `~/.not-a-runner/sync_state.json`.
 
 ## Rate limiting & errors
 
@@ -453,9 +461,9 @@ earlier version that truncated long runs, delete the affected files under
 
 The analysis pipeline is resilient the same way: training load, runner typing
 and factor attribution each fail independently, are logged and counted, and the
-report is still written. `analyze` prints
+dashboard is still written. `analyze` prints
 `N runs, M scored, K errors` when it finishes; `race` prints
-`N runs read, W weeks planned, K errors`, and writes a report naming the reason
+`N runs read, W weeks planned, K errors`, and writes a dashboard naming the reason
 even when it can't project at all — a race in the past, or no heart-rate
 reserve to derive fitness from.
 
@@ -464,7 +472,9 @@ reserve to derive fitness from.
 ```
 src/garmin_export/      # export pipeline  -> garmin-export
 src/running_analysis/   # analysis layer   -> running-analysis
-src/runner_app/         # the local app    -> not-a-runner
+src/runner_app/         # the Mac app      -> not-a-runner
+src/runner_app/web/     # the page: index.html, app.css, charts.js, render.js, app.js
+scripts/                # build_mac_app.sh (optional, local-only bundle)
 tests/                  # mirrors garmin_export
 tests/analysis/         # mirrors running_analysis
 tests/app/              # mirrors runner_app
@@ -474,16 +484,17 @@ docs/superpowers/       # design specs and implementation plans
 The two CLI packages share no code — `running_analysis` reads the CSVs rather
 than importing `garmin_export`, so the CSV schema is the only interface between
 them. `runner_app` sits on top and calls both, but only through their public
-orchestration functions: it decides nothing, so the reports it writes are
-identical to the ones the commands write.
+orchestration functions: it decides nothing, so the dashboards it shows are
+the ones the commands write.
 
 ## Development
 
 ```bash
-uv run pytest -q            # test suite (736: 36 export + 610 analysis + 90 app)
-uv run ruff format .        # format
-uv run ruff check .         # lint
-uv build                    # build sdist + wheel into dist/
+uv sync                                      # the app's dependencies are base dependencies now
+uv run pytest -q -W error::FutureWarning     # the whole suite
+uv run ruff format .                         # format
+uv run ruff check .                          # lint
+uv build                                     # sdist + wheel into dist/
 ```
 
 Verify a packaging change against the built wheel in a throwaway environment,
@@ -491,5 +502,11 @@ not just with `uv sync`:
 
 ```bash
 uv build
-uv run --isolated --no-project --with dist/not_a_runner-*.whl garmin-export --help
+uv run --isolated --no-project --with dist/not_a_runner-*.whl not-a-runner --help
 ```
+
+`CLAUDE.md` describes the module layout and the conventions the code follows.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).

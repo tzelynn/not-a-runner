@@ -1,4 +1,4 @@
-"""Start the local app and open it, or explain why it will not start.
+"""Start the local app in its window, or explain why it will not start.
 
 The launcher is deliberately small and deliberately strict: it refuses to bind
 anywhere but the loopback interface. That refusal is the single most important
@@ -69,9 +69,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog='not-a-runner',
         description=(
-            'Open the local app for exporting and reading your Garmin running '
-            'history. It listens on the loopback interface only; nothing is '
-            'uploaded anywhere.'
+            'Open the app for syncing and reading your Garmin running history. '
+            'It listens on the loopback interface only; nothing is uploaded '
+            'anywhere.'
         ),
     )
     parser.add_argument(
@@ -87,15 +87,21 @@ def build_parser() -> argparse.ArgumentParser:
         help='Loopback address to bind. Anything routable is refused.',
     )
     parser.add_argument(
+        '--browser',
+        action='store_true',
+        help='Open the app in your default browser instead of its own window '
+        '(for development, and for platforms without a native window).',
+    )
+    parser.add_argument(
         '--no-browser',
         action='store_true',
-        help='Print the address instead of opening it.',
+        help='Serve and print the address only: no window, no browser.',
     )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Start the server and open the browser at it.
+    """Start the server and open the window (or the browser) at it.
 
     Args:
         argv: Argument list to parse. ``None`` reads ``sys.argv[1:]``.
@@ -121,6 +127,21 @@ def main(argv: list[str] | None = None) -> int:
     app = create_app()
     port = free_port(args.host, args.port)
     url = f'http://{args.host}:{port}/?token={app.state.token}'
+
+    if not (args.browser or args.no_browser):
+        try:
+            from runner_app import window
+        except ImportError:  # pragma: no cover - pywebview is a base dependency
+            window = None
+        if window is not None:
+            try:
+                window.run(app, args.host, port, url)
+                return 0
+            except ImportError:
+                print(
+                    'No native window is available here; opening your browser instead.',
+                    flush=True,
+                )
 
     # Flushed explicitly: when the launcher's output is piped rather than
     # attached to a terminal, the address would otherwise sit in the buffer
