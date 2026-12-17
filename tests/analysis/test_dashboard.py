@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from running_analysis import cli, dashboard
+from running_analysis import block, cli, dashboard
 from running_analysis.config import DEFAULTS
 from tests.analysis.test_race_cli import TODAY, _make_data
 
@@ -52,11 +52,70 @@ def _main_screen_text(p):
     for run in p['recent_runs']:
         texts += [run['verdict'], run['summary'], run['advice']]
     texts += [chip['summary'] for chip in p['stand']]
+    texts.append(week['volume']['easy_share']['text'])
+    texts.append(week['month']['summary'])
+    for ahead in week['month']['weeks']:
+        texts += ahead['schedule_notes']
+    reading = p['trends']['recovery_reading']
+    texts += [reading['title'], reading['action']]
+    texts += [signal['text'] for signal in reading['signals']]
     return [t for t in texts if t]
 
 
 def _sentences(text):
     return [s for s in re.split(r'(?<=[.!?])\s+', text.strip()) if s]
+
+
+@pytest.fixture(scope='module')
+def race_payloads(tmp_path_factory):
+    """The dashboard at each stage of a block: base, peak, taper, race week."""
+    tmp = tmp_path_factory.mktemp('race-dash')
+    _make_data(tmp / 'data')
+    today = dt.date.fromisoformat(TODAY)
+    return {
+        weeks: cli.run_analysis(
+            tmp / 'data',
+            tmp / 'out',
+            today=TODAY,
+            logger=lambda *a: None,
+            race=block.RaceTarget(
+                today + dt.timedelta(weeks=weeks), 21097.5, 'half marathon'
+            ),
+            race_inputs={'distance': 'half'},
+        )
+        for weeks in (14, 4, 1, 0)
+    }
+
+
+def test_a_race_puts_a_countdown_and_its_block_on_the_dashboard(race_payloads):
+    for weeks, p in race_payloads.items():
+        assert p['race']['days'] == 7 * weeks
+        assert sum(x['weeks'] for x in p['race']['phases']) == weeks + 1
+        assert p['race_inputs'] == {'distance': 'half'}
+        assert len(p['week']['month']['weeks']) == min(weeks, 4)
+        assert p['summary']['errors'] == 0
+    assert race_payloads[0]['race']['days_label'] == 'Today'
+    assert race_payloads[14]['week']['headline'] != race_payloads[0]['week']['headline']
+
+
+def test_the_race_wording_obeys_the_copy_rules(race_payloads):
+    for p in race_payloads.values():
+        for text in _main_screen_text(p):
+            for sentence in _sentences(text):
+                assert len(sentence.split()) <= DEFAULTS.dashboard_max_words, sentence
+            for word in dashboard.BANNED_JARGON:
+                assert not re.search(rf'(?<![\w]){re.escape(word)}(?![\w])', text), text
+
+
+def test_no_race_means_no_countdown_but_still_a_month(payload):
+    assert payload['race'] is None
+    assert len(payload['week']['month']['weeks']) == DEFAULTS.plan_month_weeks
+
+
+def test_the_recovery_chip_and_chart_tell_one_story(payload):
+    chip = next(c for c in payload['stand'] if c['key'] == 'recovery')
+    reading = payload['trends']['recovery_reading']
+    assert (chip['state'], chip['tier']) == (reading['state'], reading['tier'])
 
 
 def test_the_payload_has_every_section(payload):

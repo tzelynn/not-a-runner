@@ -96,6 +96,36 @@ def test_a_locked_keychain_is_reported_not_swallowed(monkeypatch):
         credentials.store('runner@example.com', 'hunter2')
 
 
+def test_the_status_never_reads_the_password_on_macos(monkeypatch):
+    # Reading it is what raises the "confidential information" dialog, and the
+    # page asks for the status every time it opens.
+    backend = type('Keyring', (), {'__module__': 'keyring.backends.macOS'})()
+
+    class Locked(FakeKeyring):
+        def get_keyring(self):
+            return backend
+
+        def get_password(self, service, username):
+            raise AssertionError('the status read a secret')
+
+    asked = []
+
+    def run(args, **kwargs):
+        asked.append(args)
+        return type('Done', (), {'returncode': 0})()
+
+    monkeypatch.setattr(credentials, '_keyring', Locked)
+    monkeypatch.setattr(credentials.subprocess, 'run', run)
+    assert credentials.status('a@b.test') == (credentials.KEYCHAIN, 'a@b.test')
+    # attributes only: -g or -w would decrypt the entry and prompt
+    assert not {'-g', '-w'} & set(asked[0])
+
+
+def test_a_known_email_saves_the_second_keychain_read(fake):
+    fake.store[(credentials.SERVICE, 'a@b.test')] = 'pw'
+    assert credentials.load('a@b.test').password == 'pw'
+
+
 def test_half_a_pair_is_refused(fake):
     with pytest.raises(RuntimeError, match='required'):
         credentials.store('runner@example.com', '')

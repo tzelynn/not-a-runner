@@ -14,6 +14,7 @@ import pytest
 
 from runner_app import security, tasks
 from running_analysis import cli as analysis_cli
+from running_analysis.block import RaceTarget
 from tests.analysis.test_race_cli import RACE, TODAY, _make_data
 
 PAGE = tasks.web_file('index.html')
@@ -162,7 +163,11 @@ def payloads(tmp_path_factory):
     tmp = tmp_path_factory.mktemp('contract')
     _make_data(tmp / 'data')
     board = analysis_cli.run_analysis(
-        tmp / 'data', tmp / 'out', today=TODAY, logger=lambda *a: None
+        tmp / 'data',
+        tmp / 'out',
+        today=TODAY,
+        logger=lambda *a: None,
+        race=RaceTarget(dt.date.fromisoformat(RACE), 21097.5, 'half marathon'),
     )
     race = analysis_cli.run_race(
         tmp / 'data',
@@ -220,6 +225,9 @@ def test_every_payload_field_the_renderer_reads_is_written(payloads):
         'trends.weekly',
         'trends.fitness',
         'trends.recovery',
+        'trends.recovery_reading.signals',
+        'week.month.weeks',
+        'race.phases',
         'trends.zones.pace',
         'details.insights',
         'details.comparisons',

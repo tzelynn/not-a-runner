@@ -31,12 +31,13 @@ from . import endurance as endurance_mod
 from . import formatting as fmt
 from . import glossary, norms
 from . import insights as insights_mod
+from . import recovery as recovery_mod
 from .config import DEFAULTS, AnalysisConfig
 from .insights import CRITICAL, GOOD, NEUTRAL, WARNING
 
 #: Bumped whenever the payload's shape changes, so a file written by an older
 #: build is detected and rebuilt rather than mis-rendered.
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 #: Technical labels that never appear in main-screen text. The idea is said in
 #: words there; the name lives in the hover gloss and in Details.
@@ -272,6 +273,30 @@ def _this_week(detail: pd.DataFrame, today: dt.date) -> pd.DataFrame:
     return detail[(times >= monday) & (times < end)]
 
 
+def _easy_share(plan, week_runs: pd.DataFrame, cfg: AnalysisConfig) -> dict:
+    """How easy the week should be, and how easy it has been, in words."""
+    target = cfg.easy_share_target
+    if plan.volume_km and plan.easy_km is not None:
+        target = plan.easy_km / plan.volume_km
+    done = _done_easy_share(week_runs)
+    if done is None:
+        tier = NEUTRAL
+        text = 'Nothing run yet this week.'
+    elif done >= target - 0.02:
+        tier = GOOD
+        text = f'{done * 100:.0f}% easy so far: on target.'
+    else:
+        tier = WARNING
+        text = f'{done * 100:.0f}% easy so far: run the next ones slower.'
+    return {
+        'target': round(target, 3),
+        'target_label': f'{target * 100:.0f}%',
+        'done': done,
+        'tier': tier,
+        'text': text,
+    }
+
+
 def _done_easy_share(week_runs: pd.DataFrame) -> float | None:
     shares = insights_mod.intensity_shares(week_runs) if not week_runs.empty else {}
     return _round(shares.get('easy'), 3) if shares else None
@@ -280,6 +305,7 @@ def _done_easy_share(week_runs: pd.DataFrame) -> float | None:
 def _schedule(schedule, detail, reads_by_id, today: dt.date, terms) -> list[dict]:
     if schedule is None or not schedule.days:
         return []
+    # the weeks ahead pass no runs: none can have been run yet
     week_runs = _this_week(detail, today)
     by_day: dict[str, list] = {}
     if not week_runs.empty:
@@ -357,8 +383,7 @@ def _week(results: dict, cfg: AnalysisConfig, terms: _Terms) -> dict | None:
             'done': _km(done_km),
             'easy': _km(plan.easy_km, 0),
             'quality': _km(plan.quality_km, 0),
-            'easy_target_share': cfg.easy_share_target,
-            'done_easy_share': _done_easy_share(week_runs),
+            'easy_share': _easy_share(plan, week_runs, cfg),
             'week_start': (today - dt.timedelta(days=today.weekday())).isoformat(),
         },
         'next_run': {
@@ -376,7 +401,76 @@ def _week(results: dict, cfg: AnalysisConfig, terms: _Terms) -> dict | None:
             'notes': schedule.notes if schedule else [],
         },
         'schedule': _schedule(schedule, detail, reads_by_id, today, terms),
+        'month': _month(results, terms),
         'changes': _changes(plan, results.get('insights') or [], reads, cfg),
+    }
+
+
+def _day_label(day: dt.date) -> str:
+    return f'{day.day} {day:%b}'
+
+
+_PHASE_LABELS = {'base': 'Base', 'build': 'Build', 'peak': 'Peak', 'taper': 'Taper'}
+
+
+def _month(results: dict, terms: _Terms) -> dict:
+    """The weeks after this one, each on its days."""
+    today = _today(results)
+    weeks = []
+    for week in (results.get('ahead') or [])[1:]:
+        end = week.week_start + dt.timedelta(days=6)
+        label = 'Recovery' if week.recovery else _PHASE_LABELS.get(week.phase)
+        weeks.append(
+            {
+                'week_start': week.week_start.isoformat(),
+                'dates_label': f'{_day_label(week.week_start)} – {_day_label(end)}',
+                'phase': week.phase,
+                'phase_label': label,
+                'volume': _km(week.volume_km, 0),
+                'note': week.note,
+                'sessions': [_session(s, terms) for s in week.sessions],
+                'schedule': _schedule(week.schedule, None, {}, today, terms),
+                'schedule_notes': week.schedule.notes,
+            }
+        )
+    return {
+        'weeks': weeks,
+        'summary': (
+            'A forecast: every sync re-plans these weeks from what you actually ran.'
+            if results.get('race_block')
+            else 'These weeks repeat this week’s target. Add a race and they '
+            'build towards it instead.'
+        ),
+    }
+
+
+def _countdown(results: dict, terms: _Terms) -> dict | None:
+    """The race ahead: how long is left, and the phases still to run."""
+    race = results.get('race')
+    if race is None:
+        return None
+    today = _today(results)
+    days = (race.date - today).days
+    weeks = results.get('race_block') or []
+    phases: list[dict] = []
+    for week in weeks:
+        if not phases or phases[-1]['phase'] != week.phase:
+            phases.append({'phase': week.phase, 'weeks': 0})
+        phases[-1]['weeks'] += 1
+    for entry in phases:
+        n = entry['weeks']
+        entry['label'] = _PHASE_LABELS[entry['phase']]
+        entry['weeks_label'] = f'{n} week{"" if n == 1 else "s"}'
+    if phases:
+        terms.ref('training_phase')
+    return {
+        'label': race.label[0].upper() + race.label[1:],
+        'date': race.date.isoformat(),
+        'date_label': f'{race.date:%a} {_day_label(race.date)} {race.date.year}',
+        'days': days,
+        'days_label': 'Today' if days == 0 else str(days),
+        'days_unit': '' if days == 0 else 'day to go' if days == 1 else 'days to go',
+        'phases': phases,
     }
 
 
@@ -586,22 +680,94 @@ def _form(results: dict, terms: _Terms) -> dict | None:
 
 
 def _recovery(results: dict, terms: _Terms) -> list[dict]:
-    wellness = results.get('wellness')
-    if wellness is None or wellness.empty or 'date' not in wellness:
+    """Each night with its seven-day mean and the normal range around it."""
+    reading = results.get('recovery')
+    if reading is None:
         return []
     terms.ref('hr_rest')
+    digits = {'resting_hr': 1, 'hrv_ms': 1, 'sleep_h': 2}
     out = []
-    for _, row in wellness.sort_values('date').iterrows():
-        sleep = _num(row.get('sleep_duration_s'))
-        entry = {
-            'date': _date(row['date']),
-            'resting_hr': _round(row.get('resting_hr'), 0),
-            'hrv_ms': _round(row.get('hrv_avg_ms'), 0),
-            'sleep_h': round(sleep / 3600.0, 2) if sleep else None,
-        }
-        if any(entry[k] is not None for k in ('resting_hr', 'hrv_ms', 'sleep_h')):
-            out.append(entry)
+    for day, row in reading.daily.iterrows():
+        entry = {'date': _date(day)}
+        for key, places in digits.items():
+            entry[key] = _round(row.get(key), places)
+            for part in ('avg', 'lo', 'hi'):
+                entry[f'{key}_{part}'] = _round(row.get(f'{key}_{part}'), places)
+        out.append(entry)
     return out
+
+
+_SIGNAL_WORDS = {
+    'resting_hr': ('Resting heart rate', '{:.0f} bpm', 'lower is better'),
+    'hrv_ms': ('Heart-rate variability', '{:.0f} ms', 'higher is better'),
+    'sleep_h': ('Sleep', '{:.1f} h', 'more is better'),
+}
+
+_RECOVERY_WORDS = {
+    recovery_mod.SETTLED: ('Yes, you are recovering', 'Carry on with the plan.'),
+    recovery_mod.STRAINED: (
+        'Not fully',
+        'Keep the next run easy, or rest, until it settles.',
+    ),
+    recovery_mod.SHORT_SLEEP: (
+        'Mostly, but you are short on sleep',
+        'An earlier night will help more than another run.',
+    ),
+    recovery_mod.UNKNOWN: (
+        'Too early to say',
+        'Wear the watch overnight for two weeks and this starts to answer.',
+    ),
+}
+
+
+def _signal_text(signal) -> str:
+    _, how, _ = _SIGNAL_WORDS[signal.key]
+    if signal.ok is None:
+        return 'Not enough nights yet to compare.'
+    # one decimal where whole numbers would print two sides of a line as equal
+    value, limit = how.format(signal.value), how.format(signal.limit)
+    if value == limit:
+        fine = how.replace('.0f', '.1f')
+        value, limit = fine.format(signal.value), fine.format(signal.limit)
+    if signal.key == 'resting_hr':
+        return (
+            f'{value} this week, {"under" if signal.ok else "at or over"} '
+            f'your {limit} line.'
+        )
+    return (
+        f'{value} this week, {"at or over" if signal.ok else "under"} '
+        f'{"your" if signal.key == "hrv_ms" else "the"} {limit} line.'
+    )
+
+
+def _recovery_reading(results: dict, cfg: AnalysisConfig) -> dict | None:
+    """The answer to "are you recovering?", and the three lines behind it."""
+    reading = results.get('recovery')
+    if reading is None:
+        return None
+    title, action = _RECOVERY_WORDS[reading.state]
+    return {
+        'state': reading.state,
+        'tier': reading.tier,
+        'title': title,
+        'action': action,
+        'signals': [
+            {
+                'key': s.key,
+                'label': _SIGNAL_WORDS[s.key][0],
+                'better': _SIGNAL_WORDS[s.key][2],
+                'tier': NEUTRAL if s.ok is None else GOOD if s.ok else WARNING,
+                'text': _signal_text(s),
+            }
+            for s in reading.signals
+        ],
+        'source': (
+            f'Lines: resting heart rate {cfg.rhr_elevated_bpm:.0f} bpm over your '
+            'four-week average; HRV half '
+            'a standard deviation below yours (Plews 2013, Vesterinen 2016); sleep '
+            'seven hours (Watson 2015).'
+        ),
+    }
 
 
 def _zones(results: dict, recent: list[dict], terms: _Terms) -> dict:
@@ -720,7 +886,7 @@ def _stand(results: dict, cfg: AnalysisConfig, terms: _Terms) -> list[dict]:
         )
     terms.ref('acwr')
 
-    chips.append(_recovery_chip(results, cfg))
+    chips.append(_recovery_chip(results))
 
     share = _num(headline.get('easy_share'))
     target = cfg.easy_share_target
@@ -756,61 +922,24 @@ def _stand(results: dict, cfg: AnalysisConfig, terms: _Terms) -> list[dict]:
     return chips
 
 
-def _recovery_chip(results: dict, cfg: AnalysisConfig) -> dict:
-    wellness = results.get('wellness')
-    if wellness is None or wellness.empty or 'resting_hr' not in wellness:
-        return _chip(
-            'recovery',
-            'Recovery',
-            'unknown',
-            'no data',
-            NEUTRAL,
-            'No resting heart rate in the export to read recovery from.',
-            'recovery',
-            'observed',
-        )
-    wl = wellness[['date', 'resting_hr']].copy()
-    wl['date'] = pd.to_datetime(wl['date'], errors='coerce')
-    wl['resting_hr'] = pd.to_numeric(wl['resting_hr'], errors='coerce')
-    wl = wl.dropna()
-    if len(wl) < 7:
-        return _chip(
-            'recovery',
-            'Recovery',
-            'unknown',
-            'too early',
-            NEUTRAL,
-            'Not enough nights of resting heart rate to read recovery.',
-            'recovery',
-            'observed',
-        )
-    end = wl['date'].max()
-    recent = wl[wl['date'] > end - pd.Timedelta(7, unit='D')]['resting_hr'].mean()
-    base = wl[wl['date'] > end - pd.Timedelta(cfg.rhr_baseline_days, unit='D')][
-        'resting_hr'
-    ].mean()
-    delta = float(recent - base)
-    if delta >= cfg.rhr_elevated_bpm:
-        return _chip(
-            'recovery',
-            'Recovery',
-            'down',
-            'strained',
-            WARNING,
-            f'Your resting heart rate is {delta:.0f} bpm above your usual.',
-            'recovery',
-            'observed',
-        )
+def _recovery_chip(results: dict) -> dict:
+    """The same reading the Recovery chart draws, as one chip."""
+    reading = results.get('recovery')
+    if reading is None:
+        trend, state, tier = 'unknown', 'no data', NEUTRAL
+        text = 'No overnight data in the export to read recovery from.'
+    else:
+        state, tier = reading.state, reading.tier
+        trend = {GOOD: 'flat', WARNING: 'down'}.get(tier, 'unknown')
+        flagged = [s for s in reading.signals if s.ok is False]
+        if state == recovery_mod.UNKNOWN:
+            text = 'Not enough nights yet to read recovery.'
+        elif flagged:
+            text = f'{_SIGNAL_WORDS[flagged[0].key][0]}: {_signal_text(flagged[0])}'
+        else:
+            text = 'Your overnight numbers are all in their normal range.'
     return _chip(
-        'recovery',
-        'Recovery',
-        'flat',
-        'settled',
-        GOOD,
-        f'Your resting heart rate is within {max(abs(delta), 1):.0f} bpm '
-        'of your usual.',
-        'recovery',
-        'observed',
+        'recovery', 'Recovery', trend, state, tier, text, 'recovery', 'observed'
     )
 
 
@@ -986,6 +1115,8 @@ def build_dashboard(results: dict, cfg: AnalysisConfig = DEFAULTS) -> dict:
             'scored': int(results.get('n_scored') or 0),
             'errors': int(results.get('errors') or 0),
         },
+        'race': _countdown(results, terms),
+        'race_inputs': results.get('race_inputs'),
         'week': _week(results, cfg, terms),
         'recent_runs': recent,
         'runs': every,
@@ -994,6 +1125,7 @@ def build_dashboard(results: dict, cfg: AnalysisConfig = DEFAULTS) -> dict:
             'fitness': _fitness(results, terms),
             'load': _load(results, cfg, terms),
             'recovery': _recovery(results, terms),
+            'recovery_reading': _recovery_reading(results, cfg),
             'zones': _zones(results, recent, terms),
         },
         'stand': _stand(results, cfg, terms),

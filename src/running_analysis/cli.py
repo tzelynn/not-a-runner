@@ -11,7 +11,7 @@ import pandas as pd
 
 from . import loaders, athlete, load, trends, factors, progression
 from . import runs, insights, norms, readouts, plan
-from . import dashboard, efforts, raceplan
+from . import block, dashboard, efforts, raceplan, recovery
 from .config import DEFAULTS, AnalysisConfig
 
 #: The two analysis outputs, and the only files `analyze` and `race` write.
@@ -93,6 +93,8 @@ def run_analysis(
     cfg: AnalysisConfig = DEFAULTS,
     run_days: list[str] | None = None,
     long_run_day: str | None = None,
+    race: block.RaceTarget | None = None,
+    race_inputs: dict | None = None,
 ) -> dict:
     """Run the whole analysis and write `dashboard.json`.
 
@@ -105,6 +107,10 @@ def run_analysis(
         run_days: The user's chosen run weekdays, or `None` to use habit.
             The user's schedule, not a science constant, so an argument.
         long_run_day: The user's chosen long-run weekday, or `None`.
+        race: The race to build the week and the month towards, or `None`
+            to plan from recent training alone. One already past is ignored.
+        race_inputs: The saved race exactly as the caller stores it, echoed
+            into the payload so the caller can tell when it has changed.
 
     Returns:
         The dashboard payload, exactly as written.
@@ -193,12 +199,40 @@ def run_analysis(
         logger(f"ERROR week plan: {exc}")
         errors += 1
 
-    # the week on days: the user's chosen days win, habit otherwise
+    # with a race saved, the week's place in the block decides it instead
     today_date = date.fromisoformat(today)
-    schedule = None
+    if race is not None and race.date < today_date:
+        race = None
+    race_block = []
+    if race is not None and week_plan is not None:
+        try:
+            race_block = raceplan.block_weeks(
+                detail,
+                profile,
+                race.distance_m,
+                race.date,
+                today=today_date,
+                windows=list(race.windows),
+                run_days=[plan.WEEKDAYS.index(d) for d in run_days] if run_days else None,
+                cfg=cfg,
+            )
+            if race_block:
+                week_plan = block.race_week_plan(
+                    week_plan, race_block[0], race, detail, training_load,
+                    profile, run_reads, today_date, cfg,
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger(f"ERROR race block: {exc}")
+            errors += 1
+            race_block = []
+
+    # this week and the month after it, on days: the user's chosen days win,
+    # habit otherwise
+    ahead = []
     try:
-        schedule = plan.week_schedule(
-            week_plan, detail, today_date, run_days, long_run_day, cfg
+        ahead = block.weeks_ahead(
+            week_plan, detail, profile, today_date, race, race_block,
+            run_days, long_run_day, cfg,
         )
     except Exception as exc:  # noqa: BLE001
         logger(f"ERROR week schedule: {exc}")
@@ -249,7 +283,12 @@ def run_analysis(
         "insights": found,
         "readouts": run_reads,
         "plan": week_plan,
-        "schedule": schedule,
+        "schedule": ahead[0].schedule if ahead else None,
+        "ahead": ahead,
+        "race": race,
+        "race_block": race_block,
+        "race_inputs": race_inputs,
+        "recovery": recovery.read_recovery(wellness, cfg),
         "traces": traces,
         "wellness": wellness,
         "cs_fit": cs_fit,

@@ -209,6 +209,13 @@ def app_home(tmp_path, monkeypatch):
     # their real Garmin token cache.
     monkeypatch.setattr(credentials, '_keyring', lambda: None)
     monkeypatch.setattr(auth, 'TOKEN_DIR', str(tmp_path / 'garmin_tokens'))
+
+    # No test may reach Garmin. One that forgets to fake the client gets this
+    # instead of the developer's own account.
+    def no_garmin(**kwargs):
+        raise RuntimeError('a test tried to build a real Garmin client')
+
+    monkeypatch.setattr(auth, '_default_factory', no_garmin)
     data_dir = tmp_path / 'data'
     make_export(data_dir)
     paths.save_settings(paths.Settings(data_dir=str(data_dir), age=30, sex='F'))

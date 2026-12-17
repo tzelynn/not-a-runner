@@ -67,11 +67,34 @@ def _stage(log: Callable[[str], None], message: str) -> None:
 # --- jobs ------------------------------------------------------------------
 
 
+class NoCredentials(RuntimeError):
+    """A sign-in was needed and no Garmin account is configured."""
+
+
+def _race_target(params: dict | None):
+    """The saved race as the analysis takes it, or ``None`` without a usable one."""
+    from running_analysis.block import RaceTarget
+
+    if params is None:
+        return None
+    try:
+        parsed = parse_race_params(params)
+    except ValueError:
+        return None
+    return RaceTarget(
+        date=parsed['race_date'],
+        distance_m=parsed['distance_m'],
+        label=parsed['distance_label'],
+        windows=tuple(parsed['windows']),
+    )
+
+
 def _analyse(settings: Settings, log: Callable[[str], None]) -> dict:
     """Run the analysis and return the few numbers the job log reports."""
     from running_analysis.cli import run_analysis
 
     settings.out_path.mkdir(parents=True, exist_ok=True)
+    params = load_race_params()
     payload = run_analysis(
         settings.data_path,
         settings.out_path,
@@ -80,6 +103,8 @@ def _analyse(settings: Settings, log: Callable[[str], None]) -> dict:
         cfg=_config(settings),
         run_days=list(settings.run_days) if settings.run_days else None,
         long_run_day=settings.long_run_day,
+        race=_race_target(params),
+        race_inputs=params,
     )
     week = payload.get('week') or {}
     return {**payload['summary'], 'headline': week.get('headline')}
@@ -138,19 +163,22 @@ def sync(settings: Settings, mfa_prompt: Callable[[str], str]) -> Callable:
         from garmin_export.cli import run_pull
         from runner_app.jobs import MfaAbandoned
 
-        pair = creds.load()
-        if not pair.complete:
-            raise RuntimeError(
-                'No Garmin credentials are configured. Add them under '
-                'Settings; the password goes to your OS keychain.'
-            )
+        def sign_in() -> tuple[str, str]:
+            # reached only when the cached session no longer works, which is
+            # what keeps the keychain dialog to a real sign-in
+            pair = creds.load(settings.email)
+            if not pair.complete:
+                raise NoCredentials(
+                    'No Garmin credentials are configured. Add them under '
+                    'Settings; the password goes to your OS keychain.'
+                )
+            log(f'Signing in as {pair.email} (credentials from the {pair.source}).')
+            return pair.email, pair.password
+
         result: dict = {'pull': None, 'pull_error': None}
         _stage(log, 'Signing in to Garmin…')
-        log(f'Signing in as {pair.email} (credentials from the {pair.source}).')
         try:
-            client = auth.get_client(
-                mfa_prompt=mfa_prompt, email=pair.email, password=pair.password
-            )
+            client = auth.get_client(mfa_prompt=mfa_prompt, credentials=sign_in)
             _stage(log, 'Fetching new runs…')
             data_dir = settings.data_path
             data_dir.mkdir(parents=True, exist_ok=True)
@@ -168,7 +196,7 @@ def sync(settings: Settings, mfa_prompt: Callable[[str], str]) -> Callable:
                 f'{summary["errors"]} errors.'
             )
             result['pull'] = dict(summary)
-        except MfaAbandoned:
+        except MfaAbandoned, NoCredentials:
             raise
         except Exception as exc:  # noqa: BLE001 - analyse what is on disk anyway
             result['pull_error'] = f'{type(exc).__name__}: {exc}'
@@ -458,24 +486,37 @@ def _mtime(path: Path) -> float:
 
 
 def _read_payload(path: Path) -> dict | None:
-    """Read one payload file, or ``None`` when it is missing or unreadable."""
+    """Read one payload file, or ``None`` when this build cannot draw it.
+
+    That is a missing or unreadable file, and equally one with another
+    ``schema_version``: the renderer reads fields an older payload does not
+    have, and would throw before it started waiting for the rebuild.
+    """
+    from running_analysis.dashboard import SCHEMA_VERSION
+
     try:
         raw = json.loads(path.read_text(encoding='utf-8'))
     except OSError, ValueError:
         return None
-    return raw if isinstance(raw, dict) else None
+    if not isinstance(raw, dict) or raw.get('schema_version') != SCHEMA_VERSION:
+        return None
+    return raw
 
 
 def _stale(payload: dict | None, path: Path, inputs: list[Path]) -> bool:
     """Whether a payload must be rebuilt before it is trusted.
 
-    It is stale when it is missing, when the running build writes a different
-    ``schema_version``, when it was built for another day (the week strip and
-    "today" move), or when any input changed after it was written.
+    It is stale when there is none this build can read (``_read_payload``),
+    when it was built for another day (the week strip and "today" move), or
+    when any input changed after it was written.
     """
-    from running_analysis.dashboard import SCHEMA_VERSION
-
-    if payload is None or payload.get('schema_version') != SCHEMA_VERSION:
+    if payload is None:
+        return True
+    # the week is built towards the saved race; compared by content, because
+    # forgetting a race deletes its file and leaves no newer mtime behind
+    if payload.get('kind') == 'dashboard' and (
+        payload.get('race_inputs') != load_race_params()
+    ):
         return True
     if payload.get('kind') == 'dashboard' and payload.get('today') != (
         date.today().isoformat()
@@ -500,9 +541,7 @@ def input_signature(settings: Settings, kind: str) -> tuple:
     Two equal signatures mean nothing a rebuild reads has changed, so a
     rebuild that failed would fail again.
     """
-    inputs = _inputs(settings)
-    if kind == 'race':
-        inputs.append(paths.race_path())
+    inputs = [*_inputs(settings), paths.race_path()]
     return (date.today().isoformat(), *(_mtime(p) for p in inputs))
 
 
@@ -514,8 +553,8 @@ def dashboard(settings: Settings) -> tuple[dict | None, bool]:
 
     Returns:
         ``(payload, stale)``. The payload is ``None`` when none was ever
-        written. A stale one is still returned, so the page can show it
-        dimmed while the rebuild runs.
+        written, or another schema version was. A stale one is still
+        returned, so the page can show it dimmed while the rebuild runs.
     """
     path = settings.out_path / PAYLOADS['dashboard']
     payload = _read_payload(path)
@@ -648,7 +687,7 @@ def erase(settings: Settings, *, forget_credentials: bool = True) -> dict:
                 removed.append(str(target))
         except OSError as exc:
             failed.append(f'{target}: {exc}')
-    if forget_credentials and creds.clear():
+    if forget_credentials and creds.clear(settings.email):
         removed.append('the Garmin password in your OS keychain')
     return {'removed': removed, 'failed': failed}
 

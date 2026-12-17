@@ -141,14 +141,14 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
     async def status(request: Request) -> JSONResponse:
         """The settings, the account, the export and the running job."""
         settings = _settings(request)
-        pair = creds.load()
+        source, email = creds.status(settings.email)
         runner = _runner(request)
         return JSONResponse(
             {
                 'settings': asdict(settings),
                 'credentials': {
-                    'source': pair.source,
-                    'email': pair.email,
+                    'source': source,
+                    'email': email,
                     'keychain': creds.keychain_available(),
                 },
                 'data': tasks.data_summary(settings),
@@ -396,8 +396,8 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
     @app.delete('/api/credentials')
     async def forget_credentials(request: Request) -> JSONResponse:
         """Delete the keychain entry this app created."""
-        removed = creds.clear()
         current = _settings(request)
+        removed = creds.clear(current.email)
         request.app.state.settings = paths.save_settings(replace(current, email=None))
         return JSONResponse({'removed': removed})
 

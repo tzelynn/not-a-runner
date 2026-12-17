@@ -96,3 +96,48 @@ def test_real_garmin_exposes_methods_auth_relies_on():
     g = Garmin()
     assert hasattr(g, 'login')
     assert hasattr(g, 'garth') and hasattr(g.garth, 'dump')
+
+
+def test_the_token_directory_is_looked_up_when_called(tmp_path, monkeypatch):
+    # Bound as a default argument it ignored every redirect, so an app test
+    # resumed the developer's real Garmin session.
+    used = []
+
+    class Client:
+        def login(self, tokenstore=None):
+            used.append(tokenstore)
+
+    monkeypatch.setattr(auth, 'TOKEN_DIR', str(tmp_path / 'elsewhere'))
+    auth.get_client(garmin_factory=lambda **k: Client())
+    assert used == [str(tmp_path / 'elsewhere')]
+
+
+def test_the_password_is_only_asked_for_when_the_session_is_gone(tmp_path):
+    asked = []
+
+    class Client:
+        def __init__(self, live, **kwargs):
+            self.live, self.kwargs, self.garth = live, kwargs, self
+
+        def login(self, tokenstore=None):
+            if tokenstore and not self.live:
+                raise FileNotFoundError('no tokens')
+
+        def dump(self, path):
+            pass
+
+    def credentials():
+        asked.append(1)
+        return 'a@b.test', 'pw'
+
+    def get(live):
+        return auth.get_client(
+            token_dir=str(tmp_path),
+            garmin_factory=lambda **k: Client(live, **k),
+            credentials=credentials,
+        )
+
+    get(True)
+    assert not asked
+    assert get(False).kwargs['password'] == 'pw'
+    assert asked == [1]
