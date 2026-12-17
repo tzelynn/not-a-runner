@@ -314,6 +314,27 @@ class AnalysisConfig:
     # Kinetics, 2014) schedules quality days with easy days between them.
     plan_min_hard_gap_days: int = 2
 
+    # How far past the highest of the four weeks before it last week may be
+    # before a race week is eased. The plain plan flags 10% over the four-week
+    # mean, which a block ramping 10% a week trips by design. Nielsen et al.,
+    # J Orthop Sports Phys Ther 44(10):739-747, 2014: novices progressing more
+    # than 30% were more vulnerable to distance-related injury than those under
+    # 10%. 20 is the midpoint; this app's own heuristic.
+    race_ramp_ease_pct: float = 20.0
+    plan_month_weeks: int = 4              # weeks shown after this one; presentation
+
+    # Recovery. A seven-day mean is compared with the athlete's own trailing
+    # rhr_baseline_days, never with a population. For HRV the normal range is
+    # the baseline +/- 0.5 SD: Plews et al., Sports Med 43(9):773-781, 2013, and
+    # the same band steers training in Vesterinen et al., Med Sci Sports Exerc
+    # 48(7):1347-1354, 2016. Sleep is judged against seven hours: Watson et al.,
+    # Sleep 38(6):843-844, 2015 (AASM / Sleep Research Society consensus).
+    recovery_week_days: int = 7
+    recovery_min_week_nights: int = 3      # nights needed for a seven-day mean
+    recovery_min_baseline_nights: int = 14  # ... and for a baseline. Heuristic.
+    recovery_hrv_sd: float = 0.5
+    recovery_sleep_min_h: float = 7.0
+
     # Athlete profile.
     hr_rest_percentile: float = 5.0   # percentile of wellness resting_hr for HRrest
     sex: str = "M"                    # "M"/"F" for TRIMP coefficients

@@ -8,7 +8,9 @@ from running_analysis import raceplan, racetime
 from running_analysis.athlete import AthleteProfile
 from running_analysis.config import DEFAULTS
 
-TODAY = dt.date(2026, 9, 6)
+# A Monday: block weeks are calendar weeks, so a window counted in weeks from here
+# covers whole weeks of the block.
+TODAY = dt.date(2026, 9, 7)
 PROFILE = AthleteProfile(
     hr_max=190.0,
     hr_rest=50.0,
@@ -83,8 +85,9 @@ def test_a_plan_has_one_week_per_week_to_the_race():
     plan = _plan(race_in_weeks=12)
 
     assert plan is not None
-    assert len(plan.weeks) == 12
-    assert [w.weeks_to_race for w in plan.weeks] == list(range(11, -1, -1))
+    # this week and race week are both in the block
+    assert len(plan.weeks) == 13
+    assert [w.weeks_to_race for w in plan.weeks] == list(range(12, -1, -1))
     assert plan.weeks[-1].weeks_to_race == 0  # race week
 
 
@@ -140,7 +143,7 @@ def test_the_taper_cuts_volume_but_not_intensity():
 
 
 def test_a_short_block_collapses_to_a_taper_and_says_so():
-    plan = _plan(race_in_weeks=2)
+    plan = _plan(race_in_weeks=1)
 
     assert plan is not None
     assert {w.phase for w in plan.weeks} == {'taper'}
@@ -175,7 +178,7 @@ def test_volume_never_exceeds_the_block_ceiling():
     detail = _detail()
     plan = _plan(race_in_weeks=24, detail=detail)
     weekly = insights.weekly_summary(detail)
-    baseline = float(weekly['distance_km'].iloc[:-1].tail(4).mean())
+    baseline = float(weekly['distance_km'].tail(4).mean())
 
     assert _volumes(plan).max() <= (
         baseline * DEFAULTS.race_volume_ceiling_multiple + 1e-6

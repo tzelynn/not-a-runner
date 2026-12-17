@@ -107,7 +107,7 @@ async function loadDashboards() {
     panels.today.textContent = '';
     const p = document.createElement('p');
     p.className = 'empty';
-    p.textContent = 'Reading your runs for the first time…';
+    p.textContent = 'Reading your runs…';
     panels.today.appendChild(p);
   }
   if (board.refreshing || race.refreshing) startPolling();

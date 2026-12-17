@@ -154,13 +154,19 @@ def _stance(
     weekly: pd.DataFrame,
     training_load: dict[str, pd.DataFrame],
     cfg: AnalysisConfig,
-) -> tuple[str, list[str]]:
+    *,
+    ramping: bool = False,
+) -> tuple[str, list[str], str]:
     """Decide whether the coming week should build, hold or ease off.
 
     Args:
         weekly: The ISO-week summary from ``insights.weekly_summary``.
         training_load: The ``acwr`` / ``fitness_fatigue`` frames.
         cfg: Analysis configuration.
+        ramping: Whether a race block is raising the volume on purpose. Last
+            week is then judged against the highest of the four before it, at
+            ``cfg.race_ramp_ease_pct``: a planned ramp always sits well above
+            the four-week mean and would otherwise flag itself.
 
     Returns:
         ``(stance, reasons, summary)`` — the stance, one sentence per driver
@@ -207,9 +213,12 @@ def _stance(
         baseline = pd.to_numeric(
             complete['distance_km'].iloc[-5:-1], errors='coerce'
         ).dropna()
-        if len(baseline) and float(baseline.mean()) > 0:
-            ramp = (latest - float(baseline.mean())) / float(baseline.mean()) * 100.0
-            if ramp > cfg.weekly_ramp_warn_pct:
+        usual = float(baseline.max() if ramping else baseline.mean())
+        against = 'four-week high' if ramping else 'four-week average'
+        limit = cfg.race_ramp_ease_pct if ramping else cfg.weekly_ramp_warn_pct
+        if len(baseline) and usual > 0:
+            ramp = (latest - usual) / usual * 100.0
+            if ramp > limit:
                 ease = True
                 plain.setdefault(
                     EASE,
@@ -218,8 +227,8 @@ def _stance(
                 )
                 reasons.append(
                     f'Last week was {latest:.1f} km, {ramp:+.0f}% on the '
-                    f'four-week average of {float(baseline.mean()):.1f} km — past '
-                    f'the {cfg.weekly_ramp_warn_pct:.0f}% guideline.'
+                    f'{against} of {usual:.1f} km — past '
+                    f'the {limit:.0f}% guideline.'
                 )
             elif ramp < -cfg.weekly_ramp_warn_pct:
                 plain.setdefault(
@@ -227,14 +236,18 @@ def _stance(
                 )
                 reasons.append(
                     f'Last week was {latest:.1f} km, {ramp:+.0f}% on the '
-                    'four-week average — the week to return to the baseline, '
-                    'not to exceed it.'
+                    f'{against} — '
+                    + (
+                        'a light week, so the block picks up from the average.'
+                        if ramping
+                        else 'the week to return to the baseline, not to exceed it.'
+                    )
                 )
             else:
                 plain.setdefault(HOLD, 'Your weekly distance is growing steadily.')
                 reasons.append(
                     f'Last week was {latest:.1f} km, {ramp:+.0f}% on the '
-                    'four-week average — a steady progression.'
+                    f'{against} — a steady progression.'
                 )
 
     ff = (training_load or {}).get('fitness_fatigue')
@@ -640,6 +653,10 @@ def _slots(plan: WeekPlan) -> list[tuple[str, Session]]:
     return sorted(out, key=lambda slot: order[slot[0]])
 
 
+def _days(n: int) -> str:
+    return f'{n} day{"" if n == 1 else "s"}'
+
+
 def _merge_easy(
     slots: list[tuple[str, Session]], days: int, notes: list[str]
 ) -> list[tuple[str, Session]]:
@@ -652,7 +669,7 @@ def _merge_easy(
     room = max(0, days - len(hard))
     if easy and room == 0:
         notes.append(
-            f'{wanted} sessions on {days} days: the easy runs are left out, '
+            f'{wanted} sessions on {_days(days)}: the easy runs are left out, '
             'so add a day if you can.'
         )
         easy = []
@@ -672,13 +689,13 @@ def _merge_easy(
         )
         easy = [(EASY_KIND, combined), *easy[merged:]]
         notes.append(
-            f'{wanted} sessions on {days} days: {merged} easy runs are combined '
+            f'{wanted} sessions on {_days(days)}: {merged} easy runs are combined '
             'into one.'
         )
     if len(hard) > days:
         dropped = len(hard) - days
         notes.append(
-            f'{wanted} sessions on {days} days: {dropped} hard session'
+            f'{wanted} sessions on {_days(days)}: {dropped} hard session'
             f'{"s are" if dropped > 1 else " is"} left out this week.'
         )
         hard = hard[:days]

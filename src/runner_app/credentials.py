@@ -9,11 +9,17 @@ Linux, Credential Locker on Windows) via ``keyring``.
 A ``GARMIN_EMAIL`` / ``GARMIN_PASSWORD`` pair in the environment or a ``.env``
 file is still honoured, because that is what the CLI has always used -- but it
 is reported as the weaker source so the UI can say so.
+
+Reading the password can make macOS ask the user for permission, and the
+"Always Allow" they answer with is tied to the exact build that asked. So it
+is read only when a sign-in needs it; :func:`status` says whether one is
+stored without reading it.
 """
 
 from __future__ import annotations
 
 import os
+import subprocess
 from dataclasses import dataclass
 
 SERVICE = 'not-a-runner'
@@ -71,8 +77,53 @@ def keychain_available() -> bool:
     return _keyring() is not None
 
 
-def load() -> Credentials:
+def _is_stored(kr, email: str) -> bool:
+    """Whether the keychain holds a password for ``email``.
+
+    On macOS this asks Apple's own ``security`` tool for the entry's
+    attributes. Those are not protected, so nothing is decrypted and no
+    permission dialog appears -- reading the password to learn the same thing
+    is what used to raise one every time the app opened.
+    """
+    if type(kr.get_keyring()).__module__ != 'keyring.backends.macOS':
+        return bool(kr.get_password(SERVICE, email))
+    found = subprocess.run(
+        ['/usr/bin/security', 'find-generic-password', '-s', SERVICE, '-a', email],
+        capture_output=True,
+        check=False,
+        timeout=10,
+    )
+    return found.returncode == 0
+
+
+def status(email: str | None) -> tuple[str, str | None]:
+    """Say which account is configured and where, without its password.
+
+    Args:
+        email: The account e-mail kept in the settings.
+
+    Returns:
+        ``(source, email)``, with ``source`` as on :class:`Credentials`.
+    """
+    kr = _keyring()
+    if kr is not None and email:
+        try:
+            if _is_stored(kr, email):
+                return KEYCHAIN, email
+        except Exception:  # noqa: BLE001 - an unreadable keychain is not fatal
+            pass
+    pair = _from_environment()
+    return pair.source, pair.email
+
+
+def load(email: str | None = None) -> Credentials:
     """Return the credentials to log in with, preferring the keychain.
+
+    Call this only to sign in: on macOS it can raise a permission dialog.
+
+    Args:
+        email: The account e-mail when already known, which saves reading a
+            second keychain entry -- and a second dialog -- to find it.
 
     Returns:
         A :class:`Credentials`; ``source`` is :data:`NONE` and both halves are
@@ -81,14 +132,18 @@ def load() -> Credentials:
     kr = _keyring()
     if kr is not None:
         try:
-            email = kr.get_password(SERVICE, EMAIL_KEY)
+            email = email or kr.get_password(SERVICE, EMAIL_KEY)
             if email:
                 password = kr.get_password(SERVICE, email)
                 if password:
                     return Credentials(email, password, KEYCHAIN)
         except Exception:  # noqa: BLE001 - a locked keychain is not fatal
             pass
+    return _from_environment()
 
+
+def _from_environment() -> Credentials:
+    """The ``GARMIN_*`` pair from the environment or ``.env``, if complete."""
     try:
         from dotenv import load_dotenv
 
@@ -134,8 +189,12 @@ def store(email: str, password: str) -> Credentials:
     return Credentials(email, password, KEYCHAIN)
 
 
-def clear() -> bool:
+def clear(email: str | None = None) -> bool:
     """Delete any credentials this app put in the keychain.
+
+    Args:
+        email: The account e-mail when already known, which saves reading a
+            keychain entry to find it.
 
     Returns:
         ``True`` if something was deleted, ``False`` if there was nothing to
@@ -147,7 +206,7 @@ def clear() -> bool:
         return False
     removed = False
     try:
-        email = kr.get_password(SERVICE, EMAIL_KEY)
+        email = email or kr.get_password(SERVICE, EMAIL_KEY)
         if email:
             try:
                 kr.delete_password(SERVICE, email)

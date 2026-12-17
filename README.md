@@ -8,11 +8,14 @@ from Garmin Connect, then rebuilds its dashboards on its own:
 
 - **Today**: whether to build, hold or ease off this week, and why; the week
   laid out on the days you actually run; the next run with its pace; at most
-  three things to change; and what each recent run said.
+  three things to change; and what each recent run said. The next month is one
+  click away. With a race saved it counts down to race day and the week becomes
+  that week of the race block, eased when your training load says to back off.
 - **Runs**: every run, with its pace and heart-rate trace drawn against your
   own training zones, and a comparison with your other runs of the same kind.
 - **Trends**: weekly volume and intensity, fitness, training load and
-  recovery, on one linked timeline.
+  recovery, on one linked timeline. Recovery is judged against your own normal
+  range, and the chart marks where strained begins.
 - **Race**: name a race and it predicts your time with a range, builds the
   training block to it week by week, and shows why the prediction differs
   from what a pace calculator would say. The race is re-projected after every

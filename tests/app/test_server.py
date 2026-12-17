@@ -157,6 +157,26 @@ def test_new_data_on_disk_makes_the_dashboard_stale(live):
     assert live.wait_for_job()['state'] == 'done'
 
 
+def test_a_payload_from_another_schema_is_rebuilt_and_never_served(live):
+    import json
+
+    from runner_app import paths, tasks
+
+    _build(live)
+    settings = paths.load_settings()
+    for name in tasks.PAYLOADS.values():
+        old = {'schema_version': 1, 'week': {'volume': {'done_easy_share': 0.8}}}
+        (settings.out_path / name).write_text(json.dumps(old), encoding='utf-8')
+
+    # the page cannot draw the old shape, so it must not be handed it
+    assert live.request('/api/race/dashboard').json()['payload'] is None
+    assert live.request('/api/export', 'POST', {}).status == 404
+    reply = live.request('/api/dashboard').json()
+    assert reply == {'payload': None, 'refreshing': True, 'has_data': True}
+    assert live.wait_for_job()['state'] == 'done'
+    assert live.request('/api/dashboard').json()['payload']['week'] is not None
+
+
 def test_choosing_run_days_rebuilds_the_week_on_them(live):
     _build(live)
     reply = live.request(
@@ -242,7 +262,9 @@ def _fake_garmin(monkeypatch, pull=None):
     from runner_app import credentials as creds
 
     monkeypatch.setattr(
-        creds, 'load', lambda: creds.Credentials('a@b.test', 'pw', creds.KEYCHAIN)
+        creds,
+        'load',
+        lambda email=None: creds.Credentials('a@b.test', 'pw', creds.KEYCHAIN),
     )
     monkeypatch.setattr(auth, 'get_client', lambda **kwargs: object())
 
@@ -314,6 +336,53 @@ def test_a_sync_signs_in_with_the_keychain_credentials(live, monkeypatch):
     assert logins == [('a@b.test', 'pw')]
 
 
+def test_a_sync_with_a_live_session_never_touches_the_keychain(live, monkeypatch):
+    # Garmin's cached session lasts about a year. Reading the password anyway
+    # put a macOS permission dialog in front of every sync.
+    from garmin_export import auth
+    from runner_app import credentials as creds
+
+    real_get_client = auth.get_client
+    _fake_garmin(monkeypatch)
+    monkeypatch.setattr(auth, 'get_client', real_get_client)
+
+    def forbidden(email=None):
+        raise AssertionError('read the keychain with a working session')
+
+    monkeypatch.setattr(creds, 'load', forbidden)
+
+    class Garmin:
+        def login(self, tokenstore=None):
+            assert tokenstore
+
+    monkeypatch.setattr(auth, '_default_factory', Garmin)
+    live.request('/api/sync', 'POST', {})
+    job = live.wait_for_job()
+    assert job['state'] == 'done', job['error']
+    assert job['result']['pull_error'] is None
+
+
+def test_saving_or_forgetting_a_race_rebuilds_the_week(live):
+    from runner_app import paths, tasks
+
+    live.request('/api/dashboard')
+    assert live.wait_for_job()['state'] == 'done'
+    settings = paths.load_settings()
+    assert tasks.dashboard(settings)[1] is False
+
+    tasks.save_race_params({'race_date': '2099-06-07', 'distance': 'half'})
+    assert tasks.dashboard(settings)[1] is True
+    assert live.request('/api/dashboard').json()['refreshing'] is True
+    assert live.wait_for_job()['state'] == 'done'
+    board, stale = tasks.dashboard(settings)
+    assert stale is False
+    assert board['race']['date'] == '2099-06-07'
+
+    # forgetting deletes the file, so no newer timestamp gives it away
+    tasks.clear_race(settings)
+    assert tasks.dashboard(settings)[1] is True
+
+
 def test_a_failed_pull_still_rebuilds_from_what_is_on_disk(live, monkeypatch):
     def down():
         raise ConnectionError('Garmin is down')
@@ -331,7 +400,7 @@ def test_syncing_without_credentials_fails_with_an_explanation(live, monkeypatch
     from runner_app import credentials as creds
 
     monkeypatch.setattr(
-        creds, 'load', lambda: creds.Credentials(None, None, creds.NONE)
+        creds, 'load', lambda email=None: creds.Credentials(None, None, creds.NONE)
     )
     live.request('/api/sync', 'POST', {})
     job = live.wait_for_job()

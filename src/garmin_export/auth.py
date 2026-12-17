@@ -29,11 +29,12 @@ def _default_factory(**kwargs):
 
 
 def get_client(
-    token_dir: str = TOKEN_DIR,
+    token_dir: str | None = None,
     mfa_prompt=input,
     garmin_factory=None,
     email: str | None = None,
     password: str | None = None,
+    credentials=None,
 ):
     """Return a logged-in Garmin client, resuming from cached tokens if able.
 
@@ -46,7 +47,8 @@ def get_client(
 
     Args:
         token_dir: Directory holding the cached OAuth tokens; created if
-            missing.
+            missing. ``TOKEN_DIR`` when ``None``, looked up at call time so
+            that redirecting it (as the tests do) redirects this too.
         mfa_prompt: Callable invoked to obtain the MFA code. Defaults to
             :func:`input`; pass a stub in tests.
         garmin_factory: Callable building the underlying client, for injecting
@@ -54,6 +56,10 @@ def get_client(
         email: Account e-mail for a fresh login. Used only together with
             ``password``; the pair is never mixed with the environment's.
         password: Account password for a fresh login.
+        credentials: Callable returning ``(email, password)``, called only if
+            the cached tokens did not work. For a caller whose password sits
+            behind a permission prompt and should not be read needlessly. Used
+            in place of ``email`` / ``password``; whatever it raises propagates.
 
     Returns:
         An authenticated client exposing the ``garminconnect`` API.
@@ -62,6 +68,7 @@ def get_client(
         RuntimeError: If token resume fails and no credentials are configured.
     """
     factory = garmin_factory or _default_factory
+    token_dir = token_dir or TOKEN_DIR
     os.makedirs(token_dir, exist_ok=True)
 
     # 1. Try to resume an existing session from cached tokens.
@@ -73,6 +80,8 @@ def get_client(
         logger.debug('Token resume failed, falling back to fresh login: %s', exc)
 
     # 2. Fresh login using credentials, handling MFA via prompt callback.
+    if credentials is not None:
+        email, password = credentials()
     if not email or not password:
         load_dotenv()
         email = os.environ.get('GARMIN_EMAIL')
