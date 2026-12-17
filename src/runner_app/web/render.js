@@ -428,6 +428,9 @@
   // --- Runs ------------------------------------------------------------------
 
   function renderRuns(panel) {
+    // the list is rebuilt on every draw, so its scroll position is carried over
+    const before = panel.querySelector('.runs-scroll');
+    const scrolled = before ? before.scrollTop : 0;
     clear(panel);
     const board = state.board;
     if (!board) return;
@@ -435,7 +438,11 @@
     if (!runs.length) { put(panel, card('Runs', {}, h('p', { class: 'muted', text: 'No runs yet.' }))); return; }
     if (!state.runId || !runs.some((r) => r.activity_id === state.runId)) state.runId = runs[0].activity_id;
     const sessions = Array.from(new Set(runs.map((r) => r.session).filter(Boolean)));
-    const sel = (key, values, words) => h('select', { on: { change: (e) => { state.runFilter[key] = e.target.value; drawRuns(); } } },
+    const sel = (key, values, words) => h('select', { on: { change: (e) => {
+      state.runFilter[key] = e.target.value;
+      panel.querySelector('.runs-scroll').scrollTop = 0; // a new list starts at its top
+      drawRuns();
+    } } },
       h('option', { value: '', text: words }), values.map((v) => {
         const o = h('option', { value: v, text: v });
         if (state.runFilter[key] === v) o.selected = true;
@@ -454,6 +461,7 @@
     const run = runs.find((r) => r.activity_id === state.runId);
     const full = (board.recent_runs || []).find((r) => r.activity_id === state.runId) || run;
     put(panel, h('div', { class: 'runs' }, list, runDetail(full, board)));
+    list.querySelector('.runs-scroll').scrollTop = scrolled;
   }
 
   function runDetail(run, board) {
