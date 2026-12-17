@@ -271,4 +271,10 @@ def test_the_race_dashboard_has_what_the_race_screen_reads(payloads, path):
 
 def test_a_recent_run_carries_its_trace(payloads):
     run = payloads[0]['recent_runs'][0]
-    assert set(run['trace']) == {'t_s', 'dist_m', 'pace_s_per_km', 'hr'}
+    assert set(run['trace']) == {
+        't_s',
+        'dist_m',
+        'pace_s_per_km',
+        'pace_smooth',
+        'hr',
+    }

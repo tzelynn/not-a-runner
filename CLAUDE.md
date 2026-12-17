@@ -162,7 +162,7 @@ orchestration, and everything between them is a pure metric module.
 | `trends.py` | `fit_critical_speed` → `CriticalSpeedFit` (CS = slope, D' = intercept of the linear distance–time fit, plus a confidence tier) and `pacing_strategy` (`negative`/`even`/`positive`/`unknown`). |
 | `progression.py` | `progression_metrics` → `perf_trend` (chronological perf_index + 5-run rolling mean) and `pace_duration_curve` (best `avg_speed_mps` per standard distance bucket, matched within 10%); `best_efforts` adds the run each bucket's best came from. |
 | `factors.py` | `attribute_factors` → `FactorResult`: elastic-net (`ElasticNetCV`) over `TimeSeriesSplit` CV plus permutation importance, with Spearman collinearity clustering and a hard predictor cap. |
-| `runs.py` | `run_detail_table` — the single pass over the streams: one row per run with GAP, perf index, TRIMP, EF, decoupling, HR drift, pacing strategy and time in each HR zone (`hr_zone_seconds`). `perf_table_from_details` / `daily_trimp_from_details` derive what the rest of the pipeline used to recompute. `run_trace` downsamples one stream to at most `cfg.dashboard_trace_points` time-bucketed points (elapsed s, distance, pace, HR) for the Runs screen's chart |
+| `runs.py` | `run_detail_table` — the single pass over the streams: one row per run with GAP, perf index, TRIMP, EF, decoupling, HR drift, pacing strategy and time in each HR zone (`hr_zone_seconds`). `perf_table_from_details` / `daily_trimp_from_details` derive what the rest of the pipeline used to recompute. `run_trace` downsamples one stream to at most `cfg.dashboard_trace_points` time-bucketed points (elapsed s, distance, pace, pace smoothed over `cfg.dashboard_trace_smooth_s`, HR) for the Runs screen's chart |
 | `readouts.py` | `run_readouts` → one plain-language `RunReadout` per run: the session type (`Easy`/`Long easy`/`Steady`/`Hard`), a tiered verdict judged against what that session asks for, a one-sentence `summary` (the main-screen line), the comparison with the athlete's own recent form, the one change that would improve the next one, and a `topic` key so the same advice can be merged with a matching insight. `advice_summary` collapses a window's advice by verdict and keeps the `activity_ids` behind each item |
 | `insights.py` | `derive_insights` → ranked `Insight(key, title, detail, action, tier, confidence, summary)` findings, plus the aggregates they share with the charts (`weekly_summary`, `intensity_shares`, `zone_totals`, `headline_stats`). `summary` is the short main-screen sentence; `detail` keeps the full reasoning for Details |
 | `plan.py` | `build_week_plan` → `WeekPlan`: the Today screen's lead. Collapses the frames above into one decision — a `build`/`hold`/`ease` stance with a one-sentence `summary` and the reasons behind it, a weekly volume and 80/20 intensity target, a `Session` menu (each with `km` and its zone `pace`) sized from the athlete's own run frequency, the `next_session`, and the recurring fixes from `advice_summary`. `week_schedule` → `WeekSchedule` lays that menu onto days: the user's chosen days or their habit (from `raceplan.weekday_volume_shares`), the long run on the chosen or biggest day, quality sessions placed so no two hard days (long run included) are closer than `cfg.plan_min_hard_gap_days`, easy kilometres split by habit, and a sentence for every compromise (merged easy runs, an unavoidable back-to-back). Empty — never invented — with no choice and too little history. Measures nothing new; every threshold is an `AnalysisConfig` field |
@@ -229,7 +229,7 @@ functions with the same arguments the CLI would pass, so the payloads it
 writes are the CLI's, and the page draws them without deciding anything.
 
 Tests mirror modules: `tests/` covers `garmin_export` (46 tests),
-`tests/analysis/` covers `running_analysis` (547), `tests/app/` covers
+`tests/analysis/` covers `running_analysis` (551), `tests/app/` covers
 `runner_app` (163). Pure logic is unit-tested against fixtures; network is
 exercised via injected fakes (no real API in the suite). The app tests are the
 exception to "fakes": `tests/app/conftest.py` starts **a real uvicorn server on
@@ -660,9 +660,11 @@ layer and a mocked transport would assert nothing.
   target per point, so a 460-day daily series costs nothing extra.
 - **A pause in a run is not a pace.** The trace's time buckets include stops,
   which read as twenty-minute kilometres and draw a spike through the chart.
-  `render.traceChart` gaps any pace outside the run's own 2nd-98th percentile
-  range (widened by half its span) rather than plotting it; the table twin
-  still lists every bucket.
+  `runs._smooth_pace` is a rolling *median* first for that reason: a mean
+  spreads the stop over its neighbours.
+  `render.traceChart` draws only the smoothed line; the table twin lists both. Pace and heart rate
+  are two stacked charts with one hover, not two axes whose crossings mean
+  nothing.
 - **`norms` percentiles clamp to 1-99 and flag extrapolation.** The published
   tables stop at the 10th and 90th; `percentile_of` extrapolates with the
   outermost segment's slope but clamps, and `Comparison.extrapolated` makes the
@@ -928,7 +930,7 @@ user's file, made on purpose, and `erase` leaves it alone.
 
 ## Status / known follow-ups
 
-- Fully unit-tested (756 tests: 46 export + 547 analysis + 163 app).
+- Fully unit-tested (760 tests: 46 export + 551 analysis + 163 app).
 - **The Mac app is built** — `src/runner_app/`, console script
   `not-a-runner`, spec at
   `docs/superpowers/specs/2026-12-14-mac-app-dashboards-design.md`. Against the

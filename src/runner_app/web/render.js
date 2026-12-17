@@ -129,6 +129,7 @@
     actions: null,
     range: '12w',
     runId: null,
+    revealRun: false,
     runFilter: { session: '', tier: '' },
     traceX: 'time',
     raceWeek: null,
@@ -167,6 +168,7 @@
 
   function openRun(id) {
     state.runId = id;
+    state.revealRun = true;
     goTo('runs');
   }
 
@@ -410,7 +412,7 @@
           h('p', { class: 'muted', text: c.because }),
           c.run_ids && c.run_ids.length ? h('div', { class: 'run-links' }, 'Runs: ', c.run_ids.slice(-6).map((id) => {
             const run = (state.board.runs || []).find((r) => r.activity_id === id);
-            return h('button', { class: 'link small', type: 'button', text: run ? `${run.weekday} ${run.date.slice(5)}` : id, on: { click: () => openRun(id) } });
+            return h('button', { class: 'link small', type: 'button', text: run ? run.date_label : id, on: { click: () => openRun(id) } });
           })) : null);
         const item = h('li', { class: `change tier-${c.tier}` },
           h('button', { type: 'button', class: 'change-text', on: { click: () => { more.hidden = !more.hidden; item.classList.toggle('open', !more.hidden); } } }, dot(c.tier), ' ', c.text),
@@ -434,7 +436,7 @@
     const width = run.distance ? (run.distance.km / longest) * 100 : 0;
     return h('button', { type: 'button', class: 'run-row', title: run.advice || run.summary || null, on: { click: () => openRun(run.activity_id) } },
       dot(run.tier),
-      h('span', { class: 'run-day', text: `${run.weekday} ${run.date.slice(5)}` }),
+      h('span', { class: 'run-day', text: run.date_label }),
       h('span', { class: 'run-km num', text: run.distance ? run.distance.label.replace(' km', '') : '—' }),
       h('span', { class: 'run-what', text: run.session || 'Run' }),
       h('span', { class: 'run-verdict', text: run.verdict || '' }),
@@ -512,31 +514,52 @@
     const shown = runs.filter((r) => (!state.runFilter.session || r.session === state.runFilter.session) && (!state.runFilter.tier || r.tier === state.runFilter.tier));
     const list = h('div', { class: 'runs-list' },
       h('div', { class: 'filters' }, sel('session', sessions, 'Every session'), sel('tier', ['good', 'warning', 'critical', 'neutral'], 'Every verdict')),
-      h('div', { class: 'runs-scroll' }, shown.map((r) => h('button', {
-        type: 'button',
-        class: `runs-item${r.activity_id === state.runId ? ' on' : ''}`,
-        on: { click: () => { state.runId = r.activity_id; drawRuns(); } },
-      }, dot(r.tier), h('div', {},
-        h('div', { class: 'runs-item-top' }, h('strong', { text: `${r.session || 'Run'} · ${r.distance ? r.distance.label : ''}` }), h('span', { class: 'muted small', text: `${r.weekday} ${r.date}` })),
-        h('div', { class: 'muted small', text: r.verdict || '' }))))));
+      h('div', { class: 'runs-scroll' }, shown.length
+        ? shown.map((r, i) => [
+          i && shown[i - 1].month_label === r.month_label ? null : h('div', { class: 'runs-month', text: r.month_label }),
+          h('button', {
+            type: 'button',
+            class: `runs-item${r.activity_id === state.runId ? ' on' : ''}`,
+            'aria-pressed': String(r.activity_id === state.runId),
+            on: { click: () => { state.runId = r.activity_id; drawRuns(); } },
+          },
+          dot(r.tier),
+          h('span', { class: 'runs-item-main' },
+            h('span', {}, h('strong', { text: r.session || 'Run' }), h('span', { class: 'muted small', text: ` ${r.date_label}` })),
+            h('span', { class: 'muted small', text: r.verdict || '' })),
+          h('span', { class: 'runs-item-km num', text: r.distance ? r.distance.label.replace(' km', '') : '—' }))])
+        : h('p', { class: 'empty', text: 'No runs match both filters.' })));
     const run = runs.find((r) => r.activity_id === state.runId);
     const full = (board.recent_runs || []).find((r) => r.activity_id === state.runId) || run;
     put(panel, h('div', { class: 'runs' }, list, runDetail(full, board)));
-    list.querySelector('.runs-scroll').scrollTop = scrolled;
+    const scroller = list.querySelector('.runs-scroll');
+    scroller.scrollTop = scrolled;
+    // a run opened from elsewhere may be far down the list
+    const on = state.revealRun && scroller.querySelector('.on');
+    if (on) scroller.scrollTop = on.offsetTop - scroller.offsetTop - 60;
+    state.revealRun = false;
   }
 
   function runDetail(run, board) {
     const g = board.glossary;
+    const split = (label, unit) => {
+      const at = label.endsWith(unit) ? label.length - unit.length : label.length;
+      return [label.slice(0, at), h('small', { text: label.slice(at) })];
+    };
     const facts = h('div', { class: 'facts' },
-      [['Distance', run.distance && run.distance.label], ['Time', run.duration && run.duration.label], ['Pace', run.pace && run.pace.label], ['Heart rate', run.avg_hr && run.avg_hr.label]]
-        .map(([k, v]) => h('div', { class: 'fact' }, h('div', { class: 'muted small', text: k }), h('div', { class: 'fact-value', text: v || '—' }))));
-    const head = h('div', { class: `run-head tier-${run.tier}` },
-      h('div', { class: 'eyebrow', text: `${run.weekday} ${run.date}${run.time ? ` · ${run.time}` : ''}${run.name ? ` · ${run.name}` : ''}` }),
+      [['Distance', run.distance, ' km'], ['Time', run.duration, ''], ['Pace', run.pace, '/km'], ['Heart rate', run.avg_hr, ' bpm']]
+        .map(([k, v, unit]) => h('div', { class: 'fact' }, h('div', { class: 'fact-value num' }, v ? split(v.label, unit) : '—'), h('div', { class: 'muted small', text: k }))));
+    const when = [run.session, `${run.date_label} ${String(run.date || '').slice(0, 4)}`, run.time, run.name].filter(Boolean).join(' · ');
+    const parts = [h('section', { class: 'card run-head' },
+      h('div', { class: 'muted', text: when }),
       h('h1', {}, dot(run.tier), ` ${run.verdict || 'Run'}`),
       run.summary ? h('p', { class: 'lead', text: run.summary }) : null,
-      run.advice ? h('p', { class: 'advice', text: `Next time: ${run.advice}` }) : null,
-      facts);
-    const parts = [card(run.session || 'Run', { cls: 'run-card' }, head)];
+      facts,
+      zonesBar(run, 12),
+      run.shares
+        ? h('div', { class: 'legend' }, INTENSITY.slice(0, 3).map((k, i) => h('span', {}, h('span', { class: 'ch-swatch', style: `background:${k.colour}` }), ` ${k.label} ${Math.round(run.shares[['easy', 'moderate', 'hard'][i]] * 100)}%`)))
+        : h('p', { class: 'muted small', text: 'No heart-rate data, so there is no effort split.' }),
+      run.advice ? h('p', { class: 'next-time' }, h('strong', { text: 'Next time ' }), run.advice) : null)];
 
     const trace = run.trace;
     if (trace && trace.t_s && trace.t_s.length) {
@@ -544,12 +567,11 @@
         type: 'button', class: state.traceX === k ? 'on' : '', text: k === 'time' ? 'Time' : 'Distance',
         on: { click: () => { state.traceX = k; drawRuns(); } },
       })));
-      parts.push(chartCard('Pace and heart rate', { aside: toggle, lead: 'The shaded bands are your pace zones: a line drifting out of its band is the run changing character.' },
+      parts.push(chartCard('How it unfolded', { aside: toggle, lead: 'Pace over its zones, then heart rate. Pace is smoothed; the table has the raw figures too.' },
         (el) => traceChart(el, run, board), () => traceTable(run)));
+    } else if (!trace) {
+      parts.push(h('p', { class: 'muted small', text: `Pace and heart-rate charts are kept for your ${(board.recent_runs || []).length} most recent runs.` }));
     }
-    parts.push(card('Where the time went', {},
-      zonesBar(run, 14),
-      h('div', { class: 'legend' }, INTENSITY.slice(0, 3).map((k, i) => h('span', {}, h('span', { class: 'ch-swatch', style: `background:${k.colour}` }), ` ${k.label}${run.shares ? ` ${Math.round(run.shares[['easy', 'moderate', 'hard'][i]] * 100)}%` : ''}`)))));
     if (run.metrics && run.metrics.length) {
       parts.push(card('The numbers', {},
         h('div', { class: 'metrics' }, run.metrics.map((m) => h('div', { class: 'metric' }, term(g, m.term, m.name), h('strong', { text: m.label })))),
@@ -564,9 +586,9 @@
             { label: 'Pace', colour: 'var(--series-1)', dots: true, fmt: (v) => `${pace(v)}/km`, points: same.map((r) => ({ x: C.parseDate(r.date), y: r.pace.s_per_km })) },
             { label: 'This run', colour: 'var(--series-2)', dots: true, r: 6, fmt: (v) => `${pace(v)}/km`, points: [{ x: C.parseDate(run.date), y: run.pace ? run.pace.s_per_km : null }] },
           ],
-          onPick: (vx) => { const hit = same.find((r) => C.parseDate(r.date) === vx); if (hit) { state.runId = hit.activity_id; drawRuns(); } },
+          onPick: (vx) => { const hit = same.find((r) => C.parseDate(r.date) === vx); if (hit) openRun(hit.activity_id); },
         }),
-        () => table(['Date', 'Pace', 'Verdict'], same.map((r) => [r.date, r.pace.label, r.verdict || '']))));
+        () => table(['Date', 'Pace', 'Verdict'], same.map((r) => [r.date_label, r.pace.label, r.verdict || '']))));
     }
     return h('div', { class: 'run-detail' }, parts);
   }
@@ -575,24 +597,36 @@
     const t = run.trace;
     const xs = state.traceX === 'time' ? t.t_s.map((v) => v / 60) : t.dist_m.map((v) => (v === null ? null : v / 1000));
     const zones = (board.trends && board.trends.zones && board.trends.zones.pace) || [];
-    const ramp = ['var(--ordinal-1)', 'var(--ordinal-2)', 'var(--ordinal-3)', 'var(--series-2)', 'var(--critical)'];
-    const paceVals = t.pace_s_per_km.filter(Number.isFinite).sort((a, b) => a - b);
-    const lo = paceVals[Math.floor(paceVals.length * 0.02)];
-    const hi = paceVals[Math.floor(paceVals.length * 0.98)];
-    const span = (hi - lo) || 30;
-    // A stop at the lights reads as a pace of twenty minutes a kilometre;
-    // drawn, it is a spike through the chart. Leave a gap there instead.
-    const shown = t.pace_s_per_km.map((v) => (Number.isFinite(v) && v <= hi + span * 0.5 && v >= lo - span * 0.5 ? v : null));
-    C.lineChart(el, {
-      height: 240, x: 'number', invert: true, yFmt: pace, y2Fmt: (v) => `${Math.round(v)}`,
-      xFmt: state.traceX === 'time' ? (v) => `${Math.round(v)} min` : (v) => `${v.toFixed(1)} km`,
-      yDomain: [lo - span * 0.15, hi + span * 0.15],
-      bands: zones.map((z, i) => ({ y0: z.fast_s, y1: z.slow_s, colour: ramp[i % ramp.length], label: z.zone })),
-      series: [
-        { label: 'Pace', colour: 'var(--series-1)', fmt: (v) => `${pace(v)}/km`, points: xs.map((x, i) => ({ x, y: shown[i] })) },
-        { label: 'Heart rate', colour: 'var(--series-2)', axis: 'right', fmt: (v) => `${Math.round(v)} bpm`, points: xs.map((x, i) => ({ x, y: t.hr[i] })) },
-      ],
-    });
+    const ramp = ['var(--ordinal-1)', 'var(--ordinal-1)', 'var(--ordinal-2)', 'var(--ordinal-2)', 'var(--ordinal-3)'];
+    const vals = t.pace_smooth.filter(Number.isFinite).sort((a, b) => a - b);
+    const lo = vals[Math.floor(vals.length * 0.02)];
+    const hi = vals[Math.floor(vals.length * 0.98)];
+    const room = Math.max(20, (hi - lo) * 0.3);
+    const byTime = state.traceX === 'time';
+    const points = (ys) => xs.map((x, i) => ({ x, y: ys[i] }));
+    const pacing = { label: 'Pace', colour: 'var(--series-1)', width: 2.5, fmt: (v) => `${pace(v)}/km`, points: points(t.pace_smooth) };
+    const heart = { label: 'Heart rate', colour: 'var(--series-2)', fmt: (v) => `${Math.round(v)} bpm`, points: points(t.hr) };
+    const shared = {
+      x: 'number', group: 'trace', padRight: 74, legend: false,
+      xDomain: [Math.min(...xs.filter(Number.isFinite)), Math.max(...xs.filter(Number.isFinite))],
+      xFmt: byTime ? (v) => `${Math.round(v)} min` : (v) => `${v.toFixed(1)} km`,
+    };
+    C.resetGroup('trace');
+    const boxes = [h('div', { class: 'small-multiple' }), h('div', { class: 'small-multiple' })];
+    put(el, boxes);
+    const hasPace = vals.length > 0;
+    const hasHeart = t.hr.some(Number.isFinite);
+    if (hasPace) {
+      C.lineChart(boxes[0], {
+        ...shared, label: 'Pace', height: 230, invert: true, yFmt: pace, yDomain: [lo - room, hi + room], bandLabels: 'margin', also: [heart],
+        bands: zones.map((z, i) => ({ y0: z.fast_s, y1: z.slow_s, colour: ramp[i % ramp.length], label: z.name })),
+        series: [pacing],
+      });
+    }
+    if (hasHeart) {
+      put(boxes[1], h('div', { class: 'muted small', text: 'Heart rate, bpm' }), h('div'));
+      C.lineChart(boxes[1].lastChild, { ...shared, label: 'Heart rate', height: 130, yFmt: (v) => String(Math.round(v)), also: hasPace ? [pacing] : [], series: [heart] });
+    }
   }
 
   function traceTable(run) {
@@ -600,9 +634,9 @@
     const step = Math.max(1, Math.floor(t.t_s.length / 40));
     const rows = [];
     for (let i = 0; i < t.t_s.length; i += step) {
-      rows.push([hms(t.t_s[i]), t.dist_m[i] === null ? '—' : `${(t.dist_m[i] / 1000).toFixed(2)} km`, `${pace(t.pace_s_per_km[i])}/km`, t.hr[i] === null ? '—' : `${Math.round(t.hr[i])} bpm`]);
+      rows.push([hms(t.t_s[i]), t.dist_m[i] === null ? '—' : `${(t.dist_m[i] / 1000).toFixed(2)} km`, pace(t.pace_smooth[i]), pace(t.pace_s_per_km[i]), t.hr[i] === null ? '—' : `${Math.round(t.hr[i])} bpm`]);
     }
-    return table(['Time', 'Distance', 'Pace', 'Heart rate'], rows);
+    return table(['Time', 'Distance', 'Pace, /km', 'Raw pace', 'Heart rate'], rows);
   }
 
   // --- Trends ----------------------------------------------------------------

@@ -204,6 +204,29 @@ def _trace_value(value: float) -> float | None:
     return round(float(value), 1) if np.isfinite(value) else None
 
 
+def _smooth_pace(pace: list, slice_s: float, cfg: AnalysisConfig) -> list:
+    """Smooth a trace's pace enough to read its shape.
+
+    A rolling median, so a stop at the lights or a GPS jump is outvoted rather
+    than averaged in and the edge of an interval stays an edge, then a rolling
+    mean over the same window to take the steps off.
+
+    Args:
+        pace: Pace per slice, ``None`` where there is none.
+        slice_s: Seconds each slice spans.
+        cfg: Analysis configuration.
+
+    Returns:
+        The smoothed pace, as long as ``pace`` and ``None`` in the same places.
+    """
+    raw = pd.Series(pace, dtype=float)
+    # odd, so the window is centred; three slices is the least that can smooth
+    half = max(1, round(cfg.dashboard_trace_smooth_s / slice_s / 2))
+    window = {'window': 2 * half + 1, 'center': True, 'min_periods': 1}
+    smooth = raw.rolling(**window).median().rolling(**window).mean()
+    return [_trace_value(v) for v in smooth.where(raw.notna())]
+
+
 def run_trace(stream: pd.DataFrame | None, cfg: AnalysisConfig = DEFAULTS) -> dict:
     """Downsample one run's stream into a chartable pace and heart-rate trace.
 
@@ -221,11 +244,13 @@ def run_trace(stream: pd.DataFrame | None, cfg: AnalysisConfig = DEFAULTS) -> di
         cfg: Analysis configuration.
 
     Returns:
-        ``{'t_s', 'dist_m', 'pace_s_per_km', 'hr'}``, each a list of equal
-        length, ``None`` where a slice carried no usable value. Every list is
-        empty when the stream cannot support a trace.
+        ``{'t_s', 'dist_m', 'pace_s_per_km', 'pace_smooth', 'hr'}``, each a
+        list of equal length, ``None`` where a slice carried no usable value.
+        ``pace_smooth`` is the pace over ``cfg.dashboard_trace_smooth_s``.
+        Every list is empty when the stream cannot support a trace.
     """
-    empty = {'t_s': [], 'dist_m': [], 'pace_s_per_km': [], 'hr': []}
+    keys = ('t_s', 'dist_m', 'pace_s_per_km', 'pace_smooth', 'hr')
+    empty = {key: [] for key in keys}
     if stream is None or 'elapsed_s' not in stream or len(stream) < 2:
         return empty
     t = pd.to_numeric(stream['elapsed_s'], errors='coerce').to_numpy(dtype=float)
@@ -268,4 +293,5 @@ def run_trace(stream: pd.DataFrame | None, cfg: AnalysisConfig = DEFAULTS) -> di
         out['hr'].append(
             _trace_value(np.nanmean(seg_hr)) if np.isfinite(seg_hr).any() else None
         )
+    out['pace_smooth'] = _smooth_pace(out['pace_s_per_km'], edges[1] - edges[0], cfg)
     return out

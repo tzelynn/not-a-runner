@@ -262,6 +262,9 @@
    * opts.yFmt / opts.y2Fmt: tick formatters.  opts.group: linked hover name.
    * opts.markers: [{x, label}] vertical rules.  opts.robust: trim outliers.
    * opts.onPick(x): called on click with the nearest x.
+   * opts.padRight: right margin, so stacked charts can line up.
+   * opts.bandLabels: 'margin' puts band names beside the plot, not over it.
+   * opts.also: series named in the tooltip but drawn elsewhere.
    * opts.drag: {x, onMove(x)} a draggable vertical marker.
    */
   // A key for a chart with more than one series: colour and dash, named.
@@ -271,7 +274,7 @@
     for (const s of series) {
       const item = document.createElement('span');
       const sw = document.createElement('span');
-      sw.className = s.dashed ? 'ch-swatch dashed' : 'ch-swatch';
+      sw.className = `ch-swatch${s.dashed ? ' dashed' : s.dots ? ' round' : ' line'}`;
       sw.style.setProperty(s.dashed ? 'border-color' : 'background', s.colour);
       item.append(sw, document.createTextNode(` ${s.label}${s.axis === 'right' ? ' (right axis)' : ''}`));
       box.appendChild(item);
@@ -284,7 +287,7 @@
     if (!series.length) return empty(container, opts.empty);
     const height = opts.height || 220;
     const hasRight = series.some((s) => s.axis === 'right');
-    const pad = { ...PAD, right: hasRight ? 48 : PAD.right };
+    const pad = { ...PAD, right: opts.padRight || (hasRight ? 48 : PAD.right) };
     const { svg, width } = frame(container, height, opts);
     if (series.length > 1 && opts.legend !== false) legend(container, series);
 
@@ -294,6 +297,10 @@
     let x1 = Math.max(...xs);
     if (opts.xDomain) [x0, x1] = opts.xDomain;
     if (x0 === x1) { x0 -= 1; x1 += 1; }
+    // room for a whole dot at either end, rather than half of one
+    const inset = !opts.xDomain && series.some((s) => s.dots) ? ((x1 - x0) * 10) / width : 0;
+    x0 -= inset;
+    x1 += inset;
     const x = scale(x0, x1, pad.left, width - pad.right);
 
     const left = series.filter((s) => s.axis !== 'right');
@@ -318,12 +325,17 @@
     const plot = svgEl('g', { 'clip-path': `url(#${clipId})` });
 
     for (const b of opts.bands || []) {
-      const a = y(Math.max(Math.min(b.y0, b.y1), Math.min(ly[0], ly[1])));
-      const c = y(Math.min(Math.max(b.y0, b.y1), Math.max(ly[0], ly[1])));
+      // clamped to the axis at both ends, so a band off the scale has no height
+      const within = (v) => Math.max(Math.min(...ly), Math.min(Math.max(...ly), v));
+      const a = y(within(b.y0));
+      const c = y(within(b.y1));
+      if (a === c) continue;
       plot.appendChild(svgEl('rect', {
         x: pad.left, width: width - pad.left - pad.right, y: Math.min(a, c), height: Math.abs(c - a), class: 'ch-band',
       }, { fill: b.colour || 'var(--series-3)' }));
-      if (b.label) text(plot, width - pad.right - 4, Math.min(a, c) + 11, b.label, 'ch-band-label', 'end');
+      if (b.label && opts.bandLabels === 'margin') {
+        if (Math.abs(c - a) >= 12) text(svg, width - pad.right + 8, (a + c) / 2 + 4, b.label, 'ch-band-label', 'start');
+      } else if (b.label) text(plot, width - pad.right - 4, Math.min(a, c) + 11, b.label, 'ch-band-label', 'end');
     }
 
     yAxis(svg, niceTicks(Math.min(...ly), Math.max(...ly), 4), y, pad.left, width - pad.right, opts.yFmt || String, 'left');
@@ -424,7 +436,7 @@
       broadcast(vx);
       if (dragging && drag) { drag.place(vx); opts.drag.onMove(vx); }
       const rows = [];
-      for (const s of series) {
+      for (const s of series.concat(opts.also || [])) {
         const p = s.points.find((q) => q.x === vx);
         if (p && finite(p.y)) rows.push([s.label, (s.fmt || String)(p.y), s.colour]);
       }

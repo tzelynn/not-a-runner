@@ -480,32 +480,35 @@ label.check { flex-direction: row; align-items: center; gap: 8px; margin: 8px 0;
 /* runs screen */
 .runs { display: grid; grid-template-columns: 300px 1fr; gap: 16px; align-items: start; }
 .runs-list { position: sticky; top: 70px; background: var(--surface-1); border-radius: var(--radius); overflow: hidden; }
-.filters { display: flex; gap: 6px; padding: 10px; border-bottom: 1px solid var(--border); }
+.filters { display: flex; gap: 6px; padding: 12px; }
 .filters select { flex: 1; font-size: 12px; }
-.runs-scroll { max-height: calc(100vh - 170px); overflow-y: auto; }
+.runs-scroll { max-height: calc(100vh - 170px); overflow-y: auto; padding: 0 8px 8px; }
+.runs-month { position: sticky; top: 0; z-index: 1; padding: 8px 8px 6px; font-size: 12px; font-weight: 600; color: var(--muted); background: var(--surface-1); }
 .runs-item {
-  display: flex;
-  gap: 9px;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: 9px 1fr auto;
+  gap: 10px;
+  align-items: center;
   width: 100%;
   text-align: left;
   border: none;
-  border-radius: 0;
-  border-bottom: 1px solid var(--border);
+  border-radius: 9px;
   background: none;
-  padding: 9px 12px;
+  padding: 8px;
 }
-.runs-item .tier-dot { margin-top: 6px; }
-.runs-item > div { flex: 1; min-width: 0; }
-.runs-item-top { display: flex; justify-content: space-between; gap: 6px; }
+.runs-item-main { display: flex; flex-direction: column; min-width: 0; }
+.runs-item-km { font-size: 19px; }
 .runs-item.on { background: color-mix(in srgb, var(--accent) 14%, var(--surface-1)); }
-.run-head h1 { font-size: 22px; display: flex; align-items: center; gap: 8px; margin: 4px 0; }
+.run-detail { min-width: 0; }
+.run-head h1 { font-size: 26px; line-height: 1.2; display: flex; align-items: center; gap: 10px; margin: 6px 0; }
 .run-head h1 .tier-dot { width: 12px; height: 12px; }
-.facts { display: flex; gap: 26px; margin-top: 12px; flex-wrap: wrap; }
-.fact-value { font-size: 17px; font-weight: 640; }
-.metrics { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; margin: 6px 0; }
-.metric { background: var(--surface-2); border-radius: 9px; padding: 8px 11px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; color: var(--text-secondary); }
-.metric strong { font-size: 16px; color: var(--text-primary); }
+.facts { display: grid; grid-template-columns: repeat(4, auto); justify-content: space-between; gap: 16px; margin: 20px 0 18px; }
+.fact-value { font-size: 32px; line-height: 1.15; white-space: nowrap; }
+.fact-value small { font-size: 16px; color: var(--muted); }
+.next-time { margin: 16px 0 0; padding: 12px 14px; border-radius: 10px; background: var(--surface-2); }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: 0 28px; margin: 6px 0 12px; }
+.metric { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--border); font-size: 13px; color: var(--text-secondary); }
+.metric strong { font: 700 18px var(--num); color: var(--text-primary); white-space: nowrap; }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); margin-top: 6px; align-items: center; }
 
 /* race */
@@ -573,6 +576,8 @@ svg.ch { display: block; overflow: visible; }
 .ch-drag line { stroke: var(--series-2); stroke-width: 2; }
 .ch-drag circle { fill: var(--series-2); }
 .ch-swatch { display: inline-block; width: 9px; height: 9px; border-radius: 2px; vertical-align: middle; }
+.ch-swatch.round { border-radius: 50%; }
+.ch-swatch.line { width: 14px; height: 3px; }
 .ch-swatch.dashed { background: none; height: 0; width: 14px; border-top: 2px dashed; border-radius: 0; }
 .hr-zones { display: flex; gap: 6px 16px; flex-wrap: wrap; font-size: 12px; color: var(--text-secondary); margin-top: 10px; }
 .ch-swatch.hatch { background: repeating-linear-gradient(45deg, var(--grid), var(--grid) 2px, transparent 2px, transparent 4px); border: 1px solid var(--axis); }
@@ -653,6 +658,7 @@ svg.ch { display: block; overflow: visible; }
 @media (max-width: 900px) {
   .hero, .runs, .fan, .road { grid-template-columns: 1fr; }
   .road-end { text-align: left; }
+  .facts { grid-template-columns: 1fr 1fr; }
   .run-row { grid-template-columns: 12px 80px 50px 1fr; }
   .run-row .run-verdict, .run-row .run-zones { grid-column: 2 / -1; }
 }

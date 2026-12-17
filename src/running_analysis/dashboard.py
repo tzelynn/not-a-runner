@@ -37,7 +37,7 @@ from .insights import CRITICAL, GOOD, NEUTRAL, WARNING
 
 #: Bumped whenever the payload's shape changes, so a file written by an older
 #: build is detected and rebuilt rather than mis-rendered.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 #: Technical labels that never appear in main-screen text. The idea is said in
 #: words there; the name lives in the hover gloss and in Details.
@@ -533,6 +533,10 @@ def _run_entry(row, read, terms: _Terms) -> dict:
         'activity_id': str(row.get('activity_id')),
         'date': _date(start),
         'weekday': start.strftime('%a') if not pd.isna(start) else None,
+        'date_label': f'{start:%a} {_day_label(start)}'
+        if not pd.isna(start)
+        else fmt.MISSING,
+        'month_label': f'{start:%B %Y}' if not pd.isna(start) else fmt.MISSING,
         'time': start.strftime('%H:%M') if not pd.isna(start) else None,
         'name': row.get('activity_name')
         if isinstance(row.get('activity_name'), str)
@@ -572,6 +576,7 @@ def _runs(results: dict, cfg: AnalysisConfig, terms: _Terms) -> tuple[list, list
             't_s': [],
             'dist_m': [],
             'pace_s_per_km': [],
+            'pace_smooth': [],
             'hr': [],
         }
         recent.append(full)

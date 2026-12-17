@@ -1,5 +1,6 @@
 import numpy as np
 import pandas as pd
+import pytest
 
 from running_analysis import runs
 from running_analysis.athlete import AthleteProfile
@@ -160,3 +161,40 @@ def test_daily_trimp_from_details_sums_per_calendar_day():
         }
     )
     assert runs.daily_trimp_from_details(detail) == {'2026-01-01': 75.0}
+
+
+def _paced_stream(paces, step_s=5):
+    """A stream whose every sample covers ground at the given pace."""
+    t = np.arange(len(paces) + 1) * float(step_s)
+    moved = np.concatenate([[0.0], np.cumsum(step_s / np.asarray(paces) * 1000.0)])
+    return pd.DataFrame({'elapsed_s': t, 'distance_m': moved, 'hr': 150.0})
+
+
+def test_the_smoothed_pace_steadies_a_jagged_run():
+    noisy = np.where(np.arange(240) % 2, 400.0, 320.0)
+    trace = runs.run_trace(_paced_stream(noisy))
+    raw = np.array(trace['pace_s_per_km'], dtype=float)
+    smooth = np.array(trace['pace_smooth'], dtype=float)
+    assert len(smooth) == len(raw)
+    assert np.nanstd(smooth) < np.nanstd(raw) / 4
+
+
+def test_a_stop_does_not_bend_the_smoothed_pace():
+    paces = np.full(240, 360.0)
+    paces[120:123] = 6000.0  # fifteen seconds at the lights
+    trace = runs.run_trace(_paced_stream(paces))
+    assert np.nanmax(trace['pace_s_per_km']) > 1000
+    assert np.nanmax(trace['pace_smooth']) == pytest.approx(360.0, abs=2)
+
+
+def test_a_three_minute_interval_keeps_its_pace_when_smoothed():
+    paces = np.full(240, 400.0)
+    paces[100:136] = 280.0
+    trace = runs.run_trace(_paced_stream(paces))
+    assert np.nanmin(trace['pace_smooth']) == pytest.approx(280.0, abs=2)
+
+
+def test_the_smoothed_pace_is_missing_where_the_pace_is():
+    stream = _paced_stream(np.full(60, 360.0)).drop(columns='distance_m')
+    trace = runs.run_trace(stream)
+    assert trace['pace_smooth'] == [None] * len(trace['t_s'])

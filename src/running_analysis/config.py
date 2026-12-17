@@ -302,6 +302,7 @@ class AnalysisConfig:
     # Dashboard presentation (spec: 2026-12-14-mac-app-dashboards-design.md).
     report_recent_runs: int = 15           # runs on the dashboard's recent list
     dashboard_trace_points: int = 300      # max points per run trace, time-bucketed
+    dashboard_trace_smooth_s: float = 60.0  # window of the trace's smoothed pace
     dashboard_max_changes: int = 3         # "things to change this week" shown
     dashboard_max_words: int = 25          # longest main-screen sentence, in words
 
