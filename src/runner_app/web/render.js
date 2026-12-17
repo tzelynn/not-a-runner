@@ -27,7 +27,7 @@
       else if (k === 'hidden') el.hidden = true;
       else el.setAttribute(k, v === true ? '' : String(v));
     }
-    for (const kid of kids.flat()) {
+    for (const kid of kids.flat(Infinity)) {
       if (kid === null || kid === undefined || kid === false) continue;
       el.appendChild(typeof kid === 'string' || typeof kid === 'number' ? document.createTextNode(String(kid)) : kid);
     }
@@ -36,7 +36,7 @@
 
   // Element.append writes null as the text "null"; this skips it, as h() does.
   function put(el, ...kids) {
-    el.append(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
+    el.append(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
     return el;
   }
 
@@ -46,7 +46,6 @@
   }
 
   const TIER_WORD = { good: 'on track', warning: 'worth attention', critical: 'act now', neutral: 'context' };
-  const TREND_ARROW = { up: '↑', down: '↓', flat: '→', unknown: '·' };
   const ZONE_COLOURS = ['var(--ordinal-1)', 'var(--ordinal-1)', 'var(--ordinal-2)', 'var(--ordinal-3)', 'var(--ordinal-3)'];
   const INTENSITY = [
     { label: 'Easy', colour: 'var(--ordinal-1)' },
@@ -135,10 +134,18 @@
     raceWeek: null,
     selectedDay: null,
     monthOpen: false,
+    entered: false,
+    day: null,
     detailsQuery: '',
     tab: 'today',
     panels: {},
   };
+
+  // What the toolbar says: the screen's name, and on Today the date.
+  function title(tab, day) {
+    if (tab !== 'today') return tab[0].toUpperCase() + tab.slice(1);
+    return day.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+  }
 
   function goTo(tab, after) {
     if (state.actions && state.actions.showTab) state.actions.showTab(tab);
@@ -149,6 +156,8 @@
   function showTab(tab) {
     state.tab = tab;
     for (const [name, panel] of Object.entries(state.panels)) panel.hidden = name !== tab;
+    const heading = document.getElementById('toolbar-title');
+    if (heading) heading.textContent = title(tab, state.day || new Date());
     for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false');
     // charts measure their container, so a newly shown tab is redrawn
     if (tab === 'trends') drawTrends();
@@ -163,104 +172,157 @@
 
   // --- Today -----------------------------------------------------------------
 
-  function ring(done, target) {
-    const size = 64;
-    const r = 26;
-    const frac = target > 0 ? Math.min(1, done / target) : 0;
-    const NS = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
-    svg.setAttribute('class', 'ring');
-    const bg = document.createElementNS(NS, 'circle');
-    bg.setAttribute('cx', 32); bg.setAttribute('cy', 32); bg.setAttribute('r', r);
-    bg.setAttribute('class', 'ring-bg');
-    const fg = document.createElementNS(NS, 'circle');
-    fg.setAttribute('cx', 32); fg.setAttribute('cy', 32); fg.setAttribute('r', r);
-    fg.setAttribute('class', 'ring-fg');
-    const len = 2 * Math.PI * r;
-    fg.setAttribute('stroke-dasharray', `${len * frac} ${len}`);
-    fg.setAttribute('transform', 'rotate(-90 32 32)');
-    put(svg, bg);
-    if (frac > 0) put(svg, fg);
-    return svg;
+  // A screen section with no box around it: spacing does the grouping.
+  function section(title, aside, ...body) {
+    return h('section', { class: 'sect' }, h('div', { class: 'sect-head' }, h('h2', { text: title }), aside || null), ...body);
   }
 
-  // How much of the week has been easy, against how much should be. One bar:
-  // the fill is what was run, the marker is the aim.
-  function easyGauge(vol) {
-    const e = vol.easy_share;
-    const at = (v) => `${Math.max(0, Math.min(1, v)) * 100}%`;
-    return h('div', { class: 'gauge' },
-      h('div', { class: 'gauge-label' }, h('strong', { text: 'Easy running this week' }), h('span', {}, dot(e.tier), ` ${e.text}`)),
-      h('div', { class: 'gauge-bar' },
-        e.done ? h('span', { class: 'gauge-fill', style: `width:${at(e.done)}` }) : null,
-        h('span', { class: 'gauge-aim', style: `left:${at(e.target)}` })),
-      h('div', { class: 'gauge-scale muted small' }, h('span', { style: `right:${at(1 - e.target)}`, text: `aim ${e.target_label} ` })),
-      h('div', { class: 'muted small', text: `Aim for about ${vol.easy ? vol.easy.label : '—'} easy and ${vol.quality ? vol.quality.label : '—'} hard.` }));
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function svg(tag, attrs, words) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    if (words) el.textContent = words;
+    return el;
   }
 
-  // The race ahead: days left, and the phases between here and there.
-  function countdown(race) {
-    const projected = state.race && state.race.prediction && state.race.race && state.race.race.date === race.date ? state.race.prediction.time : null;
-    const phases = race.phases || [];
-    return h('section', { class: 'card countdown' },
-      h('div', { class: 'countdown-days' },
-        h('div', { class: 'huge', text: race.days_label }),
-        race.days_unit ? h('div', { class: 'muted', text: race.days_unit }) : null),
-      h('div', { class: 'countdown-main' },
-        h('div', { class: 'countdown-head' },
-          h('div', {}, h('div', { class: 'big', text: race.label }), h('div', { class: 'muted', text: race.date_label })),
-          h('div', { class: 'card-aside' },
-            projected ? h('span', { class: 'muted', text: `projected ${projected.label}` }) : null,
-            h('button', { class: 'link small', type: 'button', text: 'Race plan →', on: { click: () => goTo('race') } }))),
-        phases.length ? h('div', { class: 'phases' }, phases.map((p, i) => h('div', { class: `phase${i ? '' : ' now'}`, style: `flex-grow:${p.weeks}` },
-          h('span', { class: 'phase-bar', style: `background:${PHASE_COLOURS[p.phase]}` }),
-          h('span', { class: 'phase-name', text: p.label }),
-          h('span', { class: 'muted small', text: i ? p.weeks_label : `now · ${p.weeks_label}` })))) : null));
+  // The app icon drawn as the week: one lap is the target, the dot is you.
+  // Laps run clockwise from the middle of the top straight.
+  function track(vol) {
+    const done = vol.done ? vol.done.km : 0;
+    const frac = Math.max(0, Math.min(1, done / vol.target.km));
+    const [cx, cy, half, radius] = [200, 105, 95, 91];
+    const lap = (inset) => {
+      const q = radius - inset;
+      return `M${cx} ${cy - q} H${cx + half} A${q} ${q} 0 0 1 ${cx + half} ${cy + q} H${cx - half} A${q} ${q} 0 0 1 ${cx - half} ${cy - q} Z`;
+    };
+    const bend = Math.PI * radius;
+    const length = 4 * half + 2 * bend;
+    const at = (d) => {
+      if (d <= half) return [cx + d, cy - radius];
+      d -= half;
+      if (d <= bend) return [cx + half + radius * Math.sin(d / radius), cy - radius * Math.cos(d / radius)];
+      d -= bend;
+      if (d <= 2 * half) return [cx + half - d, cy + radius];
+      d -= 2 * half;
+      if (d <= bend) return [cx - half - radius * Math.sin(d / radius), cy + radius * Math.cos(d / radius)];
+      return [cx - half + d - bend, cy - radius];
+    };
+    const [x, y] = at(length * frac);
+    const label = vol.done ? vol.done.label : '0 km';
+    const el = svg('svg', { viewBox: '0 0 400 210', class: 'track', role: 'img', 'aria-label': `${label} of ${vol.target.label} this week` });
+    return put(el,
+      svg('path', { d: lap(36), class: 'track-infield' }),
+      svg('path', { d: lap(22), class: 'track-line' }),
+      svg('path', { d: lap(0), class: 'track-lane' }),
+      frac ? svg('path', { d: lap(0), class: 'track-run', 'stroke-dasharray': `${length * frac} ${length}` }) : null,
+      svg('circle', { cx: x, cy: y, r: 14, class: 'track-you' }),
+      svg('text', { x: cx, y: 113, class: 'track-done' }, label.replace(' km', '')),
+      svg('text', { x: cx, y: 137, class: 'track-of' }, `of ${vol.target.label} this week`));
   }
 
-  function banner(week) {
+  // What to do next, why the week is shaped that way, and how far round it is.
+  function hero(week) {
+    const n = week.next_run || {};
     const vol = week.volume || {};
-    const target = vol.target;
-    const done = vol.done;
-    const right = h('div', { class: 'banner-volume' });
-    if (target) {
-      put(right, 
-        ring(done ? done.km : 0, target.km),
-        h('div', {},
-          h('div', { class: 'big', text: `${done ? done.label.replace(' km', '') : '0'} / ${target.label}` }),
-          h('div', { class: 'muted', text: 'this week so far' })),
-      );
-    } else {
-      put(right, h('div', { class: 'muted', text: 'No weekly target yet — log a full week first.' }));
-    }
-    const split = target ? easyGauge(vol) : null;
-    return h('section', { class: `card banner tier-${week.tier}` },
-      h('div', { class: 'banner-main' },
-        h('div', { class: 'eyebrow', text: 'This week' }),
-        h('h1', { text: week.headline }),
-        h('p', { class: 'lead', text: week.summary })),
-      h('div', { class: 'banner-side' }, right, split));
+    const easy = vol.easy_share;
+    return h('section', { class: 'hero' },
+      h('div', { class: 'hero-main' },
+        h('p', { class: 'hero-stance' }, dot(week.tier), h('strong', { text: ` ${week.headline}. ` }), week.summary),
+        h('div', { class: 'hero-label', text: 'Next run' }),
+        h('h1', { text: n.title }),
+        n.pace ? h('div', { class: 'hero-pace num', text: n.pace.label }) : null,
+        h('p', { class: 'hero-why', text: n.why })),
+      h('div', { class: 'hero-side' },
+        vol.target
+          ? [track(vol),
+            easy ? h('p', { class: 'hero-easy' }, dot(easy.tier), ` ${easy.text}`) : null,
+            h('p', { class: 'hero-aim', text: `Aim for ${easy ? `${easy.target_label} easy: ` : ''}about ${vol.easy ? vol.easy.label : '—'} easy and ${vol.quality ? vol.quality.label : '—'} hard.` })]
+          : h('p', { class: 'hero-aim', text: 'No weekly target yet — log a full week first.' })));
   }
 
-  function weekStrip(week) {
+  // The share of a day's distance in each intensity, over every run that day.
+  function dayShares(done) {
+    const runs = (state.board.runs || []).filter((r) => done.activity_ids.includes(r.activity_id) && r.shares && r.distance);
+    const total = runs.reduce((sum, r) => sum + r.distance.km, 0);
+    if (!total) return null;
+    return ['easy', 'moderate', 'hard'].map((k) => runs.reduce((sum, r) => sum + r.shares[k] * r.distance.km, 0) / total);
+  }
+
+  // The week as a skyline: a bar per day, as tall as the run is long. Solid is
+  // run, outlined is planned.
+  function skyline(week) {
     const days = week.schedule || [];
     const src = week.run_days || {};
-    const corner = h('div', { class: 'card-aside' },
-      h('span', { class: 'muted', text: days.length ? (src.source === 'chosen' ? 'your chosen days' : 'your usual days') : '' }),
-      state.actions && state.actions.editRunDays
-        ? h('button', { class: 'link small', type: 'button', text: 'change ›', on: { click: () => state.actions.editRunDays() } })
-        : null);
+    const edit = state.actions && state.actions.editRunDays
+      ? h('button', { class: 'link small', type: 'button', text: 'change ›', on: { click: () => state.actions.editRunDays() } })
+      : null;
     if (!days.length) {
-      return card('The week', { aside: corner },
+      return section('The week', edit,
         h('p', { class: 'muted', text: 'Not enough history yet to know which days you run. Here is the week as a menu.' }),
         menu(week.sessions),
         monthAhead(week));
     }
-    const today = days.find((d) => d.date === state.selectedDay) || days.find((d) => d.is_today) || days.find((d) => d.kind !== 'rest');
-    return card('The week', { aside: corner },
-      ...dayStrip(days, today, (d) => { state.selectedDay = d.date; }, (src.notes || []).map((n) => h('p', { class: 'note', text: n }))),
-      monthAhead(week));
+    const distance = (d) => (d.done ? d.done.distance : d.distance);
+    const longest = Math.max(1, ...days.map((d) => (distance(d) ? distance(d).km : 0)));
+    const detail = h('div', { class: 'day-detail', hidden: true });
+    const show = (d) => {
+      clear(detail).hidden = !d;
+      if (d) put(detail, dayDetail(d));
+      for (const cell of row.children) {
+        const on = !!d && cell.dataset.date === d.date;
+        cell.classList.toggle('on', on);
+        cell.setAttribute('aria-expanded', String(on));
+      }
+    };
+    const bar = (d) => {
+      const height = `height:${(distance(d).km / longest) * 72}px`;
+      if (!d.done) return h('span', { class: `sky-bar planned ${d.kind}`, style: height });
+      const shares = dayShares(d.done);
+      return h('span', { class: 'sky-bar', style: height }, shares
+        ? shares.map((s, i) => (s ? h('i', { style: `height:${s * 100}%;background:${INTENSITY[i].colour}` }) : null))
+        : h('i', { style: `height:100%;background:${INTENSITY[3].colour}` }));
+    };
+    const row = h('div', { class: 'sky' }, days.map((d) => h('button', {
+      type: 'button',
+      class: `sky-day kind-${d.kind}${d.is_today ? ' today' : ''}${d.past && !d.done ? ' past' : ''}`,
+      data: { date: d.date },
+      on: { click: () => { state.selectedDay = state.selectedDay === d.date ? null : d.date; show(state.selectedDay ? d : null); } },
+    },
+    h('span', { class: 'sky-plot' }, distance(d)
+      ? [h('span', { class: 'sky-km num', text: distance(d).label.replace(' km', '') }), bar(d)]
+      : null),
+    h('span', { class: 'sky-name', text: d.is_today ? 'Today' : d.weekday }),
+    h('span', { class: 'sky-what' }, d.done ? [dot(d.done.tier), ' done'] : sessionName(d)))));
+    show(days.find((d) => d.date === state.selectedDay) || null);
+    const whose = src.source === 'chosen' ? 'your chosen days' : 'your usual days';
+    return section('The week', h('div', { class: 'card-aside' }, h('span', { class: 'muted small', text: `km · outlined is planned · ${whose}` }), edit),
+      row, (src.notes || []).map((n) => h('p', { class: 'note', text: n })), detail, monthAhead(week));
+  }
+
+  // The road to the race: days left, the phases on the way, and the projection
+  // with the range and tier it must never be printed without.
+  function road(race) {
+    const pr = state.race && state.race.prediction && state.race.race && state.race.race.date === race.date ? state.race.prediction : null;
+    const phases = race.phases || [];
+    return h('section', { class: 'card road' },
+      h('div', {},
+        h('div', { class: 'huge num', text: race.days_label }),
+        race.days_unit ? h('div', { class: 'muted small', text: race.days_unit }) : null),
+      h('div', { class: 'road-main' },
+        h('div', { class: 'road-head' },
+          h('strong', { text: race.label }),
+          h('span', { class: 'muted small', text: race.date_label }),
+          h('button', { class: 'link small', type: 'button', text: 'Race plan →', on: { click: () => goTo('race') } })),
+        phases.length ? h('div', { class: 'road-phases' },
+          phases.map((p, i) => h('div', { class: `road-phase${i ? '' : ' now'}`, style: `flex-grow:${p.weeks}` },
+            h('b', { style: `background:${PHASE_COLOURS[p.phase]}` }),
+            p.label,
+            h('span', { class: 'muted', text: p.weeks_label }))),
+          h('span', { class: 'road-you' })) : null),
+      pr ? h('div', { class: 'road-end' },
+        h('div', { class: 'muted small' }, 'projected ', badge(pr.tier)),
+        h('div', { class: 'num road-time', text: pr.time.label }),
+        h('div', { class: 'muted small', text: `${pr.lo.label} to ${pr.hi.label}` })) : null);
   }
 
   function menu(sessions) {
@@ -270,39 +332,35 @@
       h('div', { class: 'muted small', text: s.note }))));
   }
 
-  // Seven days, with the chosen one spelled out underneath. `pick` is the day
-  // opened to begin with; none leaves the detail closed until a click.
-  function dayStrip(days, pick, onPick, notes) {
+  // One day spelled out.
+  function dayDetail(d) {
+    if (d.kind === 'rest' && !d.done) return [h('p', { class: 'muted', text: `${d.weekday}: rest, or an easy walk.` })];
+    return [
+      h('div', { class: 'day-detail-head' }, h('strong', { text: `${d.weekday} · ${d.session}` }), d.pace ? h('span', { class: 'muted', text: d.pace.label }) : null),
+      d.detail ? h('p', { text: d.detail }) : null,
+      h('p', { class: 'muted', text: d.note }),
+      d.done ? h('p', {}, dot(d.done.tier), ` Ran ${d.done.distance.label}${d.done.verdict ? ` — ${d.done.verdict}` : ''} `,
+        h('button', { class: 'link small', type: 'button', text: 'open run', on: { click: () => openRun(d.done.activity_ids[d.done.activity_ids.length - 1]) } })) : null,
+    ];
+  }
+
+  // A week further out: seven days, each opening underneath on a click.
+  function dayStrip(days, notes) {
     const detail = h('div', { class: 'day-detail', hidden: true });
     const showDay = (d) => {
-      if (onPick) onPick(d);
       clear(detail).hidden = false;
-      if (d.kind === 'rest' && !d.done) {
-        put(detail, h('p', { class: 'muted', text: `${d.weekday}: rest, or an easy walk.` }));
-      } else {
-        put(detail,
-          h('div', { class: 'day-detail-head' }, h('strong', { text: `${d.weekday} · ${d.session}` }), d.pace ? h('span', { class: 'muted', text: d.pace.label }) : null),
-          d.detail ? h('p', { text: d.detail }) : null,
-          h('p', { class: 'muted', text: d.note }),
-          d.done ? h('p', {}, dot(d.done.tier), ` Ran ${d.done.distance.label}${d.done.verdict ? ` — ${d.done.verdict}` : ''} `,
-            h('button', { class: 'link small', type: 'button', text: 'open run', on: { click: () => openRun(d.done.activity_ids[d.done.activity_ids.length - 1]) } })) : null,
-        );
-      }
+      put(detail, dayDetail(d));
       for (const cell of strip.children) cell.classList.toggle('on', cell.dataset.date === d.date);
     };
     const strip = h('div', { class: 'strip' }, days.map((d) => h('button', {
       type: 'button',
-      class: `day kind-${d.kind}${d.is_today ? ' today' : ''}${d.past ? ' past' : ''}`,
+      class: `day kind-${d.kind}`,
       data: { date: d.date },
       on: { click: () => showDay(d) },
     },
     h('div', { class: 'day-name', text: d.weekday }),
-    d.past && d.done
-      ? h('div', { class: 'day-session' }, dot(d.done.tier), ` ${d.done.distance.label}`)
-      : h('div', { class: 'day-session', text: shortSession(d) }),
-    d.past && d.done ? h('div', { class: 'day-pace muted', text: '✓ done' })
-      : d.pace && !d.past ? h('div', { class: 'day-pace muted', text: d.pace.label }) : null)));
-    if (pick) showDay(pick);
+    h('div', { class: 'day-session', text: shortSession(d) }),
+    d.pace ? h('div', { class: 'day-pace muted', text: d.pace.label }) : null)));
     return [strip, ...(notes || []), detail];
   }
 
@@ -318,7 +376,7 @@
           w.phase_label ? h('span', { class: 'badge', text: w.phase_label }) : null,
           h('span', { class: 'muted', text: w.volume ? w.volume.label : '' })),
         w.note ? h('p', { class: 'muted small', text: w.note }) : null,
-        w.schedule.length ? dayStrip(w.schedule, null, null, w.schedule_notes.map((n) => h('p', { class: 'note', text: n }))) : menu(w.sessions))));
+        w.schedule.length ? dayStrip(w.schedule, w.schedule_notes.map((n) => h('p', { class: 'note', text: n }))) : menu(w.sessions))));
     const words = () => (state.monthOpen ? 'Hide the weeks ahead ▴' : 'Show the next month ▾');
     const toggle = h('button', { class: 'link', type: 'button', 'aria-expanded': String(!!state.monthOpen), text: words() });
     toggle.addEventListener('click', () => {
@@ -330,27 +388,23 @@
     return h('div', { class: 'month-wrap' }, toggle, body);
   }
 
-  function shortSession(d) {
+  function sessionName(d) {
     if (d.kind === 'rest' || d.kind === 'away') return d.kind;
     if (d.kind === 'race') return 'Race day';
-    const name = { long: 'Long', quality: d.zone === 'I' ? 'Intervals' : 'Threshold', easy: 'Easy' }[d.kind] || d.session;
-    return d.distance ? `${name} ${d.distance.label.replace(' km', '')}` : name;
+    return { long: 'Long', quality: d.zone === 'I' ? 'Intervals' : 'Threshold', easy: 'Easy' }[d.kind] || d.session;
   }
 
-  function nextRun(week) {
-    const n = week.next_run || {};
-    return card('Next run', { cls: 'next' },
-      h('div', { class: 'big', text: n.title }),
-      n.pace ? h('div', { class: 'pace', text: n.pace.label }) : null,
-      h('p', { class: 'muted', text: n.why }));
+  function shortSession(d) {
+    const sized = d.distance && ['long', 'quality', 'easy'].includes(d.kind);
+    return sized ? `${sessionName(d)} ${d.distance.label.replace(' km', '')}` : sessionName(d);
   }
 
   function changes(week) {
     const list = week.changes || [];
     if (!list.length) {
-      return card('Change this week', {}, h('p', { class: 'muted', text: 'Nothing to change: your recent runs did what they were for. Keep going.' }));
+      return section('Change this week', null, h('p', { class: 'muted', text: 'Nothing to change: your recent runs did what they were for. Keep going.' }));
     }
-    return card('Change this week', {},
+    return section('Change this week', null,
       h('ol', { class: 'changes' }, list.map((c) => {
         const more = h('div', { class: 'change-more', hidden: true },
           h('p', { class: 'muted', text: c.because }),
@@ -375,54 +429,61 @@
     ] });
   }
 
-  function runRow(run) {
-    const tail = run.advice
-      ? h('span', { class: 'run-tail', title: run.advice, text: `→ ${run.advice.split(/[.:;]/)[0]}` })
-      : run.form
-        ? h('span', { class: `run-tail form-${run.form.direction}`, title: 'Against your recent form, for the effort it cost', text: `${run.form.direction === 'better' ? '↑' : run.form.direction === 'below' ? '↓' : '→'} ${run.form.label} form` })
-        : h('span', { class: 'run-tail' });
-    return h('button', { type: 'button', class: 'run-row', on: { click: () => openRun(run.activity_id) } },
+  // One run: its verdict, and a bar as long as the run was, split by effort.
+  function runRow(run, longest) {
+    const width = run.distance ? (run.distance.km / longest) * 100 : 0;
+    return h('button', { type: 'button', class: 'run-row', title: run.advice || run.summary || null, on: { click: () => openRun(run.activity_id) } },
       dot(run.tier),
       h('span', { class: 'run-day', text: `${run.weekday} ${run.date.slice(5)}` }),
-      h('span', { class: 'run-what', text: `${run.session || 'Run'} ${run.distance ? run.distance.label : ''}` }),
+      h('span', { class: 'run-km num', text: run.distance ? run.distance.label.replace(' km', '') : '—' }),
+      h('span', { class: 'run-what', text: run.session || 'Run' }),
       h('span', { class: 'run-verdict', text: run.verdict || '' }),
-      tail,
-      h('span', { class: 'run-zones' }, zonesBar(run, 8)));
+      h('span', { class: 'run-zones' }, h('span', { style: `width:${width}%` }, zonesBar(run, 10))));
   }
 
   function recent(board) {
-    const runs = board.recent_runs || [];
-    return card('What your recent runs said', {
-      aside: h('button', { class: 'link small', type: 'button', text: 'See all →', on: { click: () => goTo('runs') } }),
-    }, runs.length ? h('div', { class: 'run-list' }, runs.slice(0, 8).map(runRow)) : h('p', { class: 'muted', text: 'No runs yet.' }));
+    const runs = (board.recent_runs || []).slice(0, 8);
+    const longest = Math.max(1, ...runs.map((r) => (r.distance ? r.distance.km : 0)));
+    return section('What your recent runs said',
+      h('div', { class: 'card-aside' },
+        h('span', { class: 'muted small', text: 'km, and how hard' }),
+        h('button', { class: 'link small', type: 'button', text: 'See all →', on: { click: () => goTo('runs') } })),
+      runs.length ? h('div', { class: 'run-list' }, runs.map((r) => runRow(r, longest))) : h('p', { class: 'muted', text: 'No runs yet.' }));
   }
 
   function stand(board) {
     const chips = board.stand || [];
-    return card('Where you stand', {},
+    return section('Where you stand', null,
       h('div', { class: 'chips' }, chips.map((c) => h('button', {
         type: 'button',
-        class: `chip tier-${c.tier}`,
-        title: `${c.summary}${c.confidence !== 'observed' ? ` (${c.confidence})` : ''}`,
+        class: 'chip',
         on: { click: () => goTo('trends', () => { const el = document.getElementById(`chart-${c.chart}`); if (el) el.scrollIntoView({ behavior: 'smooth' }); }) },
       },
+      dot(c.tier),
       h('span', { class: 'chip-label', text: c.label }),
-      h('span', { class: 'chip-trend', text: `${TREND_ARROW[c.trend] || ''} ${c.state}` }),
-      h('span', { class: 'chip-summary', text: c.summary })))));
+      h('span', { class: 'chip-summary' }, c.summary, c.confidence !== 'observed' ? [' ', badge(c.confidence)] : null)))));
   }
 
   function renderToday(panel) {
     clear(panel);
     const board = state.board;
     if (!board) return;
-    if (board.race) put(panel, countdown(board.race));
-    if (!board.week) {
-      put(panel, card('This week', {}, h('p', { class: 'muted', text: 'There are no runs with heart-rate streams to plan from yet. Sync, and the week appears here.' })));
+    const week = board.week;
+    if (week) {
+      put(panel, hero(week), skyline(week));
     } else {
-      put(panel, banner(board.week), weekStrip(board.week),
-        h('div', { class: 'two' }, nextRun(board.week), changes(board.week)));
+      put(panel, card('This week', {}, h('p', { class: 'muted', text: 'There are no runs with heart-rate streams to plan from yet. Sync, and the week appears here.' })));
     }
-    put(panel, recent(board), stand(board));
+    put(panel,
+      board.race ? road(board.race) : null,
+      h('div', { class: 'two' }, week ? changes(week) : null, stand(board)),
+      recent(board));
+    // the entrance plays once: not again on every refresh or change of screen
+    if (!state.entered && week) {
+      state.entered = true;
+      panel.classList.add('enter');
+      panel.addEventListener('animationend', (e) => { if (e.animationName === (panel.querySelector('.track') ? 'appear' : 'rise')) panel.classList.remove('enter'); });
+    }
   }
 
   // --- Runs ------------------------------------------------------------------
@@ -944,11 +1005,12 @@
       h('div', { class: 'brand', text: 'not a runner' }),
       tabs.map(([k, label]) => h('button', { type: 'button', class: 'nav', data: { tab: k }, text: label, on: { click: () => showTab(k) } })),
       h('p', { class: 'muted small sidebar-foot', text: `Snapshot of ${board ? board.generated_at.replace('T', ' ') : ''}. Data through ${board ? board.data_through : ''}.` }));
+    state.day = board ? new Date(board.generated_at) : null; // a snapshot keeps its own date
     const panels = {};
     const main = h('main', { class: 'content' });
     for (const [k] of tabs) { panels[k] = h('div', { class: 'panel', id: `panel-${k}` }); put(main, panels[k]); }
     app.className = 'shell';
-    put(app, nav, h('div', { class: 'main' }, h('header', { class: 'toolbar' }, h('h1', { class: 'toolbar-title', text: 'not a runner' })), main));
+    put(app, nav, h('div', { class: 'main' }, h('header', { class: 'toolbar' }, h('h1', { class: 'toolbar-title', id: 'toolbar-title' })), main));
     render({ board, race, params: race ? race.inputs : null, panels, actions: null });
     showTab('today');
   }

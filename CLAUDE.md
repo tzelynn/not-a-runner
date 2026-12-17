@@ -218,7 +218,7 @@ nothing here decides a number.
 | `window.py` | `run(app, host, port, url)` — uvicorn on a daemon thread (`_serve` waits for it to listen), then a `pywebview` window (WKWebView) on that same loopback URL, with a native menu (`_menu`: Sync, Export, the screens, Settings) that calls into the page through `window.NARApp`. Downloads allowed, external links to the default browser. The server and its defences are unchanged by the window. |
 | `web/index.html` | The page skeleton: sidebar, toolbar with the Sync pill, one panel per screen, Settings, and the sheets (job log, MFA code, run days, race form). No inline script, no handler attributes. |
 | `web/icon.png` | The Dock icon when run from source (`window.run` passes it to `webview.start`). Rendered, like the bundle's `scripts/icon/icon.icns`, from `scripts/icon/icon.svg`; change the SVG and re-render both. |
-| `web/app.css` | The palette (the old report's, light and dark) and every class the page and the charts use. Opens with `[hidden] { display: none !important; }`. |
+| `web/app.css` | The palette (the old report's data colours on navy-tinted neutrals, light and dark) and every class the page and the charts use. Opens with `[hidden] { display: none !important; }`. |
 | `web/charts.js` | `window.Charts`: hand-built SVG — `lineChart` (two axes, bands, ribbon, inverted pace axes, linked hover across a `group`, draggable marker, legend), `stackedColumns`, `zoneBar`, `waterfall`, `dotWhisker`, `percentileStrip`, `paceRuler`, `timeline` (click a week, drag a range) — plus the shared tooltip. Colours are CSS custom properties, never literals. No library. |
 | `web/render.js` | `window.NAR`: pure payload → DOM for Today, Runs, Trends, Race and Details, plus `mountExport()` for the offline file. No `fetch`, no token, no timers; anything that changes data is an `actions` callback from `app.js`, and a control without one is not drawn. Text goes in with `textContent` only — run names come from Garmin. |
 | `web/app.js` | Everything that talks to the server: `api()` (adds `X-Session-Token` to every mutating request), dashboard loading and the dimmed `refreshing` state, job polling, the Sync pill and ⌘R, the MFA sheet gated on `job.kind === 'sync'`, Settings, run days, the race form, export, erase. Holds `const TOKEN = '__SESSION_TOKEN__';`, the one placeholder the server substitutes. Never inlined into an export. |
@@ -230,7 +230,7 @@ writes are the CLI's, and the page draws them without deciding anything.
 
 Tests mirror modules: `tests/` covers `garmin_export` (46 tests),
 `tests/analysis/` covers `running_analysis` (547), `tests/app/` covers
-`runner_app` (160). Pure logic is unit-tested against fixtures; network is
+`runner_app` (163). Pure logic is unit-tested against fixtures; network is
 exercised via injected fakes (no real API in the suite). The app tests are the
 exception to "fakes": `tests/app/conftest.py` starts **a real uvicorn server on
 a real port** and drives it over real HTTP with `urllib`, because the cookie,
@@ -313,6 +313,11 @@ layer and a mocked transport would assert nothing.
   `docs/superpowers/specs/2026-09-03-report-and-insights-design.md`;
   `charts.js` follows them (ordinal blue ramp for intensity, zero-clamped
   non-negative axes).
+- **Orange (`--you`) means "you are here" in the page's chrome** — the current
+  screen, today, the lap, the place in the race block — and nothing else there;
+  charts keep `--series-2`. The hero is the one saturated block on the page, and
+  sections under it are grouped by spacing (`section()`), not boxes. `--num` is
+  DIN Alternate, which ships with macOS: no web font, so the CSP is unchanged.
 - **Every chart has a table twin.** No value may be reachable only by hovering:
   each chart card has a Table toggle (`render.chartCard`).
 - **The export stays self-contained** — `tasks.export_html` inlines
@@ -337,10 +342,12 @@ layer and a mocked transport would assert nothing.
   is not. For `better='neither'` it says the placement is a placement, not a
   ranking, and makes no fitness claim.
 - **Today leads with the decision, not the measurements.** Order is plan →
-  evidence → reference: the stance banner (the `WeekPlan`), the week on its
-  days, the next run, at most three changes, the recent runs read in plain
-  language, then "where you stand" (only the numbers the stance was decided
-  from). Trends, Runs and Details hold the rest; Details is folded and
+  evidence → reference: the hero (the next run, under the `WeekPlan` stance
+  that shaped it, beside the week's distance as a lap of the track), the week
+  on its days, the road to the race, at most three changes beside "where you
+  stand" (only the numbers the stance was decided from), then the recent runs
+  read in plain language. Each fact is said once: a day's detail opens on a
+  click rather than repeating the hero. Trends, Runs and Details hold the rest; Details is folded and
   searchable — presentation only, so nothing may be *omitted* because it is
   folded. Every tier, caveat and `unavailable_reason` the old reports printed
   is still in a payload and still drawn somewhere. A new finding goes where it
@@ -921,7 +928,7 @@ user's file, made on purpose, and `erase` leaves it alone.
 
 ## Status / known follow-ups
 
-- Fully unit-tested (753 tests: 46 export + 547 analysis + 160 app).
+- Fully unit-tested (756 tests: 46 export + 547 analysis + 163 app).
 - **The Mac app is built** — `src/runner_app/`, console script
   `not-a-runner`, spec at
   `docs/superpowers/specs/2026-12-14-mac-app-dashboards-design.md`. Against the
