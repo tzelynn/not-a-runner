@@ -66,6 +66,17 @@
     return out;
   }
 
+  const CLOCK_STEPS = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 18000];
+
+  /** Ticks for a scale in seconds: round minutes, not round hundreds. */
+  function clockTicks(lo, hi, count) {
+    const rough = (hi - lo) / (count || 4);
+    const step = CLOCK_STEPS.find((s) => s >= rough) || CLOCK_STEPS[CLOCK_STEPS.length - 1];
+    const out = [];
+    for (let v = Math.ceil(lo / step) * step; v <= hi; v += step) out.push(v);
+    return out;
+  }
+
   function extent(values, opts) {
     let lo = Infinity;
     let hi = -Infinity;
@@ -230,12 +241,11 @@
     return { svg, width, height };
   }
 
-  function yAxis(svg, ticks, y, x0, x1, fmt, side) {
+  function yAxis(svg, ticks, y, x0, x1, fmt) {
     for (const t of ticks) {
       const py = y(t);
       svg.appendChild(svgEl('line', { x1: x0, x2: x1, y1: py, y2: py, class: 'ch-grid' }));
-      if (side === 'right') text(svg, x1 + 6, py + 4, fmt(t), 'ch-tick', 'start');
-      else text(svg, x0 - 6, py + 4, fmt(t), 'ch-tick', 'end');
+      text(svg, x0 - 6, py + 4, fmt(t), 'ch-tick', 'end');
     }
   }
 
@@ -252,14 +262,14 @@
   /**
    * Multi-series line chart.
    *
-   * opts.series: [{label, colour, points:[{x, y}], dots, dashed, axis:'left'|'right',
+   * opts.series: [{label, colour, points:[{x, y}], dots, dashed,
    *                fmt (y → string for the tooltip), width}]
    * opts.x: 'time' (x in ms) | 'number'; opts.xFmt for number axes.
-   * opts.bands: [{y0, y1, colour, label}] shaded on the left axis.
+   * opts.bands: [{y0, y1, colour, label}] shaded across the plot.
    * opts.ribbon: {points:[{x, lo, hi}], colour} uncertainty band.
    * opts.invert: lower values at the top (paces).
    * opts.zero: clamp a non-negative left axis at zero.
-   * opts.yFmt / opts.y2Fmt: tick formatters.  opts.group: linked hover name.
+   * opts.yFmt: tick formatter; opts.clock: the axis is in seconds.  opts.group: linked hover name.
    * opts.markers: [{x, label}] vertical rules.  opts.robust: trim outliers.
    * opts.onPick(x): called on click with the nearest x.
    * opts.padRight: right margin, so stacked charts can line up.
@@ -276,7 +286,7 @@
       const sw = document.createElement('span');
       sw.className = `ch-swatch${s.dashed ? ' dashed' : s.dots ? ' round' : ' line'}`;
       sw.style.setProperty(s.dashed ? 'border-color' : 'background', s.colour);
-      item.append(sw, document.createTextNode(` ${s.label}${s.axis === 'right' ? ' (right axis)' : ''}`));
+      item.append(sw, document.createTextNode(` ${s.label}`));
       box.appendChild(item);
     }
     container.appendChild(box);
@@ -286,8 +296,7 @@
     const series = (opts.series || []).filter((s) => s.points && s.points.some((p) => finite(p.y)));
     if (!series.length) return empty(container, opts.empty);
     const height = opts.height || 220;
-    const hasRight = series.some((s) => s.axis === 'right');
-    const pad = { ...PAD, right: opts.padRight || (hasRight ? 48 : PAD.right) };
+    const pad = { ...PAD, right: opts.padRight || PAD.right };
     const { svg, width } = frame(container, height, opts);
     if (series.length > 1 && opts.legend !== false) legend(container, series);
 
@@ -303,9 +312,7 @@
     x1 += inset;
     const x = scale(x0, x1, pad.left, width - pad.right);
 
-    const left = series.filter((s) => s.axis !== 'right');
-    const right = series.filter((s) => s.axis === 'right');
-    const leftVals = left.flatMap((s) => s.points.map((p) => p.y));
+    const leftVals = series.flatMap((s) => s.points.map((p) => p.y));
     if (opts.ribbon) opts.ribbon.points.forEach((p) => leftVals.push(p.lo, p.hi));
     if (opts.bands && opts.fitBands) opts.bands.forEach((b) => leftVals.push(b.y0, b.y1));
     let ly = opts.yDomain || extent(leftVals, { zero: opts.zero, robust: opts.robust });
@@ -313,8 +320,6 @@
     const yTop = pad.top;
     const yBot = height - pad.bottom;
     const y = opts.invert ? scale(ly[0], ly[1], yTop, yBot) : scale(ly[0], ly[1], yBot, yTop);
-    const ry = right.length ? extent(right.flatMap((s) => s.points.map((p) => p.y)), { robust: opts.robust }) : null;
-    const y2 = ry ? scale(ry[0], ry[1], yBot, yTop) : null;
 
     const clipId = `clip${Math.random().toString(36).slice(2)}`;
     const defs = svgEl('defs');
@@ -338,10 +343,7 @@
       } else if (b.label) text(plot, width - pad.right - 4, Math.min(a, c) + 11, b.label, 'ch-band-label', 'end');
     }
 
-    yAxis(svg, niceTicks(Math.min(...ly), Math.max(...ly), 4), y, pad.left, width - pad.right, opts.yFmt || String, 'left');
-    if (y2) {
-      for (const t of niceTicks(ry[0], ry[1], 4)) text(svg, width - pad.right + 6, y2(t) + 4, (opts.y2Fmt || String)(t), 'ch-tick', 'start');
-    }
+    yAxis(svg, (opts.clock ? clockTicks : niceTicks)(Math.min(...ly), Math.max(...ly), 4), y, pad.left, width - pad.right, opts.yFmt || String);
     const xticks = opts.x === 'time' ? timeTicks(x0, x1) : niceTicks(x0, x1, 5).map((v) => ({ v, label: (opts.xFmt || String)(v) }));
     for (const t of xticks) {
       if (t.v < x0 || t.v > x1) continue;
@@ -359,13 +361,12 @@
     }
 
     for (const s of series) {
-      const yy = s.axis === 'right' ? y2 : y;
       if (!s.dots) {
         let d = '';
         let pen = false;
         for (const p of s.points) {
           if (!finite(p.y) || !finite(p.x)) { pen = false; continue; }
-          d += `${pen ? 'L' : 'M'}${x(p.x).toFixed(1)},${yy(p.y).toFixed(1)}`;
+          d += `${pen ? 'L' : 'M'}${x(p.x).toFixed(1)},${y(p.y).toFixed(1)}`;
           pen = true;
         }
         plot.appendChild(svgEl('path', {
@@ -375,7 +376,7 @@
         // dots mode thins nothing visually, but hit targets are shared below
         for (const p of s.points) {
           if (!finite(p.y)) continue;
-          plot.appendChild(svgEl('circle', { cx: x(p.x), cy: yy(p.y), r: s.r || 3, class: 'ch-dot' }, { fill: s.colour }));
+          plot.appendChild(svgEl('circle', { cx: x(p.x), cy: y(p.y), r: s.r || 3, class: 'ch-dot' }, { fill: s.colour }));
         }
       }
     }
@@ -582,7 +583,7 @@
     const yBot = height - PAD.bottom - 12;
     const y = scale(lo, hi, yBot, PAD.top);
     const slot = (width - PAD.left - PAD.right) / bars.length;
-    yAxis(svg, niceTicks(lo, hi, 4), y, PAD.left, width - PAD.right, opts.yFmt || String);
+    yAxis(svg, (opts.clock ? clockTicks : niceTicks)(lo, hi, 4), y, PAD.left, width - PAD.right, opts.yFmt || String);
     bars.forEach((b, i) => {
       const cx = PAD.left + slot * (i + 0.5);
       const w = Math.min(64, slot * 0.6);
@@ -621,7 +622,7 @@
     if (opts.reference && finite(opts.reference.value)) vals.push(opts.reference.value);
     const ext = extent(vals);
     const x = scale(ext[0], ext[1], left, width - PAD.right);
-    for (const t of niceTicks(ext[0], ext[1], 4)) {
+    for (const t of (opts.clock ? clockTicks : niceTicks)(ext[0], ext[1], 4)) {
       svg.appendChild(svgEl('line', { x1: x(t), x2: x(t), y1: PAD.top, y2: height - PAD.bottom, class: 'ch-grid' }));
       text(svg, x(t), height - 8, (opts.xFmt || String)(t));
     }
@@ -745,6 +746,8 @@
       }
       if (b - a > 26) text(svg, (a + b) / 2, 54, w.label || '', 'ch-tick');
     });
+    // too many weeks to label each: say where the months fall instead
+    if (x(x0 + 7 * day) - x(x0) <= 26) for (const t of timeTicks(x0, x1)) text(svg, x(t.v), 54, t.label);
     // drag across the timeline to mark days away
     let start = null;
     const band = svgEl('rect', { y: 6, height: 34, class: 'ch-select', visibility: 'hidden' });

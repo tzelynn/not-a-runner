@@ -170,7 +170,7 @@ orchestration, and everything between them is a pure metric module.
 | `recovery.py` | `read_recovery` → `Recovery`: seven-day means of resting HR, HRV and sleep against a line (own 28-day baseline +3 bpm; baseline −0.5 SD; seven hours). The Today chip and the Trends chart both read it, so they cannot disagree |
 | `glossary.py` | One `Term` per metric the report prints: name, unit, hover gloss, definition, `direction` (which way is better), `improve` (what actually moves it) + `improve_source`, published reference range, citation. `reference=None` means the literature has no threshold, not that one was forgotten. `direction_phrase` / `improve_label` render the two new fields. |
 | `norms.py` | The ONLY module that compares the athlete to other people: published percentile distributions by age band and sex (VO₂max/VDOT, HRmax, resting HR), `percentile_of`, `compare`, `placement_verdict` (which direction is favourable, in one sentence), `profile_comparisons`. Tables carry their own citation, cohort caveat, `modelled` and `age_banded` flags. |
-| `formatting.py` | Presentation-only value formatting: `fmt_pace` (min/km), `fmt_pace_range`, `fmt_duration`, `fmt_km`, `fmt_pct`, `fmt_ordinal`, `fmt_inline_label`. `None`/NaN → `MISSING` (an em dash). `dashboard.py` is its consumer: every label the page shows is made here. |
+| `formatting.py` | Presentation-only value formatting: `fmt_pace` (min/km), `fmt_pace_range`, `fmt_duration`, `fmt_signed_duration` (`+m:ss`), `fmt_km`, `fmt_pct`, `fmt_ordinal`, `fmt_inline_label`. `None`/NaN → `MISSING` (an em dash). `dashboard.py` is its consumer: every label the page shows is made here. |
 | `dashboard.py` | `build_dashboard(results, cfg)` and `build_race_dashboard(bundle, cfg)` → the JSON-safe view-models the app draws, each with `schema_version`. Every value travels as a pair — raw number plus formatted label — so the page never formats. Owns the copy rules' inputs: `stand` chips, `week.changes` (plan fixes merged with warning/critical insights by topic, deduped, ranked tier-then-frequency, capped at `cfg.dashboard_max_changes`), `BANNED_JARGON` for the main screen, the glossary of referenced terms only, and every tier, caveat and `unavailable_reason`. `to_json_safe` is the boundary: NaN/NaT → `None`, numpy → Python, dates → ISO strings. |
 | `efforts.py` | `mean_maximal_curve` — the best rolling effort at each duration in `cfg.mmp_durations_s`, found *inside* the streams so a 5x1000 m session's near-maximal reps are visible, and reading only streams that have a row in the (running-filtered) activity frame; `maximal_hr_frac` / `gate_maximal` — the duration-aware "was this maximal" bar; `maximal_efforts` gates the curve on it and adds whole gated runs as candidates; `whole_run_maximal_efforts` is the same list with activity ids, which is what `fitness.calibrate` pairs on. This is what `trends.fit_critical_speed` was built for and never had. |
 | `fitness.py` | `vdot_series` — one VDOT observation per usable run, via %HRR ≈ %VO2R (Swain & Leutholtz 1997) through Daniels' own oxygen-cost curve, each row carrying the *conditions* it was observed under (`hr_frac`, `log_duration_s`, `stress_dev` from `stress_baseline`) and `COVARIATE_DIRECTIONS` saying which way each may move the estimate; `calibrate` anchors that scale onto the Daniels axis, pairing each maximal whole run with *its own* estimate and taking the median offset (falling back to peak-against-peak only when no run matches); `garmin_crosscheck` compares with the exported `vo2max` and reports the difference without ever blending it in. |
@@ -219,7 +219,7 @@ nothing here decides a number.
 | `web/index.html` | The page skeleton: sidebar, toolbar with the Sync pill, one panel per screen, Settings, and the sheets (job log, MFA code, run days, race form). No inline script, no handler attributes. |
 | `web/icon.png` | The Dock icon when run from source (`window.run` passes it to `webview.start`). Rendered, like the bundle's `scripts/icon/icon.icns`, from `scripts/icon/icon.svg`; change the SVG and re-render both. |
 | `web/app.css` | The palette (the old report's data colours on navy-tinted neutrals, light and dark) and every class the page and the charts use. Opens with `[hidden] { display: none !important; }`. |
-| `web/charts.js` | `window.Charts`: hand-built SVG — `lineChart` (two axes, bands, ribbon, inverted pace axes, linked hover across a `group`, draggable marker, legend), `stackedColumns`, `zoneBar`, `waterfall`, `dotWhisker`, `percentileStrip`, `paceRuler`, `timeline` (click a week, drag a range) — plus the shared tooltip. Colours are CSS custom properties, never literals. No library. |
+| `web/charts.js` | `window.Charts`: hand-built SVG — `lineChart` (one axis, `clock` ticks on round minutes for an axis in seconds, bands, ribbon, inverted pace axes, linked hover across a `group`, draggable marker, legend), `stackedColumns`, `zoneBar`, `waterfall`, `dotWhisker`, `percentileStrip`, `paceRuler`, `timeline` (click a week, drag a range) — plus the shared tooltip. Colours are CSS custom properties, never literals. No library. |
 | `web/render.js` | `window.NAR`: pure payload → DOM for Today, Runs, Trends, Race and Details, plus `mountExport()` for the offline file. No `fetch`, no token, no timers; anything that changes data is an `actions` callback from `app.js`, and a control without one is not drawn. Text goes in with `textContent` only — run names come from Garmin. |
 | `web/app.js` | Everything that talks to the server: `api()` (adds `X-Session-Token` to every mutating request), dashboard loading and the dimmed `refreshing` state, job polling, the Sync pill and ⌘R, the MFA sheet gated on `job.kind === 'sync'`, Settings, run days, the race form, export, erase. Holds `const TOKEN = '__SESSION_TOKEN__';`, the one placeholder the server substitutes. Never inlined into an export. |
 | `__main__.py` | `sys.exit(main())`. |
@@ -229,7 +229,7 @@ functions with the same arguments the CLI would pass, so the payloads it
 writes are the CLI's, and the page draws them without deciding anything.
 
 Tests mirror modules: `tests/` covers `garmin_export` (46 tests),
-`tests/analysis/` covers `running_analysis` (551), `tests/app/` covers
+`tests/analysis/` covers `running_analysis` (554), `tests/app/` covers
 `runner_app` (163). Pure logic is unit-tested against fixtures; network is
 exercised via injected fakes (no real API in the suite). The app tests are the
 exception to "fakes": `tests/app/conftest.py` starts **a real uvicorn server on
@@ -315,9 +315,13 @@ layer and a mocked transport would assert nothing.
   non-negative axes).
 - **Orange (`--you`) means "you are here" in the page's chrome** — the current
   screen, today, the lap, the place in the race block — and nothing else there;
-  charts keep `--series-2`. The hero is the one saturated block on the page, and
+  charts keep `--series-2`. The hero is the one saturated block on the page
+  (Today's next run, Race's predicted time with its range), and
   sections under it are grouped by spacing (`section()`), not boxes. `--num` is
   DIN Alternate, which ships with macOS: no web font, so the CSP is unchanged.
+- **A Trends chart leads with its answer.** `render.answer` prints the `stand`
+  chip (or recovery reading) for that chart, tier and confidence included; the
+  page never words a verdict of its own. A chart with no such reading has none.
 - **Every chart has a table twin.** No value may be reachable only by hovering:
   each chart card has a Table toggle (`render.chartCard`).
 - **The export stays self-contained** — `tasks.export_html` inlines
@@ -930,7 +934,7 @@ user's file, made on purpose, and `erase` leaves it alone.
 
 ## Status / known follow-ups
 
-- Fully unit-tested (760 tests: 46 export + 551 analysis + 163 app).
+- Fully unit-tested (763 tests: 46 export + 554 analysis + 163 app).
 - **The Mac app is built** — `src/runner_app/`, console script
   `not-a-runner`, spec at
   `docs/superpowers/specs/2026-12-14-mac-app-dashboards-design.md`. Against the
@@ -970,8 +974,7 @@ user's file, made on purpose, and `erase` leaves it alone.
   Course profile, age-graded percentiles, pacing-split optimisation and
   multi-race season planning stay out of scope there.
 - App follow-ups, none blocking: surfacing `activity_splits.csv` once
-  something reads it, and time-aware ticks on the race charts' time axes (they
-  use plain nice numbers in seconds today). Explicitly **not** planned: any
+  something reads it. Explicitly **not** planned: any
   hosted or shared mode, a background sync, or a signed/notarised/distributed
   build — see the App layer conventions and the 2026-12-14 spec for why.
 

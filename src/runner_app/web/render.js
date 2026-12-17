@@ -115,9 +115,14 @@
       toggle.textContent = showing ? 'Table' : 'Chart';
       if (!showing) { clear(tbl).appendChild(tableFn()); }
     });
-    const el = card(title, { ...opts, aside: h('div', { class: 'card-aside' }, opts.aside || null, toggle) }, opts.lead ? h('p', { class: 'lead', text: opts.lead }) : null, opts.intro || null, body, tbl, opts.foot || null);
+    const el = card(title, { ...opts, aside: h('div', { class: 'card-aside' }, opts.aside || null, toggle) }, opts.answer || null, opts.lead ? h('p', { class: 'lead', text: opts.lead }) : null, opts.intro || null, body, tbl, opts.foot || null);
     requestAnimationFrame(() => draw(body));
     return el;
+  }
+
+  // What a chart says, before the chart: the reading the payload already made.
+  function answer(tier, words, confidence, caveat) {
+    return h('p', { class: 'answer' }, dot(tier), h('span', { text: words }), confidence && confidence !== 'observed' ? badge(confidence, caveat) : null);
   }
 
   // --- state -----------------------------------------------------------------
@@ -666,19 +671,24 @@
     })));
     put(panel, h('div', { class: 'toolbar-row' }, h('span', { class: 'muted', text: 'Range' }), selector, h('span', { class: 'muted small', text: 'Hover a date to see it in every chart.' })));
 
+    const says = (key, caveat) => {
+      const chip = (board.stand || []).find((c) => c.key === key);
+      return chip ? answer(chip.tier, chip.summary, chip.confidence, caveat) : null;
+    };
+
     const weekly = inRange(tr.weekly, 'week');
     const week = board.week;
-    put(panel, chartCard('How much, and how hard', { id: 'chart-weekly', lead: 'Weekly distance, split by the heart-rate zone it was run in. The outline is this week’s target.' },
+    put(panel, chartCard('How much, and how hard', { id: 'chart-weekly', answer: says('easy_share'), lead: 'Weekly distance, split by the heart-rate zone it was run in. The outline is this week’s target.', foot: h('div', { class: 'legend' }, INTENSITY.slice(0, weekly.some((w) => w.unknown_km > 0) ? 4 : 3).map((k) => h('span', {}, h('span', { class: 'ch-swatch', style: `background:${k.colour}` }), ` ${k.label}`))) },
       (el) => C.stackedColumns(el, {
         group: 'trends', yFmt: (v) => `${v}`, valueFmt: (v) => `${v.toFixed(1)} km`,
         keys: INTENSITY,
         rows: weekly.map((w) => ({ x: C.parseDate(w.week), label: w.label, parts: [w.easy_km, w.moderate_km, w.hard_km, w.unknown_km] })),
         ghost: week && week.volume && week.volume.target ? { x: C.parseDate(week.volume.week_start), value: week.volume.target.km } : null,
       }),
-      () => table(['Week', 'Runs', 'Distance', 'Easy', 'Moderate', 'Hard'], weekly.map((w) => [w.week, String(w.runs), w.label, `${w.easy_km.toFixed(1)} km`, `${w.moderate_km.toFixed(1)} km`, `${w.hard_km.toFixed(1)} km`]))));
+      () => table(['Week', 'Runs', 'Distance', 'Easy', 'Moderate', 'Hard'], weekly.map((w) => [w.week_label, String(w.runs), w.label, `${w.easy_km.toFixed(1)} km`, `${w.moderate_km.toFixed(1)} km`, `${w.hard_km.toFixed(1)} km`]))));
 
     const fit = inRange(tr.fitness);
-    put(panel, chartCard('Are you getting fitter?', { id: 'chart-fitness', lead: 'Your fitness score on each run — speed for the heart rate it cost, corrected for hills and heat — and its five-run average.', aside: term(board.glossary, 'perf_index', 'what is this?') },
+    put(panel, chartCard('Are you getting fitter?', { id: 'chart-fitness', answer: says('fitness'), lead: 'Your fitness score on each run — speed for the heart rate it cost, corrected for hills and heat — and its five-run average.', aside: term(board.glossary, 'perf_index', 'what is this?') },
       (el) => C.lineChart(el, {
         group: 'trends', x: 'time', xDomain: domain, yFmt: num(2), height: 220,
         series: [
@@ -687,28 +697,34 @@
         ],
         empty: 'No scored runs in this range.',
       }),
-      () => table(['Date', 'Score', '5-run average'], fit.map((r) => [r.date, num(3)(r.value), num(3)(r.rolling)]))));
+      () => table(['Date', 'Score', '5-run average'], fit.map((r) => [r.date_label, num(3)(r.value), num(3)(r.rolling)]))));
 
     const load = tr.load;
     if (load) {
       const rows = inRange(load.rows);
       put(panel, chartCard('Is the load ramping safely?', {
         id: 'chart-load',
-        badge: badge(load.tier, load.caveat),
-        lead: `How this week’s training load compares with your usual. The shaded band (${load.band[0]}–${load.band[1]}×) is the range usually read as safe.`,
+        answer: says('load', load.caveat),
+        lead: `This week’s training load as a multiple of your usual, then the two it is made of. The shaded band (${load.band[0]}–${load.band[1]}×) is the range usually read as safe.`,
         aside: term(board.glossary, 'acwr', 'what is this?'),
         foot: load.caveat ? h('p', { class: 'note', text: load.caveat }) : null,
       },
-      (el) => C.lineChart(el, {
-        group: 'trends', x: 'time', xDomain: domain, yFmt: num(1), y2Fmt: (v) => String(Math.round(v)), height: 220,
-        bands: [{ y0: load.band[0], y1: load.band[1], colour: 'var(--good)' }],
-        series: [
-          { label: 'Ratio', colour: 'var(--series-1)', width: 2.2, fmt: (v) => `${v.toFixed(2)}×`, points: rows.map((r) => ({ x: C.parseDate(r.date), y: r.ratio })) },
-          { label: 'This week', colour: 'var(--series-2)', axis: 'right', dashed: true, width: 1.4, fmt: (v) => String(Math.round(v)), points: rows.map((r) => ({ x: C.parseDate(r.date), y: r.acute })) },
-          { label: 'Usual', colour: 'var(--series-4)', axis: 'right', dashed: true, width: 1.4, fmt: (v) => String(Math.round(v)), points: rows.map((r) => ({ x: C.parseDate(r.date), y: r.chronic })) },
-        ],
-      }),
-      () => table(['Date', 'Ratio', 'Acute', 'Chronic'], rows.map((r) => [r.date, num(2)(r.ratio), num(0)(r.acute), num(0)(r.chronic)]))));
+      (el) => {
+        const points = (key) => rows.map((r) => ({ x: C.parseDate(r.date), y: r[key] }));
+        const whole = (v) => String(Math.round(v));
+        const ratio = [{ label: 'This week over usual', colour: 'var(--series-1)', width: 2.4, fmt: (v) => `${v.toFixed(2)}×`, points: points('ratio') }];
+        const parts = [
+          { label: 'This week', colour: 'var(--series-1)', width: 2, fmt: whole, points: points('acute') },
+          { label: 'Usual', colour: 'var(--muted)', dashed: true, width: 1.8, fmt: whole, points: points('chronic') },
+        ];
+        const shared = { group: 'trends', x: 'time', xDomain: domain, empty: 'No training load in this range.' };
+        const boxes = [h('div'), h('div')];
+        put(el, h('div', { class: 'small-multiple' }, h('div', { class: 'muted small', text: 'Times your usual' }), boxes[0]),
+          h('div', { class: 'small-multiple' }, h('div', { class: 'muted small', text: 'Load per day, averaged' }), boxes[1]));
+        C.lineChart(boxes[0], { ...shared, label: 'Load ratio', height: 190, yFmt: num(1), bands: [{ y0: load.band[0], y1: load.band[1], colour: 'var(--good)' }], series: ratio, also: parts });
+        C.lineChart(boxes[1], { ...shared, label: 'This week and usual load', height: 140, yFmt: whole, zero: true, series: parts, also: ratio });
+      },
+      () => table(['Date', 'Ratio', 'This week', 'Usual'], rows.map((r) => [r.date_label, num(2)(r.ratio), num(0)(r.acute), num(0)(r.chronic)]))));
     }
 
     const rec = inRange(tr.recovery);
@@ -721,9 +737,9 @@
     const shown = Object.entries(lines).filter(([k]) => rec.some((r) => r[k] !== null));
     put(panel, chartCard('Are you recovering?', {
       id: 'chart-recovery',
+      answer: reading ? answer(reading.tier, reading.title) : says('recovery'),
       lead: 'Dots are single nights; the solid line is your seven-day average. When it crosses into the shaded side, you are not recovering fully.',
-      intro: reading ? h('div', { class: `recovery tier-${reading.tier}` },
-        h('div', { class: 'big' }, dot(reading.tier), ` ${reading.title}`),
+      intro: reading ? h('div', { class: 'recovery' },
         h('p', { text: reading.action }),
         h('div', { class: 'signals' }, reading.signals.map((g) => h('div', { class: 'signal' },
           h('div', {}, dot(g.tier), h('strong', { text: ` ${g.label}` }), h('span', { class: 'muted small', text: ` ${g.better}` })),
@@ -751,12 +767,12 @@
       }
     },
     () => table(['Date'].concat(shown.flatMap(([, spec]) => [spec.name, '7-day average', 'Line'])),
-      rec.map((r) => [r.date].concat(shown.flatMap(([k, spec]) => [r[k], r[`${k}_avg`], r[`${k}_${spec.side}`]].map((v) => (v === null ? '—' : spec.fmt(v)))))))));
+      rec.map((r) => [r.date_label].concat(shown.flatMap(([k, spec]) => [r[k], r[`${k}_avg`], r[`${k}_${spec.side}`]].map((v) => (v === null ? '—' : spec.fmt(v)))))))));
 
     const zones = tr.zones || {};
     put(panel, chartCard('Where your runs land', { id: 'chart-zones', lead: 'Your pace zones, slow to fast, with your recent runs’ average paces as dots.', aside: term(board.glossary, 'pace_zones', 'what are these?') },
       (el) => {
-        C.paceRuler(el, { zones: zones.pace || [], dots: (zones.runs || []).map((r) => ({ s: r.pace.s_per_km, label: r.pace.label, title: `${r.date} · ${r.session || ''}`, colour: `var(--${r.tier === 'neutral' ? 'muted' : r.tier})` })), empty: 'No pace zones yet: they need one hard effort of 1500 m or more.' });
+        C.paceRuler(el, { zones: zones.pace || [], dots: (zones.runs || []).map((r) => ({ s: r.pace.s_per_km, label: r.pace.label, title: `${r.date_label} · ${r.session || ''}`, colour: `var(--${r.tier === 'neutral' ? 'muted' : r.tier})` })), empty: 'No pace zones yet: they need one hard effort of 1500 m or more.' });
         if ((zones.hr || []).length) {
           put(el, h('div', { class: 'hr-zones' }, zones.hr.map((z, i) => h('span', { class: 'hr-zone' }, h('span', { class: 'ch-swatch', style: `background:${ZONE_COLOURS[i]}` }), ` ${z.zone} ${z.label}`))));
         }
@@ -767,16 +783,52 @@
 
   // --- Race ------------------------------------------------------------------
 
+  function editRace(params) {
+    return state.actions && state.actions.editRace
+      ? h('button', { class: 'link', type: 'button', title: 'Edit the race', text: '✎ edit', on: { click: () => state.actions.editRace(params) } })
+      : null;
+  }
+
+  // The race's name and date when there is no projection to lead with.
   function raceHeader(race, params) {
     const p = params || (race && race.inputs) || {};
-    const bits = [];
-    if (race && race.race) bits.push(race.race.label, race.race.date);
-    else if (p.race_date) bits.push(p.distance || '', p.race_date);
-    if (race && race.goal) bits.push(`goal ${race.goal.time.label}`);
-    const edit = state.actions && state.actions.editRace
-      ? h('button', { class: 'link', type: 'button', title: 'Edit the race', text: '✎ edit', on: { click: () => state.actions.editRace(p) } })
-      : null;
-    return h('div', { class: 'race-inputs' }, h('span', { text: bits.filter(Boolean).join(' · ') }), edit);
+    const bits = [p.distance, p.race_date ? C.fmtDateLong(C.parseDate(p.race_date)) : null];
+    return h('div', { class: 'race-inputs' }, h('span', { text: bits.filter(Boolean).join(' · ') }), editRace(p));
+  }
+
+  // The prediction, never without its range: the range as a bar, the goal on it.
+  function raceHero(race, params) {
+    const pr = race.prediction;
+    const goal = race.goal;
+    const lo = pr.lo.s;
+    const hi = pr.hi.s;
+    const pad = (hi - lo) * 0.25 || 60;
+    const min = Math.min(lo - pad, goal ? goal.time.s - pad : Infinity);
+    const max = Math.max(hi + pad, goal ? goal.time.s + pad : -Infinity);
+    const pos = (v) => `${((v - min) / (max - min)) * 100}%`;
+    const back = (v) => `${((max - v) / (max - min)) * 100}%`;
+    return h('section', { class: 'hero' },
+      h('div', { class: 'hero-main' },
+        h('p', { class: 'hero-stance' }, h('strong', { text: race.race.title }), ` ${race.race.date_label} `, editRace(params || race.inputs || {})),
+        h('div', { class: 'hero-label', text: 'Predicted time' }),
+        h('div', { class: 'hero-time num', text: pr.time.label }),
+        h('div', { class: 'hero-pace num', text: pr.pace.label }),
+        h('div', { class: 'hero-badges' },
+          badge(pr.tier && `models: ${pr.tier}`, 'How far the five models agree, and how many could be used'),
+          badge(pr.trajectory_tier && `fitness: ${pr.trajectory_tier}`, race.trajectory ? `How the fitness trajectory was projected: ${race.trajectory.words}` : ''))),
+      h('div', { class: 'race-side' },
+        h('div', { class: `range-bar${goal ? ' with-goal' : ''}` },
+          h('span', { class: 'range-fill', style: `left:${pos(lo)};right:${back(hi)}` }),
+          goal ? h('span', { class: 'range-goal', style: `left:${pos(goal.time.s)}` }, h('span', { text: `goal ${goal.time.label}` })) : null,
+          h('span', { class: 'range-mid', style: `left:${pos(pr.time.s)}` })),
+        h('div', { class: 'range-ends num' },
+          h('span', { style: `left:${pos(lo)}`, text: pr.lo.label }),
+          h('span', { style: `right:${back(hi)}`, text: pr.hi.label })),
+        h('p', { class: 'hero-aim', text: `${pr.interval_pct}% of outcomes should fall in this range.` }),
+        goal ? h('div', { class: 'race-goal' },
+          h('div', { class: 'big' }, dot(goal.tier), ` ${goal.words}`),
+          h('p', {}, `Goal ${goal.time.label}: `, term(race.glossary, 'goal_probability', `${goal.probability_label} chance`), `. This block delivers about ${goal.achievable.label}.`)) : null,
+        pr.caveat ? h('p', { class: 'hero-aim', text: pr.caveat }) : null));
   }
 
   function renderRace(panel) {
@@ -788,7 +840,7 @@
         state.actions && state.actions.editRace ? h('button', { class: 'primary', type: 'button', text: 'Set up a race', on: { click: () => state.actions.editRace({}) } }) : null));
       return;
     }
-    put(panel, raceHeader(race, state.params));
+    if (!race || !race.prediction) put(panel, raceHeader(race, state.params));
     if (!race) { put(panel, card('Your race', {}, h('p', { class: 'muted', text: 'Projecting…' }))); return; }
     if (!race.prediction) {
       put(panel, card('Your race', {}, h('p', { class: 'muted', text: 'No projection was made, and none was guessed.' }), h('p', { text: race.refusal || 'There is not enough training history to project this race.' })));
@@ -797,28 +849,7 @@
     }
     const pr = race.prediction;
     const goal = race.goal;
-    // the range as a bar, with the goal marked on it
-    const lo = pr.lo.s;
-    const hi = pr.hi.s;
-    const pad = (hi - lo) * 0.25 || 60;
-    const min = Math.min(lo - pad, goal ? goal.time.s - pad : Infinity);
-    const max = Math.max(hi + pad, goal ? goal.time.s + pad : -Infinity);
-    const pos = (v) => `${((v - min) / (max - min)) * 100}%`;
-    const rangeBar = h('div', { class: 'range-bar' },
-      h('span', { class: 'range-fill', style: `left:${pos(lo)};width:calc(${pos(hi)} - ${pos(lo)})` }),
-      h('span', { class: 'range-mid', style: `left:${pos(pr.time.s)}` }),
-      goal ? h('span', { class: 'range-goal', style: `left:${pos(goal.time.s)}`, title: `Goal ${goal.time.label}` }) : null);
-    put(panel, h('section', { class: `card banner tier-${goal ? goal.tier : 'neutral'}` },
-      h('div', { class: 'banner-main' },
-        h('div', { class: 'eyebrow' }, 'Predicted time ', badge(pr.tier && `models: ${pr.tier}`, 'How far the five models agree, and how many could be used'), ' ', badge(pr.trajectory_tier && `fitness: ${pr.trajectory_tier}`, race.trajectory ? `How the fitness trajectory was projected: ${race.trajectory.words}` : '')),
-        h('div', { class: 'huge', text: pr.time.label }),
-        h('p', { class: 'lead', text: `${pr.lo.label} to ${pr.hi.label} · ${pr.pace.label} · ${pr.interval_pct}% range` }),
-        rangeBar,
-        pr.caveat ? h('p', { class: 'note', text: pr.caveat }) : null),
-      goal ? h('div', { class: 'banner-side' },
-        h('div', { class: 'big', text: goal.words }),
-        h('p', {}, `Goal ${goal.time.label} — `, term(race.glossary, 'goal_probability', `${goal.probability_label} chance`)),
-        h('p', { class: 'muted', text: `This block delivers about ${goal.achievable.label}.` })) : null));
+    put(panel, raceHero(race, state.params));
 
     const weeks = race.weeks || [];
     if (state.raceWeek === null || state.raceWeek >= weeks.length) state.raceWeek = 0;
@@ -827,12 +858,12 @@
       state.raceWeek = i;
       const w = weeks[i];
       put(clear(side), 
-        h('div', { class: 'eyebrow', text: `Week of ${w.week_start} · ${w.phase}${w.inactive ? ' · away' : ''}` }),
-        h('div', { class: 'big', text: w.mid ? w.mid.label : '—' }),
-        h('p', { class: 'muted', text: w.lo && w.hi ? `${w.lo.label} to ${w.hi.label}` : '' }),
+        h('div', { class: 'muted small', text: `${w.dates_label} · ${w.phase_label}${w.inactive ? ' · away' : ''}` }),
+        h('div', { class: 'week-time num', text: w.mid ? w.mid.label : '—' }),
+        h('p', { class: 'muted small', text: w.lo && w.hi ? `${w.lo.label} to ${w.hi.label}` : '' }),
         h('p', { text: `${w.volume ? w.volume.label : '—'}: ${w.easy ? w.easy.label : '—'} easy, ${w.quality ? w.quality.label : '—'} quality` }),
         w.note ? h('p', { class: 'note', text: w.note }) : null,
-        h('ul', { class: 'sessions' }, (w.sessions || []).map((s) => h('li', {}, h('strong', { text: `${s.count > 1 ? `${s.count} × ` : ''}${s.name}` }), ` — ${s.detail}`))));
+        h('ul', { class: 'sessions' }, (w.sessions || []).map((s) => h('li', {}, h('strong', { text: `${s.count > 1 ? `${s.count} × ` : ''}${s.name}` }), h('div', { text: s.detail })))));
     };
     const fanPts = weeks.map((w) => ({ x: C.parseDate(w.week_start), mid: w.mid ? w.mid.s : null, lo: w.lo ? w.lo.s : null, hi: w.hi ? w.hi.s : null }));
     const fan = h('div', { class: 'chart' });
@@ -841,7 +872,7 @@
       h('div', { class: 'fan' }, fan, side)));
     requestAnimationFrame(() => {
       C.lineChart(fan, {
-        x: 'time', invert: true, yFmt: hms, height: 240,
+        x: 'time', invert: true, yFmt: hms, clock: true, height: 270,
         ribbon: { points: fanPts, colour: 'var(--series-1)', label: 'range', fmt: (r) => `${hms(r.lo)}–${hms(r.hi)}` },
         series: [{ label: 'Projected', colour: 'var(--series-1)', width: 2.4, fmt: hms, points: fanPts.map((p) => ({ x: p.x, y: p.mid })) }]
           .concat(goal ? [{ label: 'Goal', colour: 'var(--series-2)', dashed: true, width: 1.4, fmt: hms, points: fanPts.map((p) => ({ x: p.x, y: goal.time.s })) }] : []),
@@ -852,7 +883,7 @@
 
     const tl = h('div', { class: 'chart' });
     put(panel, card('The block', {
-      aside: h('div', { class: 'legend' }, Object.entries(PHASE_COLOURS).map(([k, c]) => h('span', {}, h('span', { class: 'ch-swatch', style: `background:${c}` }), ` ${k}`)), h('span', {}, h('span', { class: 'ch-swatch hatch' }), ' away')),
+      aside: h('div', { class: 'legend' }, Object.entries(PHASE_COLOURS).map(([k, c]) => h('span', {}, h('span', { class: 'ch-swatch', style: `background:${c}` }), ` ${k[0].toUpperCase()}${k.slice(1)}`)), h('span', {}, h('span', { class: 'ch-swatch hatch' }), ' Away')),
     },
     h('p', { class: 'lead', text: state.actions && state.actions.addAway ? 'Click a week to see it. Drag across days you will be away to add them to the plan.' : 'Each week of the block, coloured by phase.' }),
     tl,
@@ -860,7 +891,7 @@
     requestAnimationFrame(() => C.timeline(tl, {
       phases: PHASE_COLOURS,
       selected: state.raceWeek,
-      weeks: weeks.map((w) => ({ start: C.parseDate(w.week_start), phase: w.phase, inactive: w.inactive, label: w.volume ? w.volume.label.replace(' km', '') : '', title: `${w.week_start} · ${w.phase}`, tip: [['volume', w.volume ? w.volume.label : '—', null], ['projected', w.mid ? w.mid.label : '—', null]] })),
+      weeks: weeks.map((w) => ({ start: C.parseDate(w.week_start), phase: w.phase, inactive: w.inactive, label: w.volume ? w.volume.label.replace(' km', '') : '', title: `${w.dates_label} · ${w.phase_label}`, tip: [['volume', w.volume ? w.volume.label : '—', null], ['projected', w.mid ? w.mid.label : '—', null]] })),
       onSelect: (i) => { showWeek(i); drawRace(); },
       onRange: state.actions && state.actions.addAway ? (a, b) => state.actions.addAway(new Date(a).toISOString().slice(0, 10), new Date(b).toISOString().slice(0, 10)) : null,
     }));
@@ -869,10 +900,11 @@
     const wfBox = h('div', { class: 'chart' });
     put(panel, card('Why this is not the calculator time', { aside: term(race.glossary, 'endurance_index', 'about this') },
       wfBox,
-      h('ul', { class: 'wf-sentences' }, wf.filter((s) => s.sentence).map((s) => h('li', {}, h('strong', { text: `${s.label}${s.delta_label ? ` (${s.delta_label})` : ''}: ` }), s.sentence))),
+      h('div', { class: 'steps-why' }, wf.filter((s) => s.sentence).map((s) => h('div', { class: 'step-why' },
+        h('strong', { text: s.label }), h('span', { class: 'num', text: s.delta_label || (s.value ? s.value.label : '') }), h('span', { text: s.sentence })))),
       h('p', { class: 'note', text: race.waterfall_disclaimer || '' })));
     requestAnimationFrame(() => C.waterfall(wfBox, {
-      yFmt: hms,
+      yFmt: hms, clock: true, height: 260,
       steps: wf.map((s) => (s.value ? { label: s.label, total: s.value.s, valueLabel: s.value.label, sentence: s.sentence } : { label: s.label, delta: s.delta_s, valueLabel: s.delta_label, sentence: s.sentence })),
     }));
 
@@ -880,7 +912,7 @@
     const mBox = h('div', { class: 'chart' });
     put(panel, chartCard('The models behind it', { lead: 'Each model’s prediction with its own error. Two re-price one estimate, so they count as one vote; a model reaching far from its evidence is trusted less.' },
       (el) => C.dotWhisker(put(el, mBox) && mBox, {
-        xFmt: hms,
+        xFmt: hms, clock: true,
         reference: { value: pr.time.s, label: 'combined' },
         rows: members.map((m) => ({ label: m.name, value: m.time ? m.time.s : null, lo: m.time && m.sigma ? m.time.s - m.sigma.s : null, hi: m.time && m.sigma ? m.time.s + m.sigma.s : null, valueLabel: m.time ? `${m.time.label} ± ${m.sigma ? m.sigma.label : '—'}` : '', note: m.time ? m.reach : m.unavailable_reason, muted: !m.time })),
       }),
@@ -898,7 +930,7 @@
     const windows = ((state.params || {}).unavailable) || [];
     if (!windows.length) return null;
     return h('div', { class: 'away-list' }, 'Away: ', windows.map((w, i) => h('span', { class: 'pill' },
-      `${w.start}${w.end && w.end !== w.start ? ` → ${w.end}` : ''}`,
+      `${C.fmtDateLong(C.parseDate(w.start))}${w.end && w.end !== w.start ? ` – ${C.fmtDateLong(C.parseDate(w.end))}` : ''}`,
       state.actions && state.actions.removeAway ? h('button', { class: 'link small', type: 'button', title: 'Remove', text: '×', on: { click: () => state.actions.removeAway(i) } }) : null)));
   }
 
@@ -962,10 +994,10 @@
       ] }));
       const last = form.rows.slice(-12);
       sections.push(fold('Fitness and fatigue', form.tier, badge(form.tier, form.caveat), h('p', { class: 'note', text: form.caveat }), box,
-        table(['Date', 'Fitness', 'Fatigue', 'Form'], last.map((r) => [r.date, num(0)(r.fitness), num(0)(r.fatigue), num(0)(r.form)]))));
+        table(['Date', 'Fitness', 'Fatigue', 'Form'], last.map((r) => [r.date_label, num(0)(r.fitness), num(0)(r.fatigue), num(0)(r.form)]))));
     }
     const best = d.best_efforts || [];
-    sections.push(fold('Best efforts', `${best.length}`, best.length ? table(['Distance', 'Time', 'Pace', 'Date'], best.map((b) => [b.distance.label, b.duration ? b.duration.label : '—', b.pace ? b.pace.label : '—', b.date])) : h('p', { class: 'muted', text: 'None yet.' })));
+    sections.push(fold('Best efforts', `${best.length}`, best.length ? table(['Distance', 'Time', 'Pace', 'Date'], best.map((b) => [b.distance.label, b.duration ? b.duration.label : '—', b.pace ? b.pace.label : '—', b.date_label])) : h('p', { class: 'muted', text: 'None yet.' })));
     const a = d.athlete || {};
     sections.push(fold('Your profile', '', h('div', { class: 'metrics' },
       h('div', { class: 'metric' }, term(g, 'hr_max', 'Max heart rate'), h('strong', { text: a.hr_max ? `${a.hr_max} bpm` : '—' })),

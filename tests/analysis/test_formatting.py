@@ -80,3 +80,10 @@ def test_fmt_inline_label_keeps_acronyms_but_lowers_sentences():
     assert fmt.fmt_inline_label('VDOT') == 'VDOT'
     assert fmt.fmt_inline_label('TRIMP') == 'TRIMP'
     assert fmt.fmt_inline_label('') == ''
+
+
+def test_signed_duration_reads_as_a_clock_not_as_seconds():
+    assert fmt.fmt_signed_duration(893.2) == '+14:53'
+    assert fmt.fmt_signed_duration(-294) == '-4:54'
+    assert fmt.fmt_signed_duration(0.2) == '0:00'
+    assert fmt.fmt_signed_duration(None) == fmt.MISSING

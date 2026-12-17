@@ -469,3 +469,18 @@ def test_a_history_with_no_hard_efforts_says_the_scale_is_unanchored(tmp_path):
 
     assert 'hard enough to count as maximal' in text
     assert 'time trial' in text
+
+
+def test_the_race_dashboard_labels_its_dates_and_deltas_for_reading(tmp_path):
+    payload, _ = _run(tmp_path)
+
+    race_day = dt.date.fromisoformat(RACE)
+    assert payload['race']['title'] == 'Half marathon'
+    assert payload['race']['date_label'] == (
+        f'{race_day:%a} {race_day.day} {race_day:%b %Y}'
+    )
+    first = payload['weeks'][0]
+    assert '–' in first['dates_label'] and first['dates_label'][-4:].isdigit()
+    assert first['phase_label'][0].isupper()
+    deltas = [s['delta_label'] for s in payload['waterfall'] if 'delta_label' in s]
+    assert deltas and all(':' in d and not d.endswith('s') for d in deltas)

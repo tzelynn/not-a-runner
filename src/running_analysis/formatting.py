@@ -95,6 +95,16 @@ def fmt_signed(value: float | None, digits: int = 1, suffix: str = '') -> str:
     return f'{value:+.{digits}f}{suffix}'
 
 
+def fmt_signed_duration(seconds: float | None) -> str:
+    """Format a difference in time as ``+m:ss`` or ``-m:ss``."""
+    if _is_missing(seconds):
+        return MISSING
+    size = fmt_duration(abs(seconds))
+    if round(abs(seconds)) == 0:
+        return size
+    return f'{"+" if seconds > 0 else "-"}{size}'
+
+
 def fmt_pct(value: float | None, digits: int = 0) -> str:
     """Format an already-percentage value with a ``%`` suffix."""
     if _is_missing(value):

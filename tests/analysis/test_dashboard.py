@@ -263,3 +263,12 @@ def test_run_days_reach_the_schedule(tmp_path):
     assert days['long_day'] == 'Sat'
     used = {d['weekday'] for d in out['week']['schedule'] if d['kind'] != 'rest'}
     assert used <= {'Mon', 'Wed', 'Fri', 'Sat'}
+
+
+def test_every_dated_trend_row_has_a_label_to_read(payload):
+    trends = payload['trends']
+    assert all(w['week_label'][-4:].isdigit() for w in trends['weekly'])
+    for key in ('fitness', 'recovery'):
+        assert trends[key] and all(r['date_label'] for r in trends[key])
+    assert all(r['date_label'] for r in trends['load']['rows'])
+    assert all(r['date_label'] for r in trends['zones']['runs'])
