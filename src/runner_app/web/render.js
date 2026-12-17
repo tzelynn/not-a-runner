@@ -1002,7 +1002,8 @@
     sections.push(fold('Your profile', '', h('div', { class: 'metrics' },
       h('div', { class: 'metric' }, term(g, 'hr_max', 'Max heart rate'), h('strong', { text: a.hr_max ? `${a.hr_max} bpm` : '—' })),
       h('div', { class: 'metric' }, term(g, 'hr_rest', 'Resting heart rate'), h('strong', { text: a.hr_rest ? `${a.hr_rest} bpm` : '—' })),
-      h('div', { class: 'metric' }, term(g, 'vdot', 'VDOT'), h('strong', { text: a.vdot ? String(a.vdot) : '—' })))));
+      h('div', { class: 'metric' }, term(g, 'vdot', 'VDOT, best ever'), h('strong', { text: a.vdot ? String(a.vdot) : '—' })),
+      h('div', { class: 'metric' }, term(g, 'pace_zones', 'VDOT behind your paces'), h('strong', { text: a.training_vdot ? String(a.training_vdot) : '—' })))));
     const terms = Object.entries(g).sort((x, y) => x[1].name.localeCompare(y[1].name));
     sections.push(fold('What the terms mean', `${terms.length} terms`, terms.map(([key, t]) => h('div', { class: 'gloss', data: { search: `${t.name} ${t.definition}`.toLowerCase() } },
       h('h3', {}, t.name, t.unit ? h('span', { class: 'muted small', text: ` (${t.unit})` }) : null, h('span', { class: 'muted small', text: ` — ${t.direction_phrase}` })),

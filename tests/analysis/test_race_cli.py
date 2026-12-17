@@ -5,7 +5,8 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from running_analysis import cli
+from running_analysis import cli, zones
+from running_analysis.block import RaceTarget
 
 TODAY = '2026-09-06'
 RACE = '2026-12-13'
@@ -484,3 +485,82 @@ def test_the_race_dashboard_labels_its_dates_and_deltas_for_reading(tmp_path):
     assert first['phase_label'][0].isupper()
     deltas = [s['delta_label'] for s in payload['waterfall'] if 'delta_label' in s]
     assert deltas and all(':' in d and not d.endswith('s') for d in deltas)
+
+
+# --- one athlete, one set of training paces --------------------------------
+
+
+def _today_and_race(tmp_path, *, with_race=True):
+    data, out = tmp_path / 'data', tmp_path / 'out'
+    race_day = dt.date.fromisoformat(RACE)
+    quiet = {'today': TODAY, 'logger': lambda *a: None}
+    target = RaceTarget(race_day, 21097.5, 'half marathon') if with_race else None
+    board = cli.run_analysis(data, out, race=target, **quiet)
+    race = cli.run_race(data, out, race_date=race_day, distance_m=21097.5, **quiet)
+    return board, race
+
+
+def _easy(sessions):
+    return next(s['pace']['label'] for s in sessions if s['zone'] == 'E')
+
+
+def _add_old_best(data, days_ago):
+    """One far faster run, as a personal best from another season."""
+    activities = pd.read_csv(data / 'activities.csv')
+    best = activities.iloc[0].copy()
+    day = dt.date.fromisoformat(TODAY) - dt.timedelta(days=days_ago)
+    best['activity_id'] = 'old-best'
+    best['start_time_local'] = f'{day} 07:00:00'
+    best['distance_m'], best['duration_s'] = 5000.0, 900.0
+    best['avg_speed_mps'] = 5000.0 / 900.0
+    pd.concat([best.to_frame().T, activities]).to_csv(
+        data / 'activities.csv', index=False
+    )
+
+
+@pytest.mark.parametrize('weeks', [16, 3])
+def test_today_and_race_give_the_same_paces_for_the_same_week(tmp_path, weeks):
+    # three weeks is too little to trust the fitted level, so both screens
+    # must take the fallback together
+    _make_data(tmp_path / 'data', weeks=weeks)
+    board, race = _today_and_race(tmp_path)
+
+    assert _easy(board['week']['sessions']) == _easy(race['weeks'][0]['sessions'])
+    for ahead, projected in zip(
+        board['week']['month']['weeks'], race['weeks'][1:], strict=False
+    ):
+        assert _easy(ahead['sessions']) == _easy(projected['sessions'])
+
+
+def test_the_paces_do_not_depend_on_having_a_race(tmp_path):
+    _make_data(tmp_path / 'data')
+    board, race = _today_and_race(tmp_path, with_race=False)
+
+    assert _easy(board['week']['sessions']) == _easy(race['weeks'][0]['sessions'])
+
+
+def test_a_best_from_another_season_does_not_set_todays_paces(tmp_path):
+    _make_data(tmp_path / 'data')
+    before, _ = _today_and_race(tmp_path)
+    _add_old_best(tmp_path / 'data', days_ago=500)
+    after, _ = _today_and_race(tmp_path)
+
+    athlete = after['details']['athlete']
+    assert athlete['vdot'] > before['details']['athlete']['vdot'] + 5
+    assert athlete['training_vdot'] == pytest.approx(
+        before['details']['athlete']['training_vdot'], abs=0.5
+    )
+
+
+def test_a_short_history_is_priced_from_its_recent_best(tmp_path):
+    _make_data(tmp_path / 'data', weeks=3)
+    _add_old_best(tmp_path / 'data', days_ago=500)
+    board, _ = _today_and_race(tmp_path)
+
+    activities = pd.read_csv(tmp_path / 'data' / 'activities.csv')
+    recent = activities[activities['activity_id'] != 'old-best']
+    best = max(
+        zones.vdot_from_effort(d, t)
+        for d, t in zip(recent['distance_m'], recent['duration_s'], strict=True)
+    )
+    assert board['details']['athlete']['training_vdot'] == pytest.approx(best, abs=0.1)

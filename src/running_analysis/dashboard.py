@@ -37,7 +37,7 @@ from .insights import CRITICAL, GOOD, NEUTRAL, WARNING
 
 #: Bumped whenever the payload's shape changes, so a file written by an older
 #: build is detected and rebuilt rather than mis-rendered.
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 #: Technical labels that never appear in main-screen text. The idea is said in
 #: words there; the name lives in the hover gloss and in Details.
@@ -1074,6 +1074,7 @@ def _details(results: dict, terms: _Terms) -> dict:
             'hr_max': _round(athlete.get('hr_max'), 0),
             'hr_rest': _round(athlete.get('hr_rest'), 0),
             'vdot': _round(athlete.get('vdot'), 1),
+            'training_vdot': _round(athlete.get('training_vdot'), 1),
         },
     }
 

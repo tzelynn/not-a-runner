@@ -47,6 +47,9 @@ Design specs and plans:
   (why the app is local rather than hosted, the four defences on the loopback
   server, credential custody, and the job model that carries the MFA prompt
   into a web page — the citation source for everything in `runner_app`)
+- `docs/superpowers/specs/2026-12-17-training-pace-fitness-design.md`
+  (why training paces come from current fitness rather than the best effort
+  ever run, and the citation source for `train_*`)
 - `docs/superpowers/specs/2026-12-14-mac-app-dashboards-design.md`
   (the migration from reports to dashboards: the payload contract, the copy
   rules, the week schedule and its `plan_min_hard_gap_days` citation,
@@ -183,7 +186,7 @@ orchestration, and everything between them is a pure metric module.
 | `__main__.py` | `sys.exit(main())`. |
 
 `run_analysis` is the whole pipeline in order: load CSVs → `derive_profile` →
-`run_detail_table` (one stream pass) → perf table + per-day TRIMP → ACWR +
+`run_detail_table` (one stream pass) → `raceplan.training_vdots` (the pace zones) → perf table + per-day TRIMP → ACWR +
 fitness-fatigue → `progression_metrics` + `best_efforts` → critical-speed runner
 typing → factor attribution → `derive_insights` + `headline_stats` →
 `run_readouts` → `build_week_plan` → (with a `race` argument)
@@ -229,7 +232,7 @@ functions with the same arguments the CLI would pass, so the payloads it
 writes are the CLI's, and the page draws them without deciding anything.
 
 Tests mirror modules: `tests/` covers `garmin_export` (46 tests),
-`tests/analysis/` covers `running_analysis` (554), `tests/app/` covers
+`tests/analysis/` covers `running_analysis` (560), `tests/app/` covers
 `runner_app` (163). Pure logic is unit-tested against fixtures; network is
 exercised via injected fakes (no real API in the suite). The app tests are the
 exception to "fakes": `tests/app/conftest.py` starts **a real uvicorn server on
@@ -386,7 +389,13 @@ layer and a mocked transport would assert nothing.
 - **Today and the Race tab share one block.** `raceplan._skeleton` lays out
   phases and volumes on Monday-to-Sunday calendar weeks, this week first and
   race week last; `build_race_plan` projects it and `block_weeks` hands it to
-  Today at current paces. Don't compute a second set of volumes.
+  Today. Don't compute a second set of volumes.
+- **One function prices training paces: `raceplan.training_vdots`.** Today and
+  Race once gave the same week easy paces 40 s/km apart, because Today read
+  `profile.vdot`, the best effort *ever*. `run_analysis` now replaces
+  `profile.pace_zones` with this week's before anything reads them;
+  `profile.vdot` stays the historical best and prices nothing. A new consumer
+  of paces reads the zones it is handed, never `pace_zones(profile.vdot)`.
 - **The block must survive being rebuilt on every sync.** Recovery weeks count
   back from race day (`is_recovery_week`), or they are forever three weeks
   away; the ramp starts from `ramp_base`, not the four-week mean, or it stalls
@@ -934,7 +943,7 @@ user's file, made on purpose, and `erase` leaves it alone.
 
 ## Status / known follow-ups
 
-- Fully unit-tested (763 tests: 46 export + 554 analysis + 163 app).
+- Fully unit-tested (769 tests: 46 export + 560 analysis + 163 app).
 - **The Mac app is built** — `src/runner_app/`, console script
   `not-a-runner`, spec at
   `docs/superpowers/specs/2026-12-14-mac-app-dashboards-design.md`. Against the

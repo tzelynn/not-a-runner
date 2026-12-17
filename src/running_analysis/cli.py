@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
 
@@ -11,7 +12,7 @@ import pandas as pd
 
 from . import loaders, athlete, load, trends, factors, progression
 from . import runs, insights, norms, readouts, plan
-from . import block, dashboard, efforts, raceplan, recovery
+from . import block, dashboard, efforts, raceplan, recovery, zones
 from .config import DEFAULTS, AnalysisConfig
 
 #: The two analysis outputs, and the only files `analyze` and `race` write.
@@ -85,6 +86,23 @@ def _load_context(data_dir, cfg: AnalysisConfig = DEFAULTS):
     return activities, wellness, streams_by_id, profile, detail
 
 
+def _training_vdots(context, race, today_date: date, cfg: AnalysisConfig) -> list:
+    """This week's training fitness, and each week's to the race if there is one."""
+    activities, wellness, streams_by_id, profile, detail = context
+    curve = efforts.mean_maximal_curve(streams_by_id, activities, profile, cfg)
+    return raceplan.training_vdots(
+        detail,
+        profile,
+        today_date,
+        curve=curve,
+        activities=activities,
+        wellness=wellness,
+        race_date=race.date if race else None,
+        windows=list(race.windows) if race else None,
+        cfg=cfg,
+    )
+
+
 def run_analysis(
     data_dir,
     out_dir,
@@ -119,8 +137,24 @@ def run_analysis(
     out_dir = Path(out_dir)
     errors = 0
 
-    activities, wellness, streams_by_id, profile, detail = _load_context(data_dir, cfg)
+    today_date = date.fromisoformat(today)
+    if race is not None and race.date < today_date:
+        race = None
+
+    context = _load_context(data_dir, cfg)
+    activities, wellness, streams_by_id, profile, detail = context
     perf_table = runs.perf_table_from_details(detail)
+
+    # Training paces come from fitness now, not from the best effort ever run,
+    # and are settled first because the verdicts and the week both read them.
+    week_vdots = []
+    try:
+        week_vdots = _training_vdots(context, race, today_date, cfg)
+        if week_vdots:
+            profile = replace(profile, pace_zones=zones.pace_zones(week_vdots[0]))
+    except Exception as exc:  # noqa: BLE001
+        logger(f"ERROR training paces: {exc}")
+        errors += 1
 
     # training load (best-effort; needs HR bounds and streams)
     training_load = {}
@@ -200,9 +234,6 @@ def run_analysis(
         errors += 1
 
     # with a race saved, the week's place in the block decides it instead
-    today_date = date.fromisoformat(today)
-    if race is not None and race.date < today_date:
-        race = None
     race_block = []
     if race is not None and week_plan is not None:
         try:
@@ -214,6 +245,7 @@ def run_analysis(
                 today=today_date,
                 windows=list(race.windows),
                 run_days=[plan.WEEKDAYS.index(d) for d in run_days] if run_days else None,
+                week_vdots=week_vdots or None,
                 cfg=cfg,
             )
             if race_block:
@@ -255,7 +287,8 @@ def run_analysis(
         "Performance factors are predictive, not causal (small n, confounded wellness).",
         "ACWR and Banister fitness-fatigue are exploratory/descriptive at this data scale.",
         "temperature_c, avg_stride_length_cm, split_type are provisional export fields.",
-        "Pace zones are flat-ground targets; in heat or on hills, run the effort.",
+        "Pace zones are flat-ground targets for your usual weather; on hills or in "
+        "unusual heat, run the effort.",
     ]
     if benchmarks:
         caveats.append(
@@ -302,6 +335,7 @@ def run_analysis(
             "hr_max": profile.hr_max,
             "hr_rest": profile.hr_rest,
             "vdot": profile.vdot,
+            "training_vdot": week_vdots[0] if week_vdots else None,
             "hr_zones": profile.hr_zones,
             "pace_zones": profile.pace_zones,
         },
