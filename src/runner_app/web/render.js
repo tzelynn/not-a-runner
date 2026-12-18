@@ -27,7 +27,7 @@
       else if (k === 'hidden') el.hidden = true;
       else el.setAttribute(k, v === true ? '' : String(v));
     }
-    for (const kid of kids.flat()) {
+    for (const kid of kids.flat(Infinity)) {
       if (kid === null || kid === undefined || kid === false) continue;
       el.appendChild(typeof kid === 'string' || typeof kid === 'number' ? document.createTextNode(String(kid)) : kid);
     }
@@ -36,7 +36,7 @@
 
   // Element.append writes null as the text "null"; this skips it, as h() does.
   function put(el, ...kids) {
-    el.append(...kids.flat().filter((k) => k !== null && k !== undefined && k !== false));
+    el.append(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
     return el;
   }
 
@@ -46,7 +46,6 @@
   }
 
   const TIER_WORD = { good: 'on track', warning: 'worth attention', critical: 'act now', neutral: 'context' };
-  const TREND_ARROW = { up: '↑', down: '↓', flat: '→', unknown: '·' };
   const ZONE_COLOURS = ['var(--ordinal-1)', 'var(--ordinal-1)', 'var(--ordinal-2)', 'var(--ordinal-3)', 'var(--ordinal-3)'];
   const INTENSITY = [
     { label: 'Easy', colour: 'var(--ordinal-1)' },
@@ -116,9 +115,14 @@
       toggle.textContent = showing ? 'Table' : 'Chart';
       if (!showing) { clear(tbl).appendChild(tableFn()); }
     });
-    const el = card(title, { ...opts, aside: h('div', { class: 'card-aside' }, opts.aside || null, toggle) }, opts.lead ? h('p', { class: 'lead', text: opts.lead }) : null, opts.intro || null, body, tbl, opts.foot || null);
+    const el = card(title, { ...opts, aside: h('div', { class: 'card-aside' }, opts.aside || null, toggle) }, opts.answer || null, opts.lead ? h('p', { class: 'lead', text: opts.lead }) : null, opts.intro || null, body, tbl, opts.foot || null);
     requestAnimationFrame(() => draw(body));
     return el;
+  }
+
+  // What a chart says, before the chart: the reading the payload already made.
+  function answer(tier, words, confidence, caveat) {
+    return h('p', { class: 'answer' }, dot(tier), h('span', { text: words }), confidence && confidence !== 'observed' ? badge(confidence, caveat) : null);
   }
 
   // --- state -----------------------------------------------------------------
@@ -130,15 +134,24 @@
     actions: null,
     range: '12w',
     runId: null,
+    revealRun: false,
     runFilter: { session: '', tier: '' },
     traceX: 'time',
     raceWeek: null,
     selectedDay: null,
     monthOpen: false,
+    entered: false,
+    day: null,
     detailsQuery: '',
     tab: 'today',
     panels: {},
   };
+
+  // What the toolbar says: the screen's name, and on Today the date.
+  function title(tab, day) {
+    if (tab !== 'today') return tab[0].toUpperCase() + tab.slice(1);
+    return day.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' });
+  }
 
   function goTo(tab, after) {
     if (state.actions && state.actions.showTab) state.actions.showTab(tab);
@@ -149,6 +162,8 @@
   function showTab(tab) {
     state.tab = tab;
     for (const [name, panel] of Object.entries(state.panels)) panel.hidden = name !== tab;
+    const heading = document.getElementById('toolbar-title');
+    if (heading) heading.textContent = title(tab, state.day || new Date());
     for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false');
     // charts measure their container, so a newly shown tab is redrawn
     if (tab === 'trends') drawTrends();
@@ -158,109 +173,163 @@
 
   function openRun(id) {
     state.runId = id;
+    state.revealRun = true;
     goTo('runs');
   }
 
   // --- Today -----------------------------------------------------------------
 
-  function ring(done, target) {
-    const size = 64;
-    const r = 26;
-    const frac = target > 0 ? Math.min(1, done / target) : 0;
-    const NS = 'http://www.w3.org/2000/svg';
-    const svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
-    svg.setAttribute('class', 'ring');
-    const bg = document.createElementNS(NS, 'circle');
-    bg.setAttribute('cx', 32); bg.setAttribute('cy', 32); bg.setAttribute('r', r);
-    bg.setAttribute('class', 'ring-bg');
-    const fg = document.createElementNS(NS, 'circle');
-    fg.setAttribute('cx', 32); fg.setAttribute('cy', 32); fg.setAttribute('r', r);
-    fg.setAttribute('class', 'ring-fg');
-    const len = 2 * Math.PI * r;
-    fg.setAttribute('stroke-dasharray', `${len * frac} ${len}`);
-    fg.setAttribute('transform', 'rotate(-90 32 32)');
-    put(svg, bg);
-    if (frac > 0) put(svg, fg);
-    return svg;
+  // A screen section with no box around it: spacing does the grouping.
+  function section(title, aside, ...body) {
+    return h('section', { class: 'sect' }, h('div', { class: 'sect-head' }, h('h2', { text: title }), aside || null), ...body);
   }
 
-  // How much of the week has been easy, against how much should be. One bar:
-  // the fill is what was run, the marker is the aim.
-  function easyGauge(vol) {
-    const e = vol.easy_share;
-    const at = (v) => `${Math.max(0, Math.min(1, v)) * 100}%`;
-    return h('div', { class: 'gauge' },
-      h('div', { class: 'gauge-label' }, h('strong', { text: 'Easy running this week' }), h('span', {}, dot(e.tier), ` ${e.text}`)),
-      h('div', { class: 'gauge-bar' },
-        e.done ? h('span', { class: 'gauge-fill', style: `width:${at(e.done)}` }) : null,
-        h('span', { class: 'gauge-aim', style: `left:${at(e.target)}` })),
-      h('div', { class: 'gauge-scale muted small' }, h('span', { style: `right:${at(1 - e.target)}`, text: `aim ${e.target_label} ` })),
-      h('div', { class: 'muted small', text: `Aim for about ${vol.easy ? vol.easy.label : '—'} easy and ${vol.quality ? vol.quality.label : '—'} hard.` }));
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  function svg(tag, attrs, words) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    if (words) el.textContent = words;
+    return el;
   }
 
-  // The race ahead: days left, and the phases between here and there.
-  function countdown(race) {
-    const projected = state.race && state.race.prediction && state.race.race && state.race.race.date === race.date ? state.race.prediction.time : null;
-    const phases = race.phases || [];
-    return h('section', { class: 'card countdown' },
-      h('div', { class: 'countdown-days' },
-        h('div', { class: 'huge', text: race.days_label }),
-        race.days_unit ? h('div', { class: 'muted', text: race.days_unit }) : null),
-      h('div', { class: 'countdown-main' },
-        h('div', { class: 'countdown-head' },
-          h('div', {}, h('div', { class: 'big', text: race.label }), h('div', { class: 'muted', text: race.date_label })),
-          h('div', { class: 'card-aside' },
-            projected ? h('span', { class: 'muted', text: `projected ${projected.label}` }) : null,
-            h('button', { class: 'link small', type: 'button', text: 'Race plan →', on: { click: () => goTo('race') } }))),
-        phases.length ? h('div', { class: 'phases' }, phases.map((p, i) => h('div', { class: `phase${i ? '' : ' now'}`, style: `flex-grow:${p.weeks}` },
-          h('span', { class: 'phase-bar', style: `background:${PHASE_COLOURS[p.phase]}` }),
-          h('span', { class: 'phase-name', text: p.label }),
-          h('span', { class: 'muted small', text: i ? p.weeks_label : `now · ${p.weeks_label}` })))) : null));
+  // The app icon drawn as the week: one lap is the target, the dot is you.
+  // Laps run clockwise from the middle of the top straight.
+  function track(vol) {
+    const done = vol.done ? vol.done.km : 0;
+    const frac = Math.max(0, Math.min(1, done / vol.target.km));
+    const [cx, cy, half, radius] = [200, 105, 95, 91];
+    const lap = (inset) => {
+      const q = radius - inset;
+      return `M${cx} ${cy - q} H${cx + half} A${q} ${q} 0 0 1 ${cx + half} ${cy + q} H${cx - half} A${q} ${q} 0 0 1 ${cx - half} ${cy - q} Z`;
+    };
+    const bend = Math.PI * radius;
+    const length = 4 * half + 2 * bend;
+    const at = (d) => {
+      if (d <= half) return [cx + d, cy - radius];
+      d -= half;
+      if (d <= bend) return [cx + half + radius * Math.sin(d / radius), cy - radius * Math.cos(d / radius)];
+      d -= bend;
+      if (d <= 2 * half) return [cx + half - d, cy + radius];
+      d -= 2 * half;
+      if (d <= bend) return [cx - half - radius * Math.sin(d / radius), cy + radius * Math.cos(d / radius)];
+      return [cx - half + d - bend, cy - radius];
+    };
+    const [x, y] = at(length * frac);
+    const label = vol.done ? vol.done.label : '0 km';
+    const el = svg('svg', { viewBox: '0 0 400 210', class: 'track', role: 'img', 'aria-label': `${label} of ${vol.target.label} this week` });
+    return put(el,
+      svg('path', { d: lap(36), class: 'track-infield' }),
+      svg('path', { d: lap(22), class: 'track-line' }),
+      svg('path', { d: lap(0), class: 'track-lane' }),
+      frac ? svg('path', { d: lap(0), class: 'track-run', 'stroke-dasharray': `${length * frac} ${length}` }) : null,
+      svg('circle', { cx: x, cy: y, r: 14, class: 'track-you' }),
+      svg('text', { x: cx, y: 113, class: 'track-done' }, label.replace(' km', '')),
+      svg('text', { x: cx, y: 137, class: 'track-of' }, `of ${vol.target.label} this week`));
   }
 
-  function banner(week) {
+  // What to do next, why the week is shaped that way, and how far round it is.
+  function hero(week) {
+    const n = week.next_run || {};
     const vol = week.volume || {};
-    const target = vol.target;
-    const done = vol.done;
-    const right = h('div', { class: 'banner-volume' });
-    if (target) {
-      put(right, 
-        ring(done ? done.km : 0, target.km),
-        h('div', {},
-          h('div', { class: 'big', text: `${done ? done.label.replace(' km', '') : '0'} / ${target.label}` }),
-          h('div', { class: 'muted', text: 'this week so far' })),
-      );
-    } else {
-      put(right, h('div', { class: 'muted', text: 'No weekly target yet — log a full week first.' }));
-    }
-    const split = target ? easyGauge(vol) : null;
-    return h('section', { class: `card banner tier-${week.tier}` },
-      h('div', { class: 'banner-main' },
-        h('div', { class: 'eyebrow', text: 'This week' }),
-        h('h1', { text: week.headline }),
-        h('p', { class: 'lead', text: week.summary })),
-      h('div', { class: 'banner-side' }, right, split));
+    const easy = vol.easy_share;
+    return h('section', { class: 'hero' },
+      h('div', { class: 'hero-main' },
+        h('p', { class: 'hero-stance' }, dot(week.tier), h('strong', { text: ` ${week.headline}. ` }), week.summary),
+        h('div', { class: 'hero-label', text: 'Next run' }),
+        h('h1', { text: n.title }),
+        n.pace ? h('div', { class: 'hero-pace num', text: n.pace.label }) : null,
+        h('p', { class: 'hero-why', text: n.why })),
+      h('div', { class: 'hero-side' },
+        vol.target
+          ? [track(vol),
+            easy ? h('p', { class: 'hero-easy' }, dot(easy.tier), ` ${easy.text}`) : null,
+            h('p', { class: 'hero-aim', text: `Aim for ${easy ? `${easy.target_label} easy: ` : ''}about ${vol.easy ? vol.easy.label : '—'} easy and ${vol.quality ? vol.quality.label : '—'} hard.` })]
+          : h('p', { class: 'hero-aim', text: 'No weekly target yet — log a full week first.' })));
   }
 
-  function weekStrip(week) {
+  // The share of a day's distance in each intensity, over every run that day.
+  function dayShares(done) {
+    const runs = (state.board.runs || []).filter((r) => done.activity_ids.includes(r.activity_id) && r.shares && r.distance);
+    const total = runs.reduce((sum, r) => sum + r.distance.km, 0);
+    if (!total) return null;
+    return ['easy', 'moderate', 'hard'].map((k) => runs.reduce((sum, r) => sum + r.shares[k] * r.distance.km, 0) / total);
+  }
+
+  // The week as a skyline: a bar per day, as tall as the run is long. Solid is
+  // run, outlined is planned.
+  function skyline(week) {
     const days = week.schedule || [];
     const src = week.run_days || {};
-    const corner = h('div', { class: 'card-aside' },
-      h('span', { class: 'muted', text: days.length ? (src.source === 'chosen' ? 'your chosen days' : 'your usual days') : '' }),
-      state.actions && state.actions.editRunDays
-        ? h('button', { class: 'link small', type: 'button', text: 'change ›', on: { click: () => state.actions.editRunDays() } })
-        : null);
+    const edit = state.actions && state.actions.editRunDays
+      ? h('button', { class: 'link small', type: 'button', text: 'change ›', on: { click: () => state.actions.editRunDays() } })
+      : null;
     if (!days.length) {
-      return card('The week', { aside: corner },
+      return section('The week', edit,
         h('p', { class: 'muted', text: 'Not enough history yet to know which days you run. Here is the week as a menu.' }),
         menu(week.sessions),
         monthAhead(week));
     }
-    const today = days.find((d) => d.date === state.selectedDay) || days.find((d) => d.is_today) || days.find((d) => d.kind !== 'rest');
-    return card('The week', { aside: corner },
-      ...dayStrip(days, today, (d) => { state.selectedDay = d.date; }, (src.notes || []).map((n) => h('p', { class: 'note', text: n }))),
-      monthAhead(week));
+    const distance = (d) => (d.done ? d.done.distance : d.distance);
+    const longest = Math.max(1, ...days.map((d) => (distance(d) ? distance(d).km : 0)));
+    const detail = h('div', { class: 'day-detail', hidden: true });
+    const show = (d) => {
+      clear(detail).hidden = !d;
+      if (d) put(detail, dayDetail(d));
+      for (const cell of row.children) {
+        const on = !!d && cell.dataset.date === d.date;
+        cell.classList.toggle('on', on);
+        cell.setAttribute('aria-expanded', String(on));
+      }
+    };
+    const bar = (d) => {
+      const height = `height:${(distance(d).km / longest) * 72}px`;
+      if (!d.done) return h('span', { class: `sky-bar planned ${d.kind}`, style: height });
+      const shares = dayShares(d.done);
+      return h('span', { class: 'sky-bar', style: height }, shares
+        ? shares.map((s, i) => (s ? h('i', { style: `height:${s * 100}%;background:${INTENSITY[i].colour}` }) : null))
+        : h('i', { style: `height:100%;background:${INTENSITY[3].colour}` }));
+    };
+    const row = h('div', { class: 'sky' }, days.map((d) => h('button', {
+      type: 'button',
+      class: `sky-day kind-${d.kind}${d.is_today ? ' today' : ''}${d.past && !d.done ? ' past' : ''}`,
+      data: { date: d.date },
+      on: { click: () => { state.selectedDay = state.selectedDay === d.date ? null : d.date; show(state.selectedDay ? d : null); } },
+    },
+    h('span', { class: 'sky-plot' }, distance(d)
+      ? [h('span', { class: 'sky-km num', text: distance(d).label.replace(' km', '') }), bar(d)]
+      : null),
+    h('span', { class: 'sky-name', text: d.is_today ? 'Today' : d.weekday }),
+    h('span', { class: 'sky-what' }, d.done ? [dot(d.done.tier), ' done'] : sessionName(d)))));
+    show(days.find((d) => d.date === state.selectedDay) || null);
+    const whose = src.source === 'chosen' ? 'your chosen days' : 'your usual days';
+    return section('The week', h('div', { class: 'card-aside' }, h('span', { class: 'muted small', text: `km · outlined is planned · ${whose}` }), edit),
+      row, (src.notes || []).map((n) => h('p', { class: 'note', text: n })), detail, monthAhead(week));
+  }
+
+  // The road to the race: days left, the phases on the way, and the projection
+  // with the range and tier it must never be printed without.
+  function road(race) {
+    const pr = state.race && state.race.prediction && state.race.race && state.race.race.date === race.date ? state.race.prediction : null;
+    const phases = race.phases || [];
+    return h('section', { class: 'card road' },
+      h('div', {},
+        h('div', { class: 'huge num', text: race.days_label }),
+        race.days_unit ? h('div', { class: 'muted small', text: race.days_unit }) : null),
+      h('div', { class: 'road-main' },
+        h('div', { class: 'road-head' },
+          h('strong', { text: race.label }),
+          h('span', { class: 'muted small', text: race.date_label }),
+          h('button', { class: 'link small', type: 'button', text: 'Race plan →', on: { click: () => goTo('race') } })),
+        phases.length ? h('div', { class: 'road-phases' },
+          phases.map((p, i) => h('div', { class: `road-phase${i ? '' : ' now'}`, style: `flex-grow:${p.weeks}` },
+            h('b', { style: `background:${PHASE_COLOURS[p.phase]}` }),
+            p.label,
+            h('span', { class: 'muted', text: p.weeks_label }))),
+          h('span', { class: 'road-you' })) : null),
+      pr ? h('div', { class: 'road-end' },
+        h('div', { class: 'muted small' }, 'projected ', badge(pr.tier)),
+        h('div', { class: 'num road-time', text: pr.time.label }),
+        h('div', { class: 'muted small', text: `${pr.lo.label} to ${pr.hi.label}` })) : null);
   }
 
   function menu(sessions) {
@@ -270,39 +339,35 @@
       h('div', { class: 'muted small', text: s.note }))));
   }
 
-  // Seven days, with the chosen one spelled out underneath. `pick` is the day
-  // opened to begin with; none leaves the detail closed until a click.
-  function dayStrip(days, pick, onPick, notes) {
+  // One day spelled out.
+  function dayDetail(d) {
+    if (d.kind === 'rest' && !d.done) return [h('p', { class: 'muted', text: `${d.weekday}: rest, or an easy walk.` })];
+    return [
+      h('div', { class: 'day-detail-head' }, h('strong', { text: `${d.weekday} · ${d.session}` }), d.pace ? h('span', { class: 'muted', text: d.pace.label }) : null),
+      d.detail ? h('p', { text: d.detail }) : null,
+      h('p', { class: 'muted', text: d.note }),
+      d.done ? h('p', {}, dot(d.done.tier), ` Ran ${d.done.distance.label}${d.done.verdict ? ` — ${d.done.verdict}` : ''} `,
+        h('button', { class: 'link small', type: 'button', text: 'open run', on: { click: () => openRun(d.done.activity_ids[d.done.activity_ids.length - 1]) } })) : null,
+    ];
+  }
+
+  // A week further out: seven days, each opening underneath on a click.
+  function dayStrip(days, notes) {
     const detail = h('div', { class: 'day-detail', hidden: true });
     const showDay = (d) => {
-      if (onPick) onPick(d);
       clear(detail).hidden = false;
-      if (d.kind === 'rest' && !d.done) {
-        put(detail, h('p', { class: 'muted', text: `${d.weekday}: rest, or an easy walk.` }));
-      } else {
-        put(detail,
-          h('div', { class: 'day-detail-head' }, h('strong', { text: `${d.weekday} · ${d.session}` }), d.pace ? h('span', { class: 'muted', text: d.pace.label }) : null),
-          d.detail ? h('p', { text: d.detail }) : null,
-          h('p', { class: 'muted', text: d.note }),
-          d.done ? h('p', {}, dot(d.done.tier), ` Ran ${d.done.distance.label}${d.done.verdict ? ` — ${d.done.verdict}` : ''} `,
-            h('button', { class: 'link small', type: 'button', text: 'open run', on: { click: () => openRun(d.done.activity_ids[d.done.activity_ids.length - 1]) } })) : null,
-        );
-      }
+      put(detail, dayDetail(d));
       for (const cell of strip.children) cell.classList.toggle('on', cell.dataset.date === d.date);
     };
     const strip = h('div', { class: 'strip' }, days.map((d) => h('button', {
       type: 'button',
-      class: `day kind-${d.kind}${d.is_today ? ' today' : ''}${d.past ? ' past' : ''}`,
+      class: `day kind-${d.kind}`,
       data: { date: d.date },
       on: { click: () => showDay(d) },
     },
     h('div', { class: 'day-name', text: d.weekday }),
-    d.past && d.done
-      ? h('div', { class: 'day-session' }, dot(d.done.tier), ` ${d.done.distance.label}`)
-      : h('div', { class: 'day-session', text: shortSession(d) }),
-    d.past && d.done ? h('div', { class: 'day-pace muted', text: '✓ done' })
-      : d.pace && !d.past ? h('div', { class: 'day-pace muted', text: d.pace.label }) : null)));
-    if (pick) showDay(pick);
+    h('div', { class: 'day-session', text: shortSession(d) }),
+    d.pace ? h('div', { class: 'day-pace muted', text: d.pace.label }) : null)));
     return [strip, ...(notes || []), detail];
   }
 
@@ -318,7 +383,7 @@
           w.phase_label ? h('span', { class: 'badge', text: w.phase_label }) : null,
           h('span', { class: 'muted', text: w.volume ? w.volume.label : '' })),
         w.note ? h('p', { class: 'muted small', text: w.note }) : null,
-        w.schedule.length ? dayStrip(w.schedule, null, null, w.schedule_notes.map((n) => h('p', { class: 'note', text: n }))) : menu(w.sessions))));
+        w.schedule.length ? dayStrip(w.schedule, w.schedule_notes.map((n) => h('p', { class: 'note', text: n }))) : menu(w.sessions))));
     const words = () => (state.monthOpen ? 'Hide the weeks ahead ▴' : 'Show the next month ▾');
     const toggle = h('button', { class: 'link', type: 'button', 'aria-expanded': String(!!state.monthOpen), text: words() });
     toggle.addEventListener('click', () => {
@@ -330,33 +395,29 @@
     return h('div', { class: 'month-wrap' }, toggle, body);
   }
 
-  function shortSession(d) {
+  function sessionName(d) {
     if (d.kind === 'rest' || d.kind === 'away') return d.kind;
     if (d.kind === 'race') return 'Race day';
-    const name = { long: 'Long', quality: d.zone === 'I' ? 'Intervals' : 'Threshold', easy: 'Easy' }[d.kind] || d.session;
-    return d.distance ? `${name} ${d.distance.label.replace(' km', '')}` : name;
+    return { long: 'Long', quality: d.zone === 'I' ? 'Intervals' : 'Threshold', easy: 'Easy' }[d.kind] || d.session;
   }
 
-  function nextRun(week) {
-    const n = week.next_run || {};
-    return card('Next run', { cls: 'next' },
-      h('div', { class: 'big', text: n.title }),
-      n.pace ? h('div', { class: 'pace', text: n.pace.label }) : null,
-      h('p', { class: 'muted', text: n.why }));
+  function shortSession(d) {
+    const sized = d.distance && ['long', 'quality', 'easy'].includes(d.kind);
+    return sized ? `${sessionName(d)} ${d.distance.label.replace(' km', '')}` : sessionName(d);
   }
 
   function changes(week) {
     const list = week.changes || [];
     if (!list.length) {
-      return card('Change this week', {}, h('p', { class: 'muted', text: 'Nothing to change: your recent runs did what they were for. Keep going.' }));
+      return section('Change this week', null, h('p', { class: 'muted', text: 'Nothing to change: your recent runs did what they were for. Keep going.' }));
     }
-    return card('Change this week', {},
+    return section('Change this week', null,
       h('ol', { class: 'changes' }, list.map((c) => {
         const more = h('div', { class: 'change-more', hidden: true },
           h('p', { class: 'muted', text: c.because }),
           c.run_ids && c.run_ids.length ? h('div', { class: 'run-links' }, 'Runs: ', c.run_ids.slice(-6).map((id) => {
             const run = (state.board.runs || []).find((r) => r.activity_id === id);
-            return h('button', { class: 'link small', type: 'button', text: run ? `${run.weekday} ${run.date.slice(5)}` : id, on: { click: () => openRun(id) } });
+            return h('button', { class: 'link small', type: 'button', text: run ? run.date_label : id, on: { click: () => openRun(id) } });
           })) : null);
         const item = h('li', { class: `change tier-${c.tier}` },
           h('button', { type: 'button', class: 'change-text', on: { click: () => { more.hidden = !more.hidden; item.classList.toggle('open', !more.hidden); } } }, dot(c.tier), ' ', c.text),
@@ -375,59 +436,69 @@
     ] });
   }
 
-  function runRow(run) {
-    const tail = run.advice
-      ? h('span', { class: 'run-tail', title: run.advice, text: `→ ${run.advice.split(/[.:;]/)[0]}` })
-      : run.form
-        ? h('span', { class: `run-tail form-${run.form.direction}`, title: 'Against your recent form, for the effort it cost', text: `${run.form.direction === 'better' ? '↑' : run.form.direction === 'below' ? '↓' : '→'} ${run.form.label} form` })
-        : h('span', { class: 'run-tail' });
-    return h('button', { type: 'button', class: 'run-row', on: { click: () => openRun(run.activity_id) } },
+  // One run: its verdict, and a bar as long as the run was, split by effort.
+  function runRow(run, longest) {
+    const width = run.distance ? (run.distance.km / longest) * 100 : 0;
+    return h('button', { type: 'button', class: 'run-row', title: run.advice || run.summary || null, on: { click: () => openRun(run.activity_id) } },
       dot(run.tier),
-      h('span', { class: 'run-day', text: `${run.weekday} ${run.date.slice(5)}` }),
-      h('span', { class: 'run-what', text: `${run.session || 'Run'} ${run.distance ? run.distance.label : ''}` }),
+      h('span', { class: 'run-day', text: run.date_label }),
+      h('span', { class: 'run-km num', text: run.distance ? run.distance.label.replace(' km', '') : '—' }),
+      h('span', { class: 'run-what', text: run.session || 'Run' }),
       h('span', { class: 'run-verdict', text: run.verdict || '' }),
-      tail,
-      h('span', { class: 'run-zones' }, zonesBar(run, 8)));
+      h('span', { class: 'run-zones' }, h('span', { style: `width:${width}%` }, zonesBar(run, 10))));
   }
 
   function recent(board) {
-    const runs = board.recent_runs || [];
-    return card('What your recent runs said', {
-      aside: h('button', { class: 'link small', type: 'button', text: 'See all →', on: { click: () => goTo('runs') } }),
-    }, runs.length ? h('div', { class: 'run-list' }, runs.slice(0, 8).map(runRow)) : h('p', { class: 'muted', text: 'No runs yet.' }));
+    const runs = (board.recent_runs || []).slice(0, 8);
+    const longest = Math.max(1, ...runs.map((r) => (r.distance ? r.distance.km : 0)));
+    return section('What your recent runs said',
+      h('div', { class: 'card-aside' },
+        h('span', { class: 'muted small', text: 'km, and how hard' }),
+        h('button', { class: 'link small', type: 'button', text: 'See all →', on: { click: () => goTo('runs') } })),
+      runs.length ? h('div', { class: 'run-list' }, runs.map((r) => runRow(r, longest))) : h('p', { class: 'muted', text: 'No runs yet.' }));
   }
 
   function stand(board) {
     const chips = board.stand || [];
-    return card('Where you stand', {},
+    return section('Where you stand', null,
       h('div', { class: 'chips' }, chips.map((c) => h('button', {
         type: 'button',
-        class: `chip tier-${c.tier}`,
-        title: `${c.summary}${c.confidence !== 'observed' ? ` (${c.confidence})` : ''}`,
+        class: 'chip',
         on: { click: () => goTo('trends', () => { const el = document.getElementById(`chart-${c.chart}`); if (el) el.scrollIntoView({ behavior: 'smooth' }); }) },
       },
+      dot(c.tier),
       h('span', { class: 'chip-label', text: c.label }),
-      h('span', { class: 'chip-trend', text: `${TREND_ARROW[c.trend] || ''} ${c.state}` }),
-      h('span', { class: 'chip-summary', text: c.summary })))));
+      h('span', { class: 'chip-summary' }, c.summary, c.confidence !== 'observed' ? [' ', badge(c.confidence)] : null)))));
   }
 
   function renderToday(panel) {
     clear(panel);
     const board = state.board;
     if (!board) return;
-    if (board.race) put(panel, countdown(board.race));
-    if (!board.week) {
-      put(panel, card('This week', {}, h('p', { class: 'muted', text: 'There are no runs with heart-rate streams to plan from yet. Sync, and the week appears here.' })));
+    const week = board.week;
+    if (week) {
+      put(panel, hero(week), skyline(week));
     } else {
-      put(panel, banner(board.week), weekStrip(board.week),
-        h('div', { class: 'two' }, nextRun(board.week), changes(board.week)));
+      put(panel, card('This week', {}, h('p', { class: 'muted', text: 'There are no runs with heart-rate streams to plan from yet. Sync, and the week appears here.' })));
     }
-    put(panel, recent(board), stand(board));
+    put(panel,
+      board.race ? road(board.race) : null,
+      h('div', { class: 'two' }, week ? changes(week) : null, stand(board)),
+      recent(board));
+    // the entrance plays once: not again on every refresh or change of screen
+    if (!state.entered && week) {
+      state.entered = true;
+      panel.classList.add('enter');
+      panel.addEventListener('animationend', (e) => { if (e.animationName === (panel.querySelector('.track') ? 'appear' : 'rise')) panel.classList.remove('enter'); });
+    }
   }
 
   // --- Runs ------------------------------------------------------------------
 
   function renderRuns(panel) {
+    // the list is rebuilt on every draw, so its scroll position is carried over
+    const before = panel.querySelector('.runs-scroll');
+    const scrolled = before ? before.scrollTop : 0;
     clear(panel);
     const board = state.board;
     if (!board) return;
@@ -435,7 +506,11 @@
     if (!runs.length) { put(panel, card('Runs', {}, h('p', { class: 'muted', text: 'No runs yet.' }))); return; }
     if (!state.runId || !runs.some((r) => r.activity_id === state.runId)) state.runId = runs[0].activity_id;
     const sessions = Array.from(new Set(runs.map((r) => r.session).filter(Boolean)));
-    const sel = (key, values, words) => h('select', { on: { change: (e) => { state.runFilter[key] = e.target.value; drawRuns(); } } },
+    const sel = (key, values, words) => h('select', { on: { change: (e) => {
+      state.runFilter[key] = e.target.value;
+      panel.querySelector('.runs-scroll').scrollTop = 0; // a new list starts at its top
+      drawRuns();
+    } } },
       h('option', { value: '', text: words }), values.map((v) => {
         const o = h('option', { value: v, text: v });
         if (state.runFilter[key] === v) o.selected = true;
@@ -444,30 +519,52 @@
     const shown = runs.filter((r) => (!state.runFilter.session || r.session === state.runFilter.session) && (!state.runFilter.tier || r.tier === state.runFilter.tier));
     const list = h('div', { class: 'runs-list' },
       h('div', { class: 'filters' }, sel('session', sessions, 'Every session'), sel('tier', ['good', 'warning', 'critical', 'neutral'], 'Every verdict')),
-      h('div', { class: 'runs-scroll' }, shown.map((r) => h('button', {
-        type: 'button',
-        class: `runs-item${r.activity_id === state.runId ? ' on' : ''}`,
-        on: { click: () => { state.runId = r.activity_id; drawRuns(); } },
-      }, dot(r.tier), h('div', {},
-        h('div', { class: 'runs-item-top' }, h('strong', { text: `${r.session || 'Run'} · ${r.distance ? r.distance.label : ''}` }), h('span', { class: 'muted small', text: `${r.weekday} ${r.date}` })),
-        h('div', { class: 'muted small', text: r.verdict || '' }))))));
+      h('div', { class: 'runs-scroll' }, shown.length
+        ? shown.map((r, i) => [
+          i && shown[i - 1].month_label === r.month_label ? null : h('div', { class: 'runs-month', text: r.month_label }),
+          h('button', {
+            type: 'button',
+            class: `runs-item${r.activity_id === state.runId ? ' on' : ''}`,
+            'aria-pressed': String(r.activity_id === state.runId),
+            on: { click: () => { state.runId = r.activity_id; drawRuns(); } },
+          },
+          dot(r.tier),
+          h('span', { class: 'runs-item-main' },
+            h('span', {}, h('strong', { text: r.session || 'Run' }), h('span', { class: 'muted small', text: ` ${r.date_label}` })),
+            h('span', { class: 'muted small', text: r.verdict || '' })),
+          h('span', { class: 'runs-item-km num', text: r.distance ? r.distance.label.replace(' km', '') : '—' }))])
+        : h('p', { class: 'empty', text: 'No runs match both filters.' })));
     const run = runs.find((r) => r.activity_id === state.runId);
     const full = (board.recent_runs || []).find((r) => r.activity_id === state.runId) || run;
     put(panel, h('div', { class: 'runs' }, list, runDetail(full, board)));
+    const scroller = list.querySelector('.runs-scroll');
+    scroller.scrollTop = scrolled;
+    // a run opened from elsewhere may be far down the list
+    const on = state.revealRun && scroller.querySelector('.on');
+    if (on) scroller.scrollTop = on.offsetTop - scroller.offsetTop - 60;
+    state.revealRun = false;
   }
 
   function runDetail(run, board) {
     const g = board.glossary;
+    const split = (label, unit) => {
+      const at = label.endsWith(unit) ? label.length - unit.length : label.length;
+      return [label.slice(0, at), h('small', { text: label.slice(at) })];
+    };
     const facts = h('div', { class: 'facts' },
-      [['Distance', run.distance && run.distance.label], ['Time', run.duration && run.duration.label], ['Pace', run.pace && run.pace.label], ['Heart rate', run.avg_hr && run.avg_hr.label]]
-        .map(([k, v]) => h('div', { class: 'fact' }, h('div', { class: 'muted small', text: k }), h('div', { class: 'fact-value', text: v || '—' }))));
-    const head = h('div', { class: `run-head tier-${run.tier}` },
-      h('div', { class: 'eyebrow', text: `${run.weekday} ${run.date}${run.time ? ` · ${run.time}` : ''}${run.name ? ` · ${run.name}` : ''}` }),
+      [['Distance', run.distance, ' km'], ['Time', run.duration, ''], ['Pace', run.pace, '/km'], ['Heart rate', run.avg_hr, ' bpm']]
+        .map(([k, v, unit]) => h('div', { class: 'fact' }, h('div', { class: 'fact-value num' }, v ? split(v.label, unit) : '—'), h('div', { class: 'muted small', text: k }))));
+    const when = [run.session, `${run.date_label} ${String(run.date || '').slice(0, 4)}`, run.time, run.name].filter(Boolean).join(' · ');
+    const parts = [h('section', { class: 'card run-head' },
+      h('div', { class: 'muted', text: when }),
       h('h1', {}, dot(run.tier), ` ${run.verdict || 'Run'}`),
       run.summary ? h('p', { class: 'lead', text: run.summary }) : null,
-      run.advice ? h('p', { class: 'advice', text: `Next time: ${run.advice}` }) : null,
-      facts);
-    const parts = [card(run.session || 'Run', { cls: 'run-card' }, head)];
+      facts,
+      zonesBar(run, 12),
+      run.shares
+        ? h('div', { class: 'legend' }, INTENSITY.slice(0, 3).map((k, i) => h('span', {}, h('span', { class: 'ch-swatch', style: `background:${k.colour}` }), ` ${k.label} ${Math.round(run.shares[['easy', 'moderate', 'hard'][i]] * 100)}%`)))
+        : h('p', { class: 'muted small', text: 'No heart-rate data, so there is no effort split.' }),
+      run.advice ? h('p', { class: 'next-time' }, h('strong', { text: 'Next time ' }), run.advice) : null)];
 
     const trace = run.trace;
     if (trace && trace.t_s && trace.t_s.length) {
@@ -475,12 +572,11 @@
         type: 'button', class: state.traceX === k ? 'on' : '', text: k === 'time' ? 'Time' : 'Distance',
         on: { click: () => { state.traceX = k; drawRuns(); } },
       })));
-      parts.push(chartCard('Pace and heart rate', { aside: toggle, lead: 'The shaded bands are your pace zones: a line drifting out of its band is the run changing character.' },
+      parts.push(chartCard('How it unfolded', { aside: toggle, lead: 'Pace over its zones, then heart rate. Pace is smoothed; the table has the raw figures too.' },
         (el) => traceChart(el, run, board), () => traceTable(run)));
+    } else if (!trace) {
+      parts.push(h('p', { class: 'muted small', text: `Pace and heart-rate charts are kept for your ${(board.recent_runs || []).length} most recent runs.` }));
     }
-    parts.push(card('Where the time went', {},
-      zonesBar(run, 14),
-      h('div', { class: 'legend' }, INTENSITY.slice(0, 3).map((k, i) => h('span', {}, h('span', { class: 'ch-swatch', style: `background:${k.colour}` }), ` ${k.label}${run.shares ? ` ${Math.round(run.shares[['easy', 'moderate', 'hard'][i]] * 100)}%` : ''}`)))));
     if (run.metrics && run.metrics.length) {
       parts.push(card('The numbers', {},
         h('div', { class: 'metrics' }, run.metrics.map((m) => h('div', { class: 'metric' }, term(g, m.term, m.name), h('strong', { text: m.label })))),
@@ -495,9 +591,9 @@
             { label: 'Pace', colour: 'var(--series-1)', dots: true, fmt: (v) => `${pace(v)}/km`, points: same.map((r) => ({ x: C.parseDate(r.date), y: r.pace.s_per_km })) },
             { label: 'This run', colour: 'var(--series-2)', dots: true, r: 6, fmt: (v) => `${pace(v)}/km`, points: [{ x: C.parseDate(run.date), y: run.pace ? run.pace.s_per_km : null }] },
           ],
-          onPick: (vx) => { const hit = same.find((r) => C.parseDate(r.date) === vx); if (hit) { state.runId = hit.activity_id; drawRuns(); } },
+          onPick: (vx) => { const hit = same.find((r) => C.parseDate(r.date) === vx); if (hit) openRun(hit.activity_id); },
         }),
-        () => table(['Date', 'Pace', 'Verdict'], same.map((r) => [r.date, r.pace.label, r.verdict || '']))));
+        () => table(['Date', 'Pace', 'Verdict'], same.map((r) => [r.date_label, r.pace.label, r.verdict || '']))));
     }
     return h('div', { class: 'run-detail' }, parts);
   }
@@ -506,24 +602,36 @@
     const t = run.trace;
     const xs = state.traceX === 'time' ? t.t_s.map((v) => v / 60) : t.dist_m.map((v) => (v === null ? null : v / 1000));
     const zones = (board.trends && board.trends.zones && board.trends.zones.pace) || [];
-    const ramp = ['var(--ordinal-1)', 'var(--ordinal-2)', 'var(--ordinal-3)', 'var(--series-2)', 'var(--critical)'];
-    const paceVals = t.pace_s_per_km.filter(Number.isFinite).sort((a, b) => a - b);
-    const lo = paceVals[Math.floor(paceVals.length * 0.02)];
-    const hi = paceVals[Math.floor(paceVals.length * 0.98)];
-    const span = (hi - lo) || 30;
-    // A stop at the lights reads as a pace of twenty minutes a kilometre;
-    // drawn, it is a spike through the chart. Leave a gap there instead.
-    const shown = t.pace_s_per_km.map((v) => (Number.isFinite(v) && v <= hi + span * 0.5 && v >= lo - span * 0.5 ? v : null));
-    C.lineChart(el, {
-      height: 240, x: 'number', invert: true, yFmt: pace, y2Fmt: (v) => `${Math.round(v)}`,
-      xFmt: state.traceX === 'time' ? (v) => `${Math.round(v)} min` : (v) => `${v.toFixed(1)} km`,
-      yDomain: [lo - span * 0.15, hi + span * 0.15],
-      bands: zones.map((z, i) => ({ y0: z.fast_s, y1: z.slow_s, colour: ramp[i % ramp.length], label: z.zone })),
-      series: [
-        { label: 'Pace', colour: 'var(--series-1)', fmt: (v) => `${pace(v)}/km`, points: xs.map((x, i) => ({ x, y: shown[i] })) },
-        { label: 'Heart rate', colour: 'var(--series-2)', axis: 'right', fmt: (v) => `${Math.round(v)} bpm`, points: xs.map((x, i) => ({ x, y: t.hr[i] })) },
-      ],
-    });
+    const ramp = ['var(--ordinal-1)', 'var(--ordinal-1)', 'var(--ordinal-2)', 'var(--ordinal-2)', 'var(--ordinal-3)'];
+    const vals = t.pace_smooth.filter(Number.isFinite).sort((a, b) => a - b);
+    const lo = vals[Math.floor(vals.length * 0.02)];
+    const hi = vals[Math.floor(vals.length * 0.98)];
+    const room = Math.max(20, (hi - lo) * 0.3);
+    const byTime = state.traceX === 'time';
+    const points = (ys) => xs.map((x, i) => ({ x, y: ys[i] }));
+    const pacing = { label: 'Pace', colour: 'var(--series-1)', width: 2.5, fmt: (v) => `${pace(v)}/km`, points: points(t.pace_smooth) };
+    const heart = { label: 'Heart rate', colour: 'var(--series-2)', fmt: (v) => `${Math.round(v)} bpm`, points: points(t.hr) };
+    const shared = {
+      x: 'number', group: 'trace', padRight: 74, legend: false,
+      xDomain: [Math.min(...xs.filter(Number.isFinite)), Math.max(...xs.filter(Number.isFinite))],
+      xFmt: byTime ? (v) => `${Math.round(v)} min` : (v) => `${v.toFixed(1)} km`,
+    };
+    C.resetGroup('trace');
+    const boxes = [h('div', { class: 'small-multiple' }), h('div', { class: 'small-multiple' })];
+    put(el, boxes);
+    const hasPace = vals.length > 0;
+    const hasHeart = t.hr.some(Number.isFinite);
+    if (hasPace) {
+      C.lineChart(boxes[0], {
+        ...shared, label: 'Pace', height: 230, invert: true, yFmt: pace, yDomain: [lo - room, hi + room], bandLabels: 'margin', also: [heart],
+        bands: zones.map((z, i) => ({ y0: z.fast_s, y1: z.slow_s, colour: ramp[i % ramp.length], label: z.name })),
+        series: [pacing],
+      });
+    }
+    if (hasHeart) {
+      put(boxes[1], h('div', { class: 'muted small', text: 'Heart rate, bpm' }), h('div'));
+      C.lineChart(boxes[1].lastChild, { ...shared, label: 'Heart rate', height: 130, yFmt: (v) => String(Math.round(v)), also: hasPace ? [pacing] : [], series: [heart] });
+    }
   }
 
   function traceTable(run) {
@@ -531,9 +639,9 @@
     const step = Math.max(1, Math.floor(t.t_s.length / 40));
     const rows = [];
     for (let i = 0; i < t.t_s.length; i += step) {
-      rows.push([hms(t.t_s[i]), t.dist_m[i] === null ? '—' : `${(t.dist_m[i] / 1000).toFixed(2)} km`, `${pace(t.pace_s_per_km[i])}/km`, t.hr[i] === null ? '—' : `${Math.round(t.hr[i])} bpm`]);
+      rows.push([hms(t.t_s[i]), t.dist_m[i] === null ? '—' : `${(t.dist_m[i] / 1000).toFixed(2)} km`, pace(t.pace_smooth[i]), pace(t.pace_s_per_km[i]), t.hr[i] === null ? '—' : `${Math.round(t.hr[i])} bpm`]);
     }
-    return table(['Time', 'Distance', 'Pace', 'Heart rate'], rows);
+    return table(['Time', 'Distance', 'Pace, /km', 'Raw pace', 'Heart rate'], rows);
   }
 
   // --- Trends ----------------------------------------------------------------
@@ -563,19 +671,24 @@
     })));
     put(panel, h('div', { class: 'toolbar-row' }, h('span', { class: 'muted', text: 'Range' }), selector, h('span', { class: 'muted small', text: 'Hover a date to see it in every chart.' })));
 
+    const says = (key, caveat) => {
+      const chip = (board.stand || []).find((c) => c.key === key);
+      return chip ? answer(chip.tier, chip.summary, chip.confidence, caveat) : null;
+    };
+
     const weekly = inRange(tr.weekly, 'week');
     const week = board.week;
-    put(panel, chartCard('How much, and how hard', { id: 'chart-weekly', lead: 'Weekly distance, split by the heart-rate zone it was run in. The outline is this week’s target.' },
+    put(panel, chartCard('How much, and how hard', { id: 'chart-weekly', answer: says('easy_share'), lead: 'Weekly distance, split by the heart-rate zone it was run in. The outline is this week’s target.', foot: h('div', { class: 'legend' }, INTENSITY.slice(0, weekly.some((w) => w.unknown_km > 0) ? 4 : 3).map((k) => h('span', {}, h('span', { class: 'ch-swatch', style: `background:${k.colour}` }), ` ${k.label}`))) },
       (el) => C.stackedColumns(el, {
         group: 'trends', yFmt: (v) => `${v}`, valueFmt: (v) => `${v.toFixed(1)} km`,
         keys: INTENSITY,
         rows: weekly.map((w) => ({ x: C.parseDate(w.week), label: w.label, parts: [w.easy_km, w.moderate_km, w.hard_km, w.unknown_km] })),
         ghost: week && week.volume && week.volume.target ? { x: C.parseDate(week.volume.week_start), value: week.volume.target.km } : null,
       }),
-      () => table(['Week', 'Runs', 'Distance', 'Easy', 'Moderate', 'Hard'], weekly.map((w) => [w.week, String(w.runs), w.label, `${w.easy_km.toFixed(1)} km`, `${w.moderate_km.toFixed(1)} km`, `${w.hard_km.toFixed(1)} km`]))));
+      () => table(['Week', 'Runs', 'Distance', 'Easy', 'Moderate', 'Hard'], weekly.map((w) => [w.week_label, String(w.runs), w.label, `${w.easy_km.toFixed(1)} km`, `${w.moderate_km.toFixed(1)} km`, `${w.hard_km.toFixed(1)} km`]))));
 
     const fit = inRange(tr.fitness);
-    put(panel, chartCard('Are you getting fitter?', { id: 'chart-fitness', lead: 'Your fitness score on each run — speed for the heart rate it cost, corrected for hills and heat — and its five-run average.', aside: term(board.glossary, 'perf_index', 'what is this?') },
+    put(panel, chartCard('Are you getting fitter?', { id: 'chart-fitness', answer: says('fitness'), lead: 'Your fitness score on each run — speed for the heart rate it cost, corrected for hills and heat — and its five-run average.', aside: term(board.glossary, 'perf_index', 'what is this?') },
       (el) => C.lineChart(el, {
         group: 'trends', x: 'time', xDomain: domain, yFmt: num(2), height: 220,
         series: [
@@ -584,28 +697,34 @@
         ],
         empty: 'No scored runs in this range.',
       }),
-      () => table(['Date', 'Score', '5-run average'], fit.map((r) => [r.date, num(3)(r.value), num(3)(r.rolling)]))));
+      () => table(['Date', 'Score', '5-run average'], fit.map((r) => [r.date_label, num(3)(r.value), num(3)(r.rolling)]))));
 
     const load = tr.load;
     if (load) {
       const rows = inRange(load.rows);
       put(panel, chartCard('Is the load ramping safely?', {
         id: 'chart-load',
-        badge: badge(load.tier, load.caveat),
-        lead: `How this week’s training load compares with your usual. The shaded band (${load.band[0]}–${load.band[1]}×) is the range usually read as safe.`,
+        answer: says('load', load.caveat),
+        lead: `This week’s training load as a multiple of your usual, then the two it is made of. The shaded band (${load.band[0]}–${load.band[1]}×) is the range usually read as safe.`,
         aside: term(board.glossary, 'acwr', 'what is this?'),
         foot: load.caveat ? h('p', { class: 'note', text: load.caveat }) : null,
       },
-      (el) => C.lineChart(el, {
-        group: 'trends', x: 'time', xDomain: domain, yFmt: num(1), y2Fmt: (v) => String(Math.round(v)), height: 220,
-        bands: [{ y0: load.band[0], y1: load.band[1], colour: 'var(--good)' }],
-        series: [
-          { label: 'Ratio', colour: 'var(--series-1)', width: 2.2, fmt: (v) => `${v.toFixed(2)}×`, points: rows.map((r) => ({ x: C.parseDate(r.date), y: r.ratio })) },
-          { label: 'This week', colour: 'var(--series-2)', axis: 'right', dashed: true, width: 1.4, fmt: (v) => String(Math.round(v)), points: rows.map((r) => ({ x: C.parseDate(r.date), y: r.acute })) },
-          { label: 'Usual', colour: 'var(--series-4)', axis: 'right', dashed: true, width: 1.4, fmt: (v) => String(Math.round(v)), points: rows.map((r) => ({ x: C.parseDate(r.date), y: r.chronic })) },
-        ],
-      }),
-      () => table(['Date', 'Ratio', 'Acute', 'Chronic'], rows.map((r) => [r.date, num(2)(r.ratio), num(0)(r.acute), num(0)(r.chronic)]))));
+      (el) => {
+        const points = (key) => rows.map((r) => ({ x: C.parseDate(r.date), y: r[key] }));
+        const whole = (v) => String(Math.round(v));
+        const ratio = [{ label: 'This week over usual', colour: 'var(--series-1)', width: 2.4, fmt: (v) => `${v.toFixed(2)}×`, points: points('ratio') }];
+        const parts = [
+          { label: 'This week', colour: 'var(--series-1)', width: 2, fmt: whole, points: points('acute') },
+          { label: 'Usual', colour: 'var(--muted)', dashed: true, width: 1.8, fmt: whole, points: points('chronic') },
+        ];
+        const shared = { group: 'trends', x: 'time', xDomain: domain, empty: 'No training load in this range.' };
+        const boxes = [h('div'), h('div')];
+        put(el, h('div', { class: 'small-multiple' }, h('div', { class: 'muted small', text: 'Times your usual' }), boxes[0]),
+          h('div', { class: 'small-multiple' }, h('div', { class: 'muted small', text: 'Load per day, averaged' }), boxes[1]));
+        C.lineChart(boxes[0], { ...shared, label: 'Load ratio', height: 190, yFmt: num(1), bands: [{ y0: load.band[0], y1: load.band[1], colour: 'var(--good)' }], series: ratio, also: parts });
+        C.lineChart(boxes[1], { ...shared, label: 'This week and usual load', height: 140, yFmt: whole, zero: true, series: parts, also: ratio });
+      },
+      () => table(['Date', 'Ratio', 'This week', 'Usual'], rows.map((r) => [r.date_label, num(2)(r.ratio), num(0)(r.acute), num(0)(r.chronic)]))));
     }
 
     const rec = inRange(tr.recovery);
@@ -618,9 +737,9 @@
     const shown = Object.entries(lines).filter(([k]) => rec.some((r) => r[k] !== null));
     put(panel, chartCard('Are you recovering?', {
       id: 'chart-recovery',
+      answer: reading ? answer(reading.tier, reading.title) : says('recovery'),
       lead: 'Dots are single nights; the solid line is your seven-day average. When it crosses into the shaded side, you are not recovering fully.',
-      intro: reading ? h('div', { class: `recovery tier-${reading.tier}` },
-        h('div', { class: 'big' }, dot(reading.tier), ` ${reading.title}`),
+      intro: reading ? h('div', { class: 'recovery' },
         h('p', { text: reading.action }),
         h('div', { class: 'signals' }, reading.signals.map((g) => h('div', { class: 'signal' },
           h('div', {}, dot(g.tier), h('strong', { text: ` ${g.label}` }), h('span', { class: 'muted small', text: ` ${g.better}` })),
@@ -648,12 +767,12 @@
       }
     },
     () => table(['Date'].concat(shown.flatMap(([, spec]) => [spec.name, '7-day average', 'Line'])),
-      rec.map((r) => [r.date].concat(shown.flatMap(([k, spec]) => [r[k], r[`${k}_avg`], r[`${k}_${spec.side}`]].map((v) => (v === null ? '—' : spec.fmt(v)))))))));
+      rec.map((r) => [r.date_label].concat(shown.flatMap(([k, spec]) => [r[k], r[`${k}_avg`], r[`${k}_${spec.side}`]].map((v) => (v === null ? '—' : spec.fmt(v)))))))));
 
     const zones = tr.zones || {};
     put(panel, chartCard('Where your runs land', { id: 'chart-zones', lead: 'Your pace zones, slow to fast, with your recent runs’ average paces as dots.', aside: term(board.glossary, 'pace_zones', 'what are these?') },
       (el) => {
-        C.paceRuler(el, { zones: zones.pace || [], dots: (zones.runs || []).map((r) => ({ s: r.pace.s_per_km, label: r.pace.label, title: `${r.date} · ${r.session || ''}`, colour: `var(--${r.tier === 'neutral' ? 'muted' : r.tier})` })), empty: 'No pace zones yet: they need one hard effort of 1500 m or more.' });
+        C.paceRuler(el, { zones: zones.pace || [], dots: (zones.runs || []).map((r) => ({ s: r.pace.s_per_km, label: r.pace.label, title: `${r.date_label} · ${r.session || ''}`, colour: `var(--${r.tier === 'neutral' ? 'muted' : r.tier})` })), empty: 'No pace zones yet: they need one hard effort of 1500 m or more.' });
         if ((zones.hr || []).length) {
           put(el, h('div', { class: 'hr-zones' }, zones.hr.map((z, i) => h('span', { class: 'hr-zone' }, h('span', { class: 'ch-swatch', style: `background:${ZONE_COLOURS[i]}` }), ` ${z.zone} ${z.label}`))));
         }
@@ -664,16 +783,52 @@
 
   // --- Race ------------------------------------------------------------------
 
+  function editRace(params) {
+    return state.actions && state.actions.editRace
+      ? h('button', { class: 'link', type: 'button', title: 'Edit the race', text: '✎ edit', on: { click: () => state.actions.editRace(params) } })
+      : null;
+  }
+
+  // The race's name and date when there is no projection to lead with.
   function raceHeader(race, params) {
     const p = params || (race && race.inputs) || {};
-    const bits = [];
-    if (race && race.race) bits.push(race.race.label, race.race.date);
-    else if (p.race_date) bits.push(p.distance || '', p.race_date);
-    if (race && race.goal) bits.push(`goal ${race.goal.time.label}`);
-    const edit = state.actions && state.actions.editRace
-      ? h('button', { class: 'link', type: 'button', title: 'Edit the race', text: '✎ edit', on: { click: () => state.actions.editRace(p) } })
-      : null;
-    return h('div', { class: 'race-inputs' }, h('span', { text: bits.filter(Boolean).join(' · ') }), edit);
+    const bits = [p.distance, p.race_date ? C.fmtDateLong(C.parseDate(p.race_date)) : null];
+    return h('div', { class: 'race-inputs' }, h('span', { text: bits.filter(Boolean).join(' · ') }), editRace(p));
+  }
+
+  // The prediction, never without its range: the range as a bar, the goal on it.
+  function raceHero(race, params) {
+    const pr = race.prediction;
+    const goal = race.goal;
+    const lo = pr.lo.s;
+    const hi = pr.hi.s;
+    const pad = (hi - lo) * 0.25 || 60;
+    const min = Math.min(lo - pad, goal ? goal.time.s - pad : Infinity);
+    const max = Math.max(hi + pad, goal ? goal.time.s + pad : -Infinity);
+    const pos = (v) => `${((v - min) / (max - min)) * 100}%`;
+    const back = (v) => `${((max - v) / (max - min)) * 100}%`;
+    return h('section', { class: 'hero' },
+      h('div', { class: 'hero-main' },
+        h('p', { class: 'hero-stance' }, h('strong', { text: race.race.title }), ` ${race.race.date_label} `, editRace(params || race.inputs || {})),
+        h('div', { class: 'hero-label', text: 'Predicted time' }),
+        h('div', { class: 'hero-time num', text: pr.time.label }),
+        h('div', { class: 'hero-pace num', text: pr.pace.label }),
+        h('div', { class: 'hero-badges' },
+          badge(pr.tier && `models: ${pr.tier}`, 'How far the five models agree, and how many could be used'),
+          badge(pr.trajectory_tier && `fitness: ${pr.trajectory_tier}`, race.trajectory ? `How the fitness trajectory was projected: ${race.trajectory.words}` : ''))),
+      h('div', { class: 'race-side' },
+        h('div', { class: `range-bar${goal ? ' with-goal' : ''}` },
+          h('span', { class: 'range-fill', style: `left:${pos(lo)};right:${back(hi)}` }),
+          goal ? h('span', { class: 'range-goal', style: `left:${pos(goal.time.s)}` }, h('span', { text: `goal ${goal.time.label}` })) : null,
+          h('span', { class: 'range-mid', style: `left:${pos(pr.time.s)}` })),
+        h('div', { class: 'range-ends num' },
+          h('span', { style: `left:${pos(lo)}`, text: pr.lo.label }),
+          h('span', { style: `right:${back(hi)}`, text: pr.hi.label })),
+        h('p', { class: 'hero-aim', text: `${pr.interval_pct}% of outcomes should fall in this range.` }),
+        goal ? h('div', { class: 'race-goal' },
+          h('div', { class: 'big' }, dot(goal.tier), ` ${goal.words}`),
+          h('p', {}, `Goal ${goal.time.label}: `, term(race.glossary, 'goal_probability', `${goal.probability_label} chance`), `. This block delivers about ${goal.achievable.label}.`)) : null,
+        pr.caveat ? h('p', { class: 'hero-aim', text: pr.caveat }) : null));
   }
 
   function renderRace(panel) {
@@ -685,7 +840,7 @@
         state.actions && state.actions.editRace ? h('button', { class: 'primary', type: 'button', text: 'Set up a race', on: { click: () => state.actions.editRace({}) } }) : null));
       return;
     }
-    put(panel, raceHeader(race, state.params));
+    if (!race || !race.prediction) put(panel, raceHeader(race, state.params));
     if (!race) { put(panel, card('Your race', {}, h('p', { class: 'muted', text: 'Projecting…' }))); return; }
     if (!race.prediction) {
       put(panel, card('Your race', {}, h('p', { class: 'muted', text: 'No projection was made, and none was guessed.' }), h('p', { text: race.refusal || 'There is not enough training history to project this race.' })));
@@ -694,28 +849,7 @@
     }
     const pr = race.prediction;
     const goal = race.goal;
-    // the range as a bar, with the goal marked on it
-    const lo = pr.lo.s;
-    const hi = pr.hi.s;
-    const pad = (hi - lo) * 0.25 || 60;
-    const min = Math.min(lo - pad, goal ? goal.time.s - pad : Infinity);
-    const max = Math.max(hi + pad, goal ? goal.time.s + pad : -Infinity);
-    const pos = (v) => `${((v - min) / (max - min)) * 100}%`;
-    const rangeBar = h('div', { class: 'range-bar' },
-      h('span', { class: 'range-fill', style: `left:${pos(lo)};width:calc(${pos(hi)} - ${pos(lo)})` }),
-      h('span', { class: 'range-mid', style: `left:${pos(pr.time.s)}` }),
-      goal ? h('span', { class: 'range-goal', style: `left:${pos(goal.time.s)}`, title: `Goal ${goal.time.label}` }) : null);
-    put(panel, h('section', { class: `card banner tier-${goal ? goal.tier : 'neutral'}` },
-      h('div', { class: 'banner-main' },
-        h('div', { class: 'eyebrow' }, 'Predicted time ', badge(pr.tier && `models: ${pr.tier}`, 'How far the five models agree, and how many could be used'), ' ', badge(pr.trajectory_tier && `fitness: ${pr.trajectory_tier}`, race.trajectory ? `How the fitness trajectory was projected: ${race.trajectory.words}` : '')),
-        h('div', { class: 'huge', text: pr.time.label }),
-        h('p', { class: 'lead', text: `${pr.lo.label} to ${pr.hi.label} · ${pr.pace.label} · ${pr.interval_pct}% range` }),
-        rangeBar,
-        pr.caveat ? h('p', { class: 'note', text: pr.caveat }) : null),
-      goal ? h('div', { class: 'banner-side' },
-        h('div', { class: 'big', text: goal.words }),
-        h('p', {}, `Goal ${goal.time.label} — `, term(race.glossary, 'goal_probability', `${goal.probability_label} chance`)),
-        h('p', { class: 'muted', text: `This block delivers about ${goal.achievable.label}.` })) : null));
+    put(panel, raceHero(race, state.params));
 
     const weeks = race.weeks || [];
     if (state.raceWeek === null || state.raceWeek >= weeks.length) state.raceWeek = 0;
@@ -724,12 +858,12 @@
       state.raceWeek = i;
       const w = weeks[i];
       put(clear(side), 
-        h('div', { class: 'eyebrow', text: `Week of ${w.week_start} · ${w.phase}${w.inactive ? ' · away' : ''}` }),
-        h('div', { class: 'big', text: w.mid ? w.mid.label : '—' }),
-        h('p', { class: 'muted', text: w.lo && w.hi ? `${w.lo.label} to ${w.hi.label}` : '' }),
+        h('div', { class: 'muted small', text: `${w.dates_label} · ${w.phase_label}${w.inactive ? ' · away' : ''}` }),
+        h('div', { class: 'week-time num', text: w.mid ? w.mid.label : '—' }),
+        h('p', { class: 'muted small', text: w.lo && w.hi ? `${w.lo.label} to ${w.hi.label}` : '' }),
         h('p', { text: `${w.volume ? w.volume.label : '—'}: ${w.easy ? w.easy.label : '—'} easy, ${w.quality ? w.quality.label : '—'} quality` }),
         w.note ? h('p', { class: 'note', text: w.note }) : null,
-        h('ul', { class: 'sessions' }, (w.sessions || []).map((s) => h('li', {}, h('strong', { text: `${s.count > 1 ? `${s.count} × ` : ''}${s.name}` }), ` — ${s.detail}`))));
+        h('ul', { class: 'sessions' }, (w.sessions || []).map((s) => h('li', {}, h('strong', { text: `${s.count > 1 ? `${s.count} × ` : ''}${s.name}` }), h('div', { text: s.detail })))));
     };
     const fanPts = weeks.map((w) => ({ x: C.parseDate(w.week_start), mid: w.mid ? w.mid.s : null, lo: w.lo ? w.lo.s : null, hi: w.hi ? w.hi.s : null }));
     const fan = h('div', { class: 'chart' });
@@ -738,7 +872,7 @@
       h('div', { class: 'fan' }, fan, side)));
     requestAnimationFrame(() => {
       C.lineChart(fan, {
-        x: 'time', invert: true, yFmt: hms, height: 240,
+        x: 'time', invert: true, yFmt: hms, clock: true, height: 270,
         ribbon: { points: fanPts, colour: 'var(--series-1)', label: 'range', fmt: (r) => `${hms(r.lo)}–${hms(r.hi)}` },
         series: [{ label: 'Projected', colour: 'var(--series-1)', width: 2.4, fmt: hms, points: fanPts.map((p) => ({ x: p.x, y: p.mid })) }]
           .concat(goal ? [{ label: 'Goal', colour: 'var(--series-2)', dashed: true, width: 1.4, fmt: hms, points: fanPts.map((p) => ({ x: p.x, y: goal.time.s })) }] : []),
@@ -749,7 +883,7 @@
 
     const tl = h('div', { class: 'chart' });
     put(panel, card('The block', {
-      aside: h('div', { class: 'legend' }, Object.entries(PHASE_COLOURS).map(([k, c]) => h('span', {}, h('span', { class: 'ch-swatch', style: `background:${c}` }), ` ${k}`)), h('span', {}, h('span', { class: 'ch-swatch hatch' }), ' away')),
+      aside: h('div', { class: 'legend' }, Object.entries(PHASE_COLOURS).map(([k, c]) => h('span', {}, h('span', { class: 'ch-swatch', style: `background:${c}` }), ` ${k[0].toUpperCase()}${k.slice(1)}`)), h('span', {}, h('span', { class: 'ch-swatch hatch' }), ' Away')),
     },
     h('p', { class: 'lead', text: state.actions && state.actions.addAway ? 'Click a week to see it. Drag across days you will be away to add them to the plan.' : 'Each week of the block, coloured by phase.' }),
     tl,
@@ -757,7 +891,7 @@
     requestAnimationFrame(() => C.timeline(tl, {
       phases: PHASE_COLOURS,
       selected: state.raceWeek,
-      weeks: weeks.map((w) => ({ start: C.parseDate(w.week_start), phase: w.phase, inactive: w.inactive, label: w.volume ? w.volume.label.replace(' km', '') : '', title: `${w.week_start} · ${w.phase}`, tip: [['volume', w.volume ? w.volume.label : '—', null], ['projected', w.mid ? w.mid.label : '—', null]] })),
+      weeks: weeks.map((w) => ({ start: C.parseDate(w.week_start), phase: w.phase, inactive: w.inactive, label: w.volume ? w.volume.label.replace(' km', '') : '', title: `${w.dates_label} · ${w.phase_label}`, tip: [['volume', w.volume ? w.volume.label : '—', null], ['projected', w.mid ? w.mid.label : '—', null]] })),
       onSelect: (i) => { showWeek(i); drawRace(); },
       onRange: state.actions && state.actions.addAway ? (a, b) => state.actions.addAway(new Date(a).toISOString().slice(0, 10), new Date(b).toISOString().slice(0, 10)) : null,
     }));
@@ -766,10 +900,11 @@
     const wfBox = h('div', { class: 'chart' });
     put(panel, card('Why this is not the calculator time', { aside: term(race.glossary, 'endurance_index', 'about this') },
       wfBox,
-      h('ul', { class: 'wf-sentences' }, wf.filter((s) => s.sentence).map((s) => h('li', {}, h('strong', { text: `${s.label}${s.delta_label ? ` (${s.delta_label})` : ''}: ` }), s.sentence))),
+      h('div', { class: 'steps-why' }, wf.filter((s) => s.sentence).map((s) => h('div', { class: 'step-why' },
+        h('strong', { text: s.label }), h('span', { class: 'num', text: s.delta_label || (s.value ? s.value.label : '') }), h('span', { text: s.sentence })))),
       h('p', { class: 'note', text: race.waterfall_disclaimer || '' })));
     requestAnimationFrame(() => C.waterfall(wfBox, {
-      yFmt: hms,
+      yFmt: hms, clock: true, height: 260,
       steps: wf.map((s) => (s.value ? { label: s.label, total: s.value.s, valueLabel: s.value.label, sentence: s.sentence } : { label: s.label, delta: s.delta_s, valueLabel: s.delta_label, sentence: s.sentence })),
     }));
 
@@ -777,7 +912,7 @@
     const mBox = h('div', { class: 'chart' });
     put(panel, chartCard('The models behind it', { lead: 'Each model’s prediction with its own error. Two re-price one estimate, so they count as one vote; a model reaching far from its evidence is trusted less.' },
       (el) => C.dotWhisker(put(el, mBox) && mBox, {
-        xFmt: hms,
+        xFmt: hms, clock: true,
         reference: { value: pr.time.s, label: 'combined' },
         rows: members.map((m) => ({ label: m.name, value: m.time ? m.time.s : null, lo: m.time && m.sigma ? m.time.s - m.sigma.s : null, hi: m.time && m.sigma ? m.time.s + m.sigma.s : null, valueLabel: m.time ? `${m.time.label} ± ${m.sigma ? m.sigma.label : '—'}` : '', note: m.time ? m.reach : m.unavailable_reason, muted: !m.time })),
       }),
@@ -795,7 +930,7 @@
     const windows = ((state.params || {}).unavailable) || [];
     if (!windows.length) return null;
     return h('div', { class: 'away-list' }, 'Away: ', windows.map((w, i) => h('span', { class: 'pill' },
-      `${w.start}${w.end && w.end !== w.start ? ` → ${w.end}` : ''}`,
+      `${C.fmtDateLong(C.parseDate(w.start))}${w.end && w.end !== w.start ? ` – ${C.fmtDateLong(C.parseDate(w.end))}` : ''}`,
       state.actions && state.actions.removeAway ? h('button', { class: 'link small', type: 'button', title: 'Remove', text: '×', on: { click: () => state.actions.removeAway(i) } }) : null)));
   }
 
@@ -859,15 +994,16 @@
       ] }));
       const last = form.rows.slice(-12);
       sections.push(fold('Fitness and fatigue', form.tier, badge(form.tier, form.caveat), h('p', { class: 'note', text: form.caveat }), box,
-        table(['Date', 'Fitness', 'Fatigue', 'Form'], last.map((r) => [r.date, num(0)(r.fitness), num(0)(r.fatigue), num(0)(r.form)]))));
+        table(['Date', 'Fitness', 'Fatigue', 'Form'], last.map((r) => [r.date_label, num(0)(r.fitness), num(0)(r.fatigue), num(0)(r.form)]))));
     }
     const best = d.best_efforts || [];
-    sections.push(fold('Best efforts', `${best.length}`, best.length ? table(['Distance', 'Time', 'Pace', 'Date'], best.map((b) => [b.distance.label, b.duration ? b.duration.label : '—', b.pace ? b.pace.label : '—', b.date])) : h('p', { class: 'muted', text: 'None yet.' })));
+    sections.push(fold('Best efforts', `${best.length}`, best.length ? table(['Distance', 'Time', 'Pace', 'Date'], best.map((b) => [b.distance.label, b.duration ? b.duration.label : '—', b.pace ? b.pace.label : '—', b.date_label])) : h('p', { class: 'muted', text: 'None yet.' })));
     const a = d.athlete || {};
     sections.push(fold('Your profile', '', h('div', { class: 'metrics' },
       h('div', { class: 'metric' }, term(g, 'hr_max', 'Max heart rate'), h('strong', { text: a.hr_max ? `${a.hr_max} bpm` : '—' })),
       h('div', { class: 'metric' }, term(g, 'hr_rest', 'Resting heart rate'), h('strong', { text: a.hr_rest ? `${a.hr_rest} bpm` : '—' })),
-      h('div', { class: 'metric' }, term(g, 'vdot', 'VDOT'), h('strong', { text: a.vdot ? String(a.vdot) : '—' })))));
+      h('div', { class: 'metric' }, term(g, 'vdot', 'VDOT, best ever'), h('strong', { text: a.vdot ? String(a.vdot) : '—' })),
+      h('div', { class: 'metric' }, term(g, 'pace_zones', 'VDOT behind your paces'), h('strong', { text: a.training_vdot ? String(a.training_vdot) : '—' })))));
     const terms = Object.entries(g).sort((x, y) => x[1].name.localeCompare(y[1].name));
     sections.push(fold('What the terms mean', `${terms.length} terms`, terms.map(([key, t]) => h('div', { class: 'gloss', data: { search: `${t.name} ${t.definition}`.toLowerCase() } },
       h('h3', {}, t.name, t.unit ? h('span', { class: 'muted small', text: ` (${t.unit})` }) : null, h('span', { class: 'muted small', text: ` — ${t.direction_phrase}` })),
@@ -936,11 +1072,12 @@
       h('div', { class: 'brand', text: 'not a runner' }),
       tabs.map(([k, label]) => h('button', { type: 'button', class: 'nav', data: { tab: k }, text: label, on: { click: () => showTab(k) } })),
       h('p', { class: 'muted small sidebar-foot', text: `Snapshot of ${board ? board.generated_at.replace('T', ' ') : ''}. Data through ${board ? board.data_through : ''}.` }));
+    state.day = board ? new Date(board.generated_at) : null; // a snapshot keeps its own date
     const panels = {};
     const main = h('main', { class: 'content' });
     for (const [k] of tabs) { panels[k] = h('div', { class: 'panel', id: `panel-${k}` }); put(main, panels[k]); }
     app.className = 'shell';
-    put(app, nav, h('div', { class: 'main' }, h('header', { class: 'toolbar' }, h('h1', { class: 'toolbar-title', text: 'not a runner' })), main));
+    put(app, nav, h('div', { class: 'main' }, h('header', { class: 'toolbar' }, h('h1', { class: 'toolbar-title', id: 'toolbar-title' })), main));
     render({ board, race, params: race ? race.inputs : null, panels, actions: null });
     showTab('today');
   }

@@ -218,6 +218,8 @@ def test_every_payload_field_the_renderer_reads_is_written(payloads):
         'week.summary',
         'week.volume.target',
         'week.volume.done',
+        'week.volume.easy_share.target_label',
+        'week.next_run.why',
         'week.schedule',
         'week.next_run.title',
         'week.changes',
@@ -228,6 +230,7 @@ def test_every_payload_field_the_renderer_reads_is_written(payloads):
         'trends.recovery_reading.signals',
         'week.month.weeks',
         'race.phases',
+        'race.days_label',
         'trends.zones.pace',
         'details.insights',
         'details.comparisons',
@@ -268,4 +271,10 @@ def test_the_race_dashboard_has_what_the_race_screen_reads(payloads, path):
 
 def test_a_recent_run_carries_its_trace(payloads):
     run = payloads[0]['recent_runs'][0]
-    assert set(run['trace']) == {'t_s', 'dist_m', 'pace_s_per_km', 'hr'}
+    assert set(run['trace']) == {
+        't_s',
+        'dist_m',
+        'pace_s_per_km',
+        'pace_smooth',
+        'hr',
+    }

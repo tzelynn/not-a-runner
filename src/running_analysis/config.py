@@ -216,6 +216,13 @@ class AnalysisConfig:
     race_model_min_days: float = 84.0
     race_model_min_r2: float = 0.10
 
+    # What training paces are priced from (spec:
+    # 2026-12-17-training-pace-fitness-design.md). Heuristics: below this many
+    # heart-rate observations the fitted level is too loose to train by, and a
+    # best effort older than this describes an earlier athlete.
+    train_min_runs: int = 20
+    train_recent_days: int = 90
+
     # Uncertainty. The horizon term is sized so a 16-week projection carries
     # roughly the spread of the observed run-to-run scatter. Heuristics.
     race_horizon_sigma_per_week: float = 0.15   # VDOT-equivalent, per week out
@@ -302,6 +309,7 @@ class AnalysisConfig:
     # Dashboard presentation (spec: 2026-12-14-mac-app-dashboards-design.md).
     report_recent_runs: int = 15           # runs on the dashboard's recent list
     dashboard_trace_points: int = 300      # max points per run trace, time-bucketed
+    dashboard_trace_smooth_s: float = 60.0  # window of the trace's smoothed pace
     dashboard_max_changes: int = 3         # "things to change this week" shown
     dashboard_max_words: int = 25          # longest main-screen sentence, in words
 

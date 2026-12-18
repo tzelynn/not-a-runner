@@ -135,8 +135,8 @@ TERMS: dict[str, Term] = dict(
                     'number: the VO2max that would explain your best sustained '
                     'effort, given the oxygen cost of running at that speed. It '
                     'bundles true VO2max with running economy, so a lab test '
-                    'and a VDOT rarely match exactly. It is the number your '
-                    'pace zones are computed from.'
+                    'and a VDOT rarely match exactly. This is the best you have '
+                    'ever run; your training paces come from your fitness now.'
                 ),
                 direction='higher',
                 improve=(
@@ -247,16 +247,17 @@ TERMS: dict[str, Term] = dict(
                 name='Pace zones (E/M/T/I/R)',
                 unit='min/km',
                 short=(
-                    'Daniels training paces from your VDOT: Easy, Marathon, '
+                    'Daniels training paces at your current fitness: Easy, Marathon, '
                     'Threshold, Interval, Repetition.'
                 ),
                 definition=(
-                    'Five training paces derived from your VDOT, each with a '
+                    'Five training paces derived from your current fitness, read '
+                    'off your recent runs rather than your best ever, each with a '
                     'physiological purpose: E builds aerobic base, M is race '
                     'rehearsal, T sits at the lactate threshold, I develops '
                     'VO2max, R is neuromuscular speed. They are flat-ground '
-                    'targets in cool conditions — on hills or in heat, run the '
-                    'effort rather than the number.'
+                    'targets for your usual weather — on hills or in unusual '
+                    'heat, run the effort rather than the number.'
                 ),
                 direction='target',
                 improve=(

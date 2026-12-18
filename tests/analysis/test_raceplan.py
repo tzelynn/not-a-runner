@@ -407,7 +407,8 @@ def test_session_paces_come_from_that_weeks_projected_fitness():
     from running_analysis import formatting as fmt
     from running_analysis import zones as zones_mod
 
-    plan = _plan(race_in_weeks=16)
+    # the curve holds a maximal effort, so the projected level is anchored
+    plan = _plan(race_in_weeks=16, curve=_curve(-6.4))
     for week in plan.weeks:
         quality = next((s for s in week.sessions if s.zone == 'T'), None)
         if quality is None:
@@ -417,6 +418,21 @@ def test_session_paces_come_from_that_weeks_projected_fitness():
         break
     else:
         pytest.fail('no threshold session anywhere in the block')
+
+
+def test_paces_start_from_a_real_effort_when_nothing_anchors_the_projection():
+    # With no maximal effort the projected level is a guess, so the paces take
+    # their level from an effort and only their movement from the projection.
+    from running_analysis import formatting as fmt
+    from running_analysis import zones as zones_mod
+
+    plan = _plan(race_in_weeks=16)
+    shift = PROFILE.vdot - plan.weeks[0].vdot
+    assert abs(shift) > 0.5, 'the fixture no longer separates the two levels'
+    for week in (plan.weeks[0], plan.weeks[10]):
+        easy = next(s for s in week.sessions if s.zone == 'E')
+        band = zones_mod.pace_zones(week.vdot + shift)['E']
+        assert fmt.fmt_pace_range(*band) in easy.detail
 
 
 # --- goal assessment -------------------------------------------------------

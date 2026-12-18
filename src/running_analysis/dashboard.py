@@ -37,7 +37,7 @@ from .insights import CRITICAL, GOOD, NEUTRAL, WARNING
 
 #: Bumped whenever the payload's shape changes, so a file written by an older
 #: build is detected and rebuilt rather than mis-rendered.
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 5
 
 #: Technical labels that never appear in main-screen text. The idea is said in
 #: words there; the name lives in the hover gloss and in Details.
@@ -410,6 +410,12 @@ def _day_label(day: dt.date) -> str:
     return f'{day.day} {day:%b}'
 
 
+def _date_label(value) -> str:
+    """A date for a table spanning years, e.g. ``'15 Dec 2026'``."""
+    day = pd.Timestamp(value)
+    return fmt.MISSING if pd.isna(day) else f'{_day_label(day)} {day.year}'
+
+
 _PHASE_LABELS = {'base': 'Base', 'build': 'Build', 'peak': 'Peak', 'taper': 'Taper'}
 
 
@@ -533,6 +539,10 @@ def _run_entry(row, read, terms: _Terms) -> dict:
         'activity_id': str(row.get('activity_id')),
         'date': _date(start),
         'weekday': start.strftime('%a') if not pd.isna(start) else None,
+        'date_label': f'{start:%a} {_day_label(start)}'
+        if not pd.isna(start)
+        else fmt.MISSING,
+        'month_label': f'{start:%B %Y}' if not pd.isna(start) else fmt.MISSING,
         'time': start.strftime('%H:%M') if not pd.isna(start) else None,
         'name': row.get('activity_name')
         if isinstance(row.get('activity_name'), str)
@@ -572,6 +582,7 @@ def _runs(results: dict, cfg: AnalysisConfig, terms: _Terms) -> tuple[list, list
             't_s': [],
             'dist_m': [],
             'pace_s_per_km': [],
+            'pace_smooth': [],
             'hr': [],
         }
         recent.append(full)
@@ -601,6 +612,7 @@ def _weekly(detail: pd.DataFrame) -> list[dict]:
         out.append(
             {
                 'week': _date(week),
+                'week_label': _date_label(week),
                 'runs': int(len(group)),
                 'km': round(total, 2),
                 'label': f'{total:.1f} km',
@@ -621,6 +633,7 @@ def _fitness(results: dict, terms: _Terms) -> list[dict]:
     return [
         {
             'date': _date(row['start_time_local']),
+            'date_label': _date_label(row['start_time_local']),
             'value': _round(row.get('perf_index'), 4),
             'rolling': _round(row.get('perf_index_roll'), 4),
             'activity_id': str(row.get('activity_id')),
@@ -648,6 +661,7 @@ def _load(results: dict, cfg: AnalysisConfig, terms: _Terms) -> dict | None:
         'rows': [
             {
                 'date': _date(row['date']),
+                'date_label': _date_label(row['date']),
                 'acute': _round(row.get('acute'), 1),
                 'chronic': _round(row.get('chronic'), 1),
                 'ratio': _round(row.get('acwr'), 2),
@@ -670,6 +684,7 @@ def _form(results: dict, terms: _Terms) -> dict | None:
         'rows': [
             {
                 'date': _date(row['date']),
+                'date_label': _date_label(row['date']),
                 'fitness': _round(row.get('fitness'), 1),
                 'fatigue': _round(row.get('fatigue'), 1),
                 'form': _round(row.get('performance'), 1),
@@ -688,7 +703,7 @@ def _recovery(results: dict, terms: _Terms) -> list[dict]:
     digits = {'resting_hr': 1, 'hrv_ms': 1, 'sleep_h': 2}
     out = []
     for day, row in reading.daily.iterrows():
-        entry = {'date': _date(day)}
+        entry = {'date': _date(day), 'date_label': _date_label(day)}
         for key, places in digits.items():
             entry[key] = _round(row.get(key), places)
             for part in ('avg', 'lo', 'hi'):
@@ -805,6 +820,7 @@ def _zones(results: dict, recent: list[dict], terms: _Terms) -> dict:
         {
             'activity_id': r['activity_id'],
             'date': r['date'],
+            'date_label': r['date_label'],
             'session': r['session'],
             'tier': r['tier'],
             'pace': r['pace'],
@@ -1015,6 +1031,7 @@ def _best_efforts(results: dict) -> list[dict]:
         {
             'distance': _km((_num(row.get('distance_bucket_m')) or 0) / 1000.0, 1),
             'date': _date(row.get('start_time_local')),
+            'date_label': _date_label(row.get('start_time_local')),
             'duration': _duration(row.get('duration_s')),
             'pace': _pace(row.get('pace_s_per_km')),
             'activity_id': str(row.get('activity_id')),
@@ -1057,6 +1074,7 @@ def _details(results: dict, terms: _Terms) -> dict:
             'hr_max': _round(athlete.get('hr_max'), 0),
             'hr_rest': _round(athlete.get('hr_rest'), 0),
             'vdot': _round(athlete.get('vdot'), 1),
+            'training_vdot': _round(athlete.get('training_vdot'), 1),
         },
     }
 
@@ -1217,7 +1235,7 @@ def _waterfall(plan) -> list[dict]:
             'key': 'endurance_index',
             'label': 'Your endurance and the other models',
             'delta_s': round(raw - calc, 1),
-            'delta_label': fmt.fmt_signed(raw - calc, 0, ' s'),
+            'delta_label': fmt.fmt_signed_duration(raw - calc),
             'sentence': ei_sentence,
         }
     )
@@ -1230,7 +1248,7 @@ def _waterfall(plan) -> list[dict]:
                 'key': 'durability',
                 'label': 'Durability',
                 'delta_s': round(d_s, 1),
-                'delta_label': fmt.fmt_signed(d_s, 0, ' s'),
+                'delta_label': fmt.fmt_signed_duration(d_s),
                 'sentence': _durability_sentence(plan.durability, derate),
             }
         )
@@ -1239,7 +1257,7 @@ def _waterfall(plan) -> list[dict]:
                 'key': 'race_readiness',
                 'label': 'Readiness',
                 'delta_s': round(r_s, 1),
-                'delta_label': fmt.fmt_signed(r_s, 0, ' s'),
+                'delta_label': fmt.fmt_signed_duration(r_s),
                 'sentence': ' '.join(plan.readiness.shortfalls)
                 if plan.readiness is not None and plan.readiness.shortfalls
                 else 'The volume and long run behind the race support the distance.',
@@ -1252,7 +1270,7 @@ def _waterfall(plan) -> list[dict]:
                     'key': 'cap',
                     'label': 'Capped',
                     'delta_s': round(rest, 1),
-                    'delta_label': fmt.fmt_signed(rest, 0, ' s'),
+                    'delta_label': fmt.fmt_signed_duration(rest),
                     'sentence': 'The total adjustment hit its cap.',
                 }
             )
@@ -1283,10 +1301,13 @@ def _durability_sentence(durability, derate) -> str:
 
 
 def _race_week(week, terms: _Terms) -> dict:
+    end = week.week_start + dt.timedelta(days=6)
     return {
         'week_start': _date(week.week_start),
+        'dates_label': f'{_day_label(week.week_start)} – {_date_label(end)}',
         'weeks_to_race': week.weeks_to_race,
         'phase': week.phase,
+        'phase_label': _PHASE_LABELS.get(week.phase, week.phase),
         'volume': _km(week.volume_km, 0),
         'easy': _km(week.easy_km, 0),
         'quality': _km(week.quality_km, 0),
@@ -1342,8 +1363,10 @@ def build_race_dashboard(bundle: dict, cfg: AnalysisConfig = DEFAULTS) -> dict:
     prediction = plan.prediction
     payload['race'] = {
         'date': plan.race_date.isoformat(),
+        'date_label': f'{plan.race_date:%a} {_date_label(plan.race_date)}',
         'distance_m': plan.distance_m,
         'label': plan.distance_label,
+        'title': plan.distance_label[:1].upper() + plan.distance_label[1:],
         'weeks': len(plan.weeks),
     }
     payload['trajectory'] = {

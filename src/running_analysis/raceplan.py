@@ -27,6 +27,7 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
+from . import athlete as athlete_mod
 from . import durability as durability_mod
 from . import efforts as efforts_mod
 from . import endurance as endurance_mod
@@ -539,7 +540,6 @@ def build_race_plan(
     trajectory, confidence = _project(
         detail,
         profile,
-        volumes,
         trimps,
         skeleton.retained,
         today,
@@ -570,6 +570,7 @@ def build_race_plan(
         skeleton,
         trimps,
         trajectory,
+        _pace_vdots(trajectory, profile, activities, today, cfg),
         distance_m,
         runs_per_week,
         curve,
@@ -766,7 +767,7 @@ class BlockWeek:
         recovery: Whether this is a planned recovery week.
         inactive: Whether time away costs this week any running.
         note: One sentence when the week is unusual, else ``None``.
-        sessions: The week's session menu, at today's fitness.
+        sessions: The week's session menu, at that week's fitness.
     """
 
     week_start: dt.date
@@ -781,6 +782,88 @@ class BlockWeek:
     sessions: list[Session]
 
 
+def training_vdots(
+    detail: pd.DataFrame,
+    profile: AthleteProfile,
+    today: dt.date,
+    *,
+    curve: pd.DataFrame | None = None,
+    activities: pd.DataFrame | None = None,
+    wellness: pd.DataFrame | None = None,
+    race_date: dt.date | None = None,
+    windows: list[Window] | None = None,
+    cfg: AnalysisConfig = DEFAULTS,
+) -> list[float]:
+    """The fitness training paces are priced from, this week first.
+
+    The same numbers :func:`build_race_plan` prices its sessions from, so the
+    Today and Race screens cannot give one athlete two easy paces. It is *not*
+    ``profile.vdot``, which is the best effort ever run and may be years old.
+
+    Args:
+        detail: A ``runs.run_detail_table`` frame.
+        profile: The athlete profile; needs a VDOT.
+        today: The day the plan is built from.
+        curve: A ``efforts.mean_maximal_curve`` frame.
+        activities: The activity frame.
+        wellness: Daily wellness frame, read for ``avg_stress``.
+        race_date: Race day, for one value per week of the block.
+        windows: Declared periods of inactivity.
+        cfg: Analysis configuration.
+
+    Returns:
+        One VDOT per week to ``race_date``, or a single one for this week
+        without a race; empty when there is no effort to price from.
+    """
+    if detail is None or detail.empty or profile is None or profile.vdot is None:
+        return []
+    trimps: list[float] = [_recent_weekly_trimp(_daily_load(detail)) or 0.0]
+    retained: list[float | None] = [None]
+    if race_date is not None:
+        weekly = insights_mod.weekly_summary(detail)
+        skeleton = _skeleton(detail, weekly, race_date, today, windows or [], cfg)
+        if skeleton is not None:
+            rates = volume_to_trimp(detail, cfg)
+            trimps = [
+                _week_trimp(km, easy, rates)
+                for km, easy in zip(skeleton.volumes, skeleton.shares, strict=True)
+            ]
+            retained = skeleton.retained
+    trajectory, _ = _project(
+        detail,
+        profile,
+        trimps,
+        retained,
+        today,
+        efforts_mod.maximal_efforts(curve, cfg, activities, profile),
+        efforts_mod.whole_run_maximal_efforts(activities, profile, cfg),
+        wellness,
+        cfg,
+    )
+    return _pace_vdots(trajectory, profile, activities, today, cfg)
+
+
+def _pace_vdots(
+    trajectory: pd.DataFrame,
+    profile: AthleteProfile,
+    activities: pd.DataFrame | None,
+    today: dt.date,
+    cfg: AnalysisConfig,
+) -> list[float]:
+    """The projected fitness per week, re-levelled when its level is not known.
+
+    With too few runs behind it, or no hard effort to anchor the heart-rate
+    scale to, the trajectory's shape still stands but its level does not. It is
+    then moved to start from the best recent effort.
+    """
+    vdots = [float(v) for v in trajectory['vdot']]
+    if trajectory.attrs.get('anchored_runs', 0) >= cfg.train_min_runs:
+        return vdots
+    level = athlete_mod.recent_vdot(activities, today, cfg.train_recent_days)
+    shift = (profile.vdot if level is None else level) - vdots[0]
+    return [v + shift for v in vdots]
+
+
 def block_weeks(
     detail: pd.DataFrame,
     profile: AthleteProfile,
@@ -790,14 +873,15 @@ def block_weeks(
     today: dt.date,
     windows: list[Window] | None = None,
     run_days: list[int] | None = None,
+    week_vdots: list[float] | None = None,
     cfg: AnalysisConfig = DEFAULTS,
 ) -> list[BlockWeek]:
     """The same block :func:`build_race_plan` projects, without projecting it.
 
-    What the Today screen trains from. It shares the phases and volumes with
-    the projection, so the two screens cannot disagree about the plan, but
-    prices sessions at *current* fitness, and it still answers in the last week
-    when there is nothing left to project.
+    What the Today screen trains from. It shares the phases, the volumes and,
+    through ``week_vdots``, the paces with the projection, so the two screens
+    cannot disagree about the plan. It still answers in the last week, when
+    there is nothing left to project.
 
     Args:
         detail: A ``runs.run_detail_table`` frame.
@@ -808,6 +892,8 @@ def block_weeks(
         windows: Declared periods of inactivity.
         run_days: The weekdays the user chose to run on, 0 for Monday; read
             from the history when ``None``.
+        week_vdots: :func:`training_vdots` for this race, to price each week's
+            sessions from; the profile's zones are used for every week without.
         cfg: Analysis configuration.
 
     Returns:
@@ -843,7 +929,7 @@ def block_weeks(
             volume,
             volume - easy_km,
             min(per_week, len(left)) if skeleton.inactive[i] else per_week,
-            zones,
+            zones_mod.pace_zones(week_vdots[i]) if week_vdots else zones,
             one_quality=skeleton.inactive[i],
             race_week=i == total - 1,
             cfg=cfg,
@@ -889,7 +975,6 @@ def _week_trimp(
 def _project(
     detail: pd.DataFrame,
     profile: AthleteProfile,
-    volumes: list[float],
     trimps: list[float],
     retained: list[float | None],
     today: dt.date,
@@ -903,9 +988,11 @@ def _project(
     # The heart-rate estimate is on its own scale, biased low; a genuinely
     # maximal effort has a VDOT Daniels' tables define exactly. Anchor to it
     # where there is one, and say so where there is not.
-    series, _delta = fitness_mod.calibrate(series, maximal, cfg, paired)
+    series, delta = fitness_mod.calibrate(series, maximal, cfg, paired)
     daily = _daily_load(detail)
-    weeks = len(volumes)
+    weeks = len(trimps)
+    # How many runs the level rests on, and none when nothing anchors the scale.
+    anchored = 0 if delta is None else len(series)
 
     if not series.empty and daily is not None and not daily.empty:
         fit = projection_mod.fit_response(series, daily, cfg)
@@ -918,6 +1005,7 @@ def _project(
                     _days_off(retained),
                     cfg,
                 )
+                projected.attrs['anchored_runs'] = anchored
                 return projected, 'modelled'
 
     if not series.empty:
@@ -934,6 +1022,7 @@ def _project(
             series, weeks, _days_off(retained), cfg, load_ratio_by_week=ratios
         )
         if trend is not None:
+            trend.attrs['anchored_runs'] = anchored
             return trend, 'trend'
 
     return projection_mod.hold_projection(profile.vdot, weeks, cfg), 'insufficient'
@@ -994,6 +1083,7 @@ def _assemble(
     skeleton: _Skeleton,
     trimps: list[float],
     trajectory: pd.DataFrame,
+    pace_vdots: list[float],
     distance_m: float,
     runs_per_week: int,
     curve,
@@ -1052,7 +1142,7 @@ def _assemble(
                     volumes[index],
                     quality_km,
                     runs_per_week,
-                    zones_mod.pace_zones(vdot),
+                    zones_mod.pace_zones(pace_vdots[index]),
                     one_quality=skeleton.inactive[index],
                     race_week=index == total_weeks - 1,
                     cfg=cfg,

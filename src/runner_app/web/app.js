@@ -48,7 +48,6 @@ function toast(message, bad) {
   toastTimer = setTimeout(() => { el.hidden = true; }, bad ? 9000 : 4000);
 }
 
-const TITLES = { today: 'Today', runs: 'Runs', trends: 'Trends', race: 'Race', details: 'Details', settings: 'Settings' };
 const panels = {
   today: $('panel-today'),
   runs: $('panel-runs'),
@@ -60,7 +59,6 @@ const panels = {
 function showTab(tab) {
   NAR.showTab(tab);
   $('panel-settings').hidden = tab !== 'settings';
-  $('toolbar-title').textContent = TITLES[tab] || tab;
   $('onboarding').hidden = !(tab === 'today' && app.status && !app.status.data.activities.exists);
   window.scrollTo(0, 0);
 }

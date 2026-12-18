@@ -1,6 +1,7 @@
 """Derive athlete-level parameters used across the analysis layer."""
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass
 
 import numpy as np
@@ -31,6 +32,39 @@ def _max_hr(activities: pd.DataFrame, wellness: pd.DataFrame, cfg: AnalysisConfi
     if cfg.age is not None:
         return 208.0 - 0.7 * cfg.age
     return None
+
+
+def recent_vdot(
+    activities: pd.DataFrame | None, today: dt.date, days: int
+) -> float | None:
+    """The best VDOT run in the last ``days`` days, or ``None`` without one.
+
+    The best rather than the mean for the reason ``derive_profile`` maximises:
+    an effort is a lower bound on fitness.
+
+    Args:
+        activities: The activity frame.
+        today: The day to count back from.
+        days: How far back an effort still describes the athlete.
+
+    Returns:
+        The VDOT of the best effort of 1500 m or more in the window.
+    """
+    needed = {'start_time_local', 'distance_m', 'duration_s'}
+    if activities is None or not needed <= set(activities.columns):
+        return None
+    when = pd.to_datetime(activities['start_time_local'], errors='coerce')
+    since = pd.Timestamp(today) - pd.Timedelta(days, unit='D')
+    until = pd.Timestamp(today) + pd.Timedelta(1, unit='D')
+    recent = activities[(when >= since) & (when < until)]
+    ran = recent[(recent['distance_m'] >= 1500.0) & (recent['duration_s'] > 0)]
+    return max(
+        (
+            zones.vdot_from_effort(float(d), float(t))
+            for d, t in zip(ran['distance_m'], ran['duration_s'], strict=True)
+        ),
+        default=None,
+    )
 
 
 def derive_profile(
