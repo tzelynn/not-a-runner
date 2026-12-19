@@ -37,6 +37,14 @@ def test_fmt_km_and_num_and_pct():
     assert fmt.fmt_signed(-5.4, 1, '%') == '-5.4%'
 
 
+def test_a_change_that_rounds_to_zero_carries_no_sign():
+    # 'Your fitness score is -0% on the 10 runs before.' read as a decline
+    assert fmt.fmt_signed(-0.3, 0, '%') == '0%'
+    assert fmt.fmt_signed(0.04, 1) == '0.0'
+    assert fmt.fmt_signed(0.6, 0, '%') == '+1%'
+    assert fmt.fmt_pct(-0.2) == '0%'
+
+
 def test_fmt_planned_volume_prints_a_partial_week_rather_than_hiding_it():
     # A week entirely away has no distance to print; one only partly away has
     # kilometres that are the plan's own numbers.
