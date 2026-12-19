@@ -25,6 +25,9 @@
       else if (k === 'on') for (const [ev, fn] of Object.entries(v)) el.addEventListener(ev, fn);
       else if (k === 'data') for (const [dk, dv] of Object.entries(v)) el.dataset[dk] = dv;
       else if (k === 'hidden') el.hidden = true;
+      // WKWebView never shows a native title tooltip, so every title becomes the
+      // page's own popover (see installTips) and stays readable to assistive tech.
+      else if (k === 'title') { el.dataset.tip = v; el.setAttribute('aria-label', v); }
       else el.setAttribute(k, v === true ? '' : String(v));
     }
     for (const kid of kids.flat(Infinity)) {
@@ -70,11 +73,101 @@
     return h('section', { class: `card ${opts.cls || ''}`, id: opts.id || null }, head, ...body);
   }
 
-  // A metric name with its gloss on hover: what it is and which way is better.
+  // A metric name with its gloss on hover, focus or click: what it is and which
+  // way is better. A key the passed glossary lacks is looked up in both payloads'
+  // glossaries before giving up, so a link is never drawn without its popover.
+  function lookupTerm(glossary, key) {
+    if (!key) return null;
+    return (glossary || {})[key]
+      || ((state.board && state.board.glossary) || {})[key]
+      || ((state.race && state.race.glossary) || {})[key]
+      || null;
+  }
+
   function term(glossary, key, label) {
-    const t = (glossary || {})[key];
-    const title = t ? `${t.short} (${t.direction_phrase})` : '';
-    return h('span', { class: t ? 'term' : '', title, text: label || (t && t.name) || key });
+    const t = lookupTerm(glossary, key);
+    const text = label || (t && t.name) || key;
+    if (!t) return h('span', { text });
+    return h('span', {
+      class: 'term', tabindex: '0', role: 'button',
+      'aria-label': `${text}: ${t.short}`,
+      data: { tip: t.short, tipTitle: t.name, tipMeta: t.direction_phrase || '' },
+      text,
+    });
+  }
+
+  // --- popovers ----------------------------------------------------------------
+
+  // One popover for the whole page, anchored under whatever carries `data-tip`:
+  // shown on hover and on keyboard focus, and pinned by a click so it also works
+  // without a pointer. Event delegation, so redrawn screens need no rewiring.
+  let tipEl = null;
+  let tipFor = null;
+  let tipPinned = false;
+
+  function tipTarget(node) {
+    return node && node.closest ? node.closest('[data-tip]') : null;
+  }
+
+  function showPop(target) {
+    if (!target || !target.dataset.tip) return;
+    if (!tipEl) {
+      tipEl = h('div', { class: 'tip-pop', role: 'tooltip', hidden: true });
+      document.body.appendChild(tipEl);
+    }
+    clear(tipEl);
+    put(tipEl,
+      target.dataset.tipTitle ? h('div', { class: 'tip-pop-title', text: target.dataset.tipTitle }) : null,
+      h('div', { text: target.dataset.tip }),
+      target.dataset.tipMeta ? h('div', { class: 'tip-pop-meta', text: target.dataset.tipMeta }) : null);
+    tipEl.hidden = false;
+    tipFor = target;
+    const r = target.getBoundingClientRect();
+    const w = tipEl.offsetWidth;
+    const ht = tipEl.offsetHeight;
+    let x = Math.min(Math.max(8, r.left), window.innerWidth - w - 8);
+    let y = r.bottom + 6;
+    if (y + ht > window.innerHeight - 8) y = r.top - ht - 6;
+    tipEl.style.left = `${x}px`;
+    tipEl.style.top = `${Math.max(8, y)}px`;
+  }
+
+  function hidePop() {
+    if (tipEl) tipEl.hidden = true;
+    tipFor = null;
+    tipPinned = false;
+  }
+
+  function installTips() {
+    if (installTips.done) return;
+    installTips.done = true;
+    document.addEventListener('pointerover', (e) => {
+      const t = tipTarget(e.target);
+      if (t && t !== tipFor) { tipPinned = false; showPop(t); }
+    });
+    document.addEventListener('pointerout', (e) => {
+      const t = tipTarget(e.target);
+      if (t && t === tipFor && !tipPinned && !t.contains(e.relatedTarget)) hidePop();
+    });
+    document.addEventListener('focusin', (e) => { const t = tipTarget(e.target); if (t) showPop(t); });
+    document.addEventListener('focusout', (e) => { if (tipTarget(e.target) === tipFor && !tipPinned) hidePop(); });
+    document.addEventListener('click', (e) => {
+      const t = tipTarget(e.target);
+      if (t && t.classList.contains('term')) {
+        if (tipFor === t && tipPinned) { hidePop(); return; }
+        showPop(t);
+        tipPinned = true;
+      } else if (tipPinned) hidePop();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') hidePop();
+      else if ((e.key === 'Enter' || e.key === ' ') && tipTarget(e.target) && e.target.classList.contains('term')) {
+        e.preventDefault();
+        showPop(e.target);
+        tipPinned = true;
+      }
+    });
+    document.addEventListener('scroll', () => hidePop(), true);
   }
 
   function pace(s) {
@@ -792,7 +885,7 @@
       return { x: -b.centre_s, y: c ? c[field] : null };
     });
     const ribbon = opts.ribbon ? {
-      colour: 'var(--series-1)',
+      colour: NOW_COLOUR,
       points: bands.map((b) => {
         const c = b.windows.now;
         return { x: -b.centre_s, lo: c ? c.lo : null, hi: c ? c.hi : null };
@@ -803,8 +896,8 @@
       xTicks: bands.map((b) => -b.centre_s), xFmt: (v) => pace(-v), yFmt: opts.yFmt || String,
       ribbon,
       series: [
-        { label: then.label, colour: 'var(--muted)', dashed: true, dots: true, line: true, r: 3, width: 1.8, fmt: opts.fmt, points: at(then.key, 'value') },
-        { label: 'Last 8 weeks', colour: 'var(--series-1)', dots: true, line: true, r: 3.5, width: 2.4, fmt: opts.fmt, points: at('now', 'value') },
+        { label: then.label, colour: THEN_COLOUR, dashed: true, dots: true, line: true, r: 3, width: 1.8, fmt: opts.fmt, points: at(then.key, 'value') },
+        { label: 'Last 8 weeks', colour: NOW_COLOUR, dots: true, line: true, r: 3.5, width: 2.4, fmt: opts.fmt, points: at('now', 'value') },
       ],
       legend: opts.legend,
       empty: opts.empty || 'No pace was run often enough in either period.',
@@ -812,6 +905,25 @@
   }
 
   function cellLabel(cell) { return cell ? cell.label : '—'; }
+
+  // The two periods keep one colour each across every Progress chart, table
+  // and tile: the earlier period first, then the last 8 weeks, then the change.
+  const THEN_COLOUR = 'var(--series-2)';
+  const NOW_COLOUR = 'var(--series-1)';
+
+  function swatch(colour, label, hollow) {
+    return h('span', { class: 'legend-item' },
+      h('span', { class: hollow ? 'ch-swatch round hollow' : 'ch-swatch round', style: hollow ? `border-color: ${colour}` : `background: ${colour}` }),
+      ` ${label}`);
+  }
+
+  function shortWindow(w) {
+    return w.key === 'now' ? 'Now' : w.label.replace(' months ago', ' mo ago');
+  }
+
+  function changeChip(ch) {
+    return ch ? h('span', { class: `delta tier-${ch.tier || 'neutral'}`, text: ch.label }) : h('span', { class: 'muted', text: '—' });
+  }
 
   function renderProgress(panel) {
     clear(panel);
@@ -830,33 +942,38 @@
     })));
     put(panel, h('div', { class: 'toolbar-row' },
       h('span', { class: 'muted', text: 'Compare the last 8 weeks with' }), selector,
-      h('span', { class: 'muted small', text: `${now.range_label} (${now.runs} runs) against ${then.range_label} (${then.runs} runs).` })));
+      h('span', { class: 'legend' }, swatch(THEN_COLOUR, `${then.label} · ${then.range_label} · ${then.runs} runs`), swatch(NOW_COLOUR, `Last 8 weeks · ${now.range_label} · ${now.runs} runs`))));
 
     // heart rate at each pace
     const heart = pr.heart;
     const hc = heart.changes[then.key];
     const hBands = heart.bands;
     const bpm = (v) => `${Math.round(v)} bpm`;
+    const hTerm = lookupTerm(board.glossary, 'hr_at_pace');
+    const stat = (value, label, cls) => h('div', { class: `stat ${cls || ''}` }, h('span', { class: 'stat-value num', text: value }), h('span', { class: 'stat-label', text: label }));
     put(panel, chartCard('Does the same pace cost less heart rate?', {
       id: 'chart-progress-heart',
       answer: heart.unavailable_reason ? answer('neutral', heart.unavailable_reason) : answer(hc.tier, hc.summary, heart.confidence, heart.caveat),
-      lead: 'Average heart rate on steady, flat minutes at each pace, with the day’s conditions taken out. The shaded band is where the last 8 weeks’ figure likely sits.',
+      lead: `Heart rate on steady, flat minutes at each pace${hTerm ? ` — ${hTerm.direction_phrase}` : ''}. Shading: likely range now.`,
       aside: term(board.glossary, 'hr_at_pace', 'how is this worked out?'),
-      intro: hc && hc.value !== null ? h('p', { class: 'small', text: `Change: ${hc.label} (likely ${hc.range_label}), averaged over the ${hc.bands} paces both periods ran.` }) : null,
-      foot: heart.conditions.length ? h('div', { class: 'conditions' },
-        h('h3', { text: 'What was accounted for' }),
-        h('p', { class: 'small', text: heart.reference }),
-        h('ul', {}, heart.conditions.map((c) => h('li', { class: c.verdict === 'kept' ? 'kept' : 'muted' },
-          h('strong', { text: c.name }), h('span', { text: ` — ${c.effect_label || c.text}` })))),
-        h('p', { class: 'muted small', text: heart.fit_label }),
-        h('p', { class: 'note', text: heart.caveat })) : null,
+      intro: hc && hc.value !== null ? h('div', { class: 'stat-row' },
+        stat(hc.label, `vs ${then.name}`, `stat-${hc.tier}`),
+        stat(hc.range_label, 'likely range'),
+        stat(String(hc.bands), 'paces compared')) : null,
+      foot: h('details', { class: 'how' },
+        h('summary', { text: 'What was accounted for' }),
+        heart.reference ? h('p', { class: 'small', text: heart.reference }) : null,
+        heart.conditions.length ? h('ul', { class: 'conditions-list' }, heart.conditions.map((c) => h('li', { class: c.verdict === 'kept' ? 'kept' : 'muted' },
+          h('strong', { text: c.name }), h('span', { text: ` — ${c.effect_label || c.text}` })))) : null,
+        heart.fit_label ? h('p', { class: 'muted small', text: heart.fit_label }) : null,
+        heart.caveat ? h('p', { class: 'note', text: heart.caveat }) : null),
     },
     (el) => paceChart(el, hBands, then, { ribbon: true, fmt: bpm, yFmt: (v) => String(Math.round(v)) }),
-    () => table(['Pace', 'Last 8 weeks', 'Likely range', 'Minutes', then.label, 'Likely range', 'Minutes'], hBands.map((b) => {
+    () => table(['Pace', then.label, 'Likely range', 'Minutes', 'Last 8 weeks', 'Likely range', 'Minutes'], hBands.map((b) => {
       const a = b.windows.now;
       const t = b.windows[then.key];
-      return [b.label, cellLabel(a), a ? `${bpm(a.lo)}–${bpm(a.hi)}` : '—', a ? String(a.minutes) : '—',
-        cellLabel(t), t ? `${bpm(t.lo)}–${bpm(t.hi)}` : '—', t ? String(t.minutes) : '—'];
+      return [b.label, cellLabel(t), t ? `${bpm(t.lo)}–${bpm(t.hi)}` : '—', t ? String(t.minutes) : '—',
+        cellLabel(a), a ? `${bpm(a.lo)}–${bpm(a.hi)}` : '—', a ? String(a.minutes) : '—'];
     }))));
 
     // form at each pace
@@ -869,7 +986,7 @@
       lead: 'The same steady minutes. At any one pace, cadence and stride length are two sides of one number: more steps means shorter ones.',
       aside: term(board.glossary, 'cadence', 'what is cadence?'),
       intro: h('div', { class: 'small' },
-        h('p', {}, h('strong', { text: 'How you speed up. ' }), h('span', { text: `Last 8 weeks: ${speed('now')}. ${then.label}: ${speed(then.key)}.` }))),
+        h('p', {}, h('strong', { text: 'How you speed up. ' }), h('span', { text: `${then.label}: ${speed(then.key)}. Last 8 weeks: ${speed('now')}.` }))),
     },
     (el) => {
       form.metrics.forEach((m, i) => {
@@ -880,35 +997,76 @@
         paceChart(box, m.bands, then, { height: 140, legend: i === 0, fmt: (v) => `${v} ${m.unit}`, yFmt: (v) => String(Math.round(v * 10) / 10) });
       });
     },
-    () => table(['Pace'].concat(form.metrics.flatMap((m) => [`${m.name} (last 8 wk)`, `${m.name} (${then.label})`])),
+    () => table(['Pace'].concat(form.metrics.flatMap((m) => [`${m.name} (${then.label})`, `${m.name} (last 8 wk)`])),
       (form.metrics[0] ? form.metrics[0].bands : []).map((b, i) => [b.label].concat(form.metrics.flatMap((m) => {
         const row = m.bands.find((x) => x.band_s === b.band_s) || m.bands[i];
-        return row ? [cellLabel(row.windows.now), cellLabel(row.windows[then.key])] : ['—', '—'];
+        return row ? [cellLabel(row.windows[then.key]), cellLabel(row.windows.now)] : ['—', '—'];
       }))))));
 
-    // best times
+    // best times: one row per distance, the earlier period's best joined to this one's
+    const bestPoint = (c, period) => (c && c.pace ? {
+      value: c.pace.s_per_km,
+      label: `${c.label} · ${c.pace.label} · ${c.date_label}`,
+      hollow: !c.maximal,
+      note: c.note ? `${period}: ${c.note}` : null,
+    } : null);
     const bestCell = (c) => (c ? h('div', {}, h('span', { class: 'num', text: c.label }), h('span', { class: 'muted small', text: ` ${c.pace ? c.pace.label : ''} · ${c.date_label}` }),
       c.note ? h('div', { class: 'muted small', text: c.note }) : null) : h('span', { class: 'muted', text: 'none run' }));
-    put(panel, card('Your best times, then and now', { id: 'progress-bests', aside: term(board.glossary, 'best_effort', 'how are these found?') },
-      h('p', { class: 'lead', text: 'The fastest stretch over each distance, found anywhere inside a run. Heart rate says whether it was all-out.' }),
-      h('div', { class: 'table-wrap' }, h('table', {},
-        h('thead', {}, h('tr', {}, ['Distance', 'Last 8 weeks', then.label, 'Change'].map((c) => h('th', { text: c })))),
-        h('tbody', {}, pr.bests.rows.map((r) => {
-          const ch = r.changes[then.key];
-          return h('tr', {}, h('td', { text: r.label }), h('td', {}, bestCell(r.windows.now)), h('td', {}, bestCell(r.windows[then.key])),
-            h('td', {}, ch ? h('span', {}, dot(ch.tier), h('span', { text: ` ${ch.label} ` }), h('span', { class: 'muted small', text: ch.note })) : h('span', { class: 'muted', text: '—' })));
-        }))))));
+    put(panel, chartCard('Your best times, then and now', {
+      id: 'progress-bests',
+      aside: term(board.glossary, 'best_effort', 'how are these found?'),
+      lead: 'The fastest stretch over each distance, found anywhere inside a run, as pace per km — further right is faster. A hollow dot was not all-out.',
+      foot: h('div', { class: 'legend' }, swatch(THEN_COLOUR, then.label), swatch(NOW_COLOUR, 'Last 8 weeks'), swatch('var(--muted)', 'not all-out', true)),
+    },
+    (el) => C.dumbbell(el, {
+      rows: pr.bests.rows.map((r) => ({
+        label: r.label,
+        from: bestPoint(r.windows[then.key], then.label),
+        to: bestPoint(r.windows.now, 'Last 8 weeks'),
+        change: r.changes[then.key],
+      })),
+      fromLabel: then.label, toLabel: 'Last 8 weeks', fromColour: THEN_COLOUR, toColour: NOW_COLOUR,
+      invert: true, clock: true, xFmt: (v) => `${pace(v)}/km`,
+      emptyRow: 'not run in either period', empty: 'No best efforts in either period yet.',
+    }),
+    () => h('div', { class: 'table-wrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['Distance', then.label, 'Last 8 weeks', 'Change'].map((c) => h('th', { text: c })))),
+      h('tbody', {}, pr.bests.rows.map((r) => {
+        const ch = r.changes[then.key];
+        return h('tr', {}, h('td', { text: r.label }), h('td', {}, bestCell(r.windows[then.key])), h('td', {}, bestCell(r.windows.now)),
+          h('td', {}, ch ? h('span', {}, changeChip(ch), h('span', { class: 'muted small', text: ch.note ? ` ${ch.note}` : '' })) : h('span', { class: 'muted', text: '—' })));
+      }))))));
 
-    // everything else
-    put(panel, card('The rest of your running', { id: 'progress-others' },
-      h('p', { class: 'lead', text: 'How much you ran and how it held up. Volume is the dose, not a result, so it has no colour.' }),
-      h('div', { class: 'table-wrap' }, h('table', {},
-        h('thead', {}, h('tr', {}, ['', then.label, 'Last 8 weeks', 'Change'].map((c) => h('th', { text: c })))),
-        h('tbody', {}, pr.others.rows.map((r) => {
-          const ch = r.changes[then.key];
-          return h('tr', {}, h('td', {}, term(board.glossary, r.term, r.name)), h('td', { text: cellLabel(r.windows[then.key]) }), h('td', { text: cellLabel(r.windows.now) }),
-            h('td', {}, ch ? h('span', {}, dot(ch.tier), h('span', { text: ` ${ch.label}` })) : h('span', { class: 'muted', text: '—' })));
-        }))))));
+    // everything else: a tile per measure, all four periods in time order
+    const timeline = wins.slice().reverse();
+    put(panel, chartCard('The rest of your running', {
+      id: 'progress-others',
+      lead: 'How much you ran and how it held up. Volume is the dose, not a result, so its change carries no verdict.',
+    },
+    (el) => put(el, h('div', { class: 'tiles' }, pr.others.rows.map((r) => {
+      const ch = r.changes[then.key];
+      const box = h('div', { class: 'tile-chart' });
+      const tile = h('div', { class: `tile tile-${(ch && ch.tier) || 'neutral'}` },
+        h('div', { class: 'tile-head' }, term(board.glossary, r.term, r.name), changeChip(ch)),
+        h('div', { class: 'tile-figures' },
+          h('span', { class: 'tile-then num', text: cellLabel(r.windows[then.key]) }),
+          h('span', { class: 'tile-arrow', text: '→' }),
+          h('span', { class: 'tile-now num', text: cellLabel(r.windows.now) })),
+        box);
+      requestAnimationFrame(() => C.miniColumns(box, {
+        bars: timeline.map((w) => {
+          const cell = r.windows[w.key];
+          const role = w.key === 'now' ? NOW_COLOUR : w.key === then.key ? THEN_COLOUR : 'var(--muted)';
+          return { label: shortWindow(w), value: cell ? cell.value : null, valueLabel: cellLabel(cell), colour: role, faded: role === 'var(--muted)', title: `${r.name} · ${w.label}` };
+        }),
+        empty: 'Not measured in these periods.',
+      }));
+      return tile;
+    }))),
+    () => table(['', then.label, 'Last 8 weeks', 'Change'], pr.others.rows.map((r) => {
+      const ch = r.changes[then.key];
+      return [term(board.glossary, r.term, r.name), cellLabel(r.windows[then.key]), cellLabel(r.windows.now), changeChip(ch)];
+    }))));
   }
 
   // --- Race ------------------------------------------------------------------
@@ -1170,6 +1328,7 @@
    *   progress, race, details}, actions, refreshing}
    */
   function render(opts) {
+    installTips();
     if ('board' in opts) state.board = opts.board;
     if ('race' in opts) state.race = opts.race;
     if ('params' in opts) state.params = opts.params;

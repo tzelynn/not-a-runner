@@ -76,3 +76,38 @@ def test_load_stream_reads_named_file(tmp_path):
     assert df["speed_mps"].iloc[1] == 3.0
     ids = dict(loaders.iter_streams(tmp_path))
     assert set(ids) == {"101"}
+
+
+def _write_stream(tmp_path, aid, body):
+    d = tmp_path / 'activity_streams'
+    d.mkdir(exist_ok=True)
+    path = d / f'{aid}.csv'
+    path.write_text('timestamp,elapsed_s,hr\n' + body)
+    return path
+
+
+def test_numeric_columns_keep_blanks_as_nan_and_garbage_coerced(tmp_path):
+    _write_stream(tmp_path, '1', 't0,0,\nt1,1,oops\nt2,2,150\n')
+    ((_, df),) = loaders.iter_streams(tmp_path)
+    assert df['hr'].dtype == float
+    assert df['hr'].isna().tolist() == [True, True, False]
+    assert df['elapsed_s'].tolist() == [0.0, 1.0, 2.0]
+
+
+def test_iter_streams_rereads_a_changed_file_and_never_shares_frames(tmp_path):
+    import os
+
+    path = _write_stream(tmp_path, '1', 't0,0,100\n')
+    ((_, first),) = loaders.iter_streams(tmp_path)
+    first.loc[0, 'hr'] = -1.0  # a consumer mutating its copy
+    ((_, again),) = loaders.iter_streams(tmp_path)
+    assert again.loc[0, 'hr'] == 100.0
+
+    path.write_text('timestamp,elapsed_s,hr\nt0,0,120\nt1,1,121\n')
+    os.utime(path, ns=(1, 1))  # a different mtime even on coarse clocks
+    ((_, changed),) = loaders.iter_streams(tmp_path)
+    assert changed['hr'].tolist() == [120.0, 121.0]
+
+    path.unlink()
+    assert list(loaders.iter_streams(tmp_path)) == []
+    assert path.resolve() not in loaders._STREAM_CACHE

@@ -375,3 +375,42 @@ def test_the_payload_is_reproducible(confounded):
     a = progress.build_progress(detail, pd.DataFrame(), None, streams, None)
     b = progress.build_progress(detail, pd.DataFrame(), None, streams, None)
     assert a.heart == b.heart
+
+
+def test_slice_stats_matches_a_pandas_groupby():
+    import numpy as np
+    import pandas as pd
+
+    from running_analysis.progress import _slice_stats
+
+    rng = np.random.default_rng(3)
+    n = 400
+    slices = np.sort(rng.integers(0, 12, n)).astype(float)
+    cols = {
+        name: rng.normal(10, 2, n)
+        for name in ('t', 'dist', 'alt', 'speed', 'hr', 'cad', 'gct', 'vo')
+    }
+    cols['t'] = np.arange(n, dtype=float)
+    for name in ('alt', 'hr', 'gct'):
+        cols[name][rng.random(n) < 0.2] = np.nan
+    cols['vo'][slices == 3] = np.nan  # a slice with nothing at all
+    got = _slice_stats(slices, cols)
+    g = pd.DataFrame({'slice': slices, **cols}).groupby('slice')
+    want = pd.DataFrame(
+        {
+            'elapsed_s': g['t'].min(),
+            'n': g['t'].size(),
+            'span_s': g['t'].max() - g['t'].min(),
+            'dist0': g['dist'].min(),
+            'dist1': g['dist'].max(),
+            'alt0': g['alt'].first(),
+            'alt1': g['alt'].last(),
+            'speed_mean': g['speed'].mean(),
+            'speed_sd': g['speed'].std(),
+            'hr': g['hr'].mean(),
+            'cadence_spm': g['cad'].mean(),
+            'gct_ms': g['gct'].mean(),
+            'vo_mm': g['vo'].mean(),
+        }
+    )
+    pd.testing.assert_frame_equal(got, want, check_dtype=False, rtol=1e-12)

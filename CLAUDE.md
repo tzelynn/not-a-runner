@@ -158,7 +158,7 @@ orchestration, and everything between them is a pure metric module.
 | File | Responsibility |
 |------|----------------|
 | `config.py` | `AnalysisConfig` (frozen dataclass) + the `DEFAULTS` instance. Every constant is a published value with a citation in the design spec. Override with `dataclasses.replace(DEFAULTS, field=value)`. |
-| `loaders.py` | The only reader of the export CSVs, and the inverse of `writers.append_rows`: reads as strings, blanks → NaN, everything not listed as string/datetime → float. `load_activities` (filters to running by default), `load_splits`, `load_wellness`, `load_stream`, `iter_streams`. |
+| `loaders.py` | The only reader of the export CSVs, and the inverse of `writers.append_rows`: reads as strings, blanks → NaN, everything not listed as string/datetime → float. `load_activities` (filters to running by default), `load_splits`, `load_wellness`, `load_stream`, `iter_streams`. Numeric columns are parsed by the C reader with `float_precision='high'` (bit-identical to the old text-then-`to_numeric` read, ~3x faster), and `iter_streams` keeps parsed frames per file keyed on mtime+size, handing out copies, so a sync's second pass (the race) and later syncs re-parse only new streams. |
 | `gap.py` | Grade-adjusted pace off the Minetti 2002 cost-of-running polynomial: `grade_adjust_factor`, `gap_series`, `gap_pace` (sec per flat-equivalent km). Altitude is rolling-median smoothed; grade clamped to ±`cfg.grade_clamp`. |
 | `environment.py` | `temp_slowdown_pct` and `neutralize_pace_for_temp` — El Helou 2012 / Ely 2007 local linear approximation, zero at or below `cfg.temp_opt_c`. |
 | `zones.py` | Daniels–Gilbert VDOT primitives (`vo2_at_velocity`, `pct_vo2max_at_time`, `vdot_from_effort`, `velocity_at_vdot`) plus `hr_zones` (%HR-reserve Z1–Z5) and `pace_zones` (Daniels E/M/T/I/R, in sec/km). Unit discipline: velocity in m/min, time in minutes. |
@@ -227,8 +227,8 @@ nothing here decides a number.
 | `web/index.html` | The page skeleton: sidebar, toolbar with the Sync pill, one panel per screen, Settings, and the sheets (job log, MFA code, run days, race form). No inline script, no handler attributes. |
 | `web/icon.png` | The Dock icon when run from source (`window.run` passes it to `webview.start`). Rendered, like the bundle's `scripts/icon/icon.icns`, from `scripts/icon/icon.svg`; change the SVG and re-render both. |
 | `web/app.css` | The palette (the old report's data colours on navy-tinted neutrals, light and dark) and every class the page and the charts use. Opens with `[hidden] { display: none !important; }`. |
-| `web/charts.js` | `window.Charts`: hand-built SVG — `lineChart` (one axis, `clock` ticks on round minutes for an axis in seconds, bands, ribbon, inverted pace axes, linked hover across a `group`, draggable marker, legend), `stackedColumns`, `zoneBar`, `waterfall`, `dotWhisker`, `percentileStrip`, `paceRuler`, `timeline` (click a week, drag a range) — plus the shared tooltip. Colours are CSS custom properties, never literals. No library. |
-| `web/render.js` | `window.NAR`: pure payload → DOM for Today, Runs, Trends, Progress, Race and Details, plus `mountExport()` for the offline file. No `fetch`, no token, no timers; anything that changes data is an `actions` callback from `app.js`, and a control without one is not drawn. Text goes in with `textContent` only — run names come from Garmin. |
+| `web/charts.js` | `window.Charts`: hand-built SVG — `lineChart` (one axis, `clock` ticks on round minutes for an axis in seconds, bands, ribbon, inverted pace axes, linked hover across a `group`, draggable marker, legend), `stackedColumns`, `zoneBar`, `waterfall`, `dotWhisker`, `dumbbell` (two periods per row, hollow = caveated), `miniColumns` (a stat tile's columns), `percentileStrip`, `paceRuler`, `timeline` (click a week, drag a range) — plus the shared tooltip. Colours are CSS custom properties, never literals. No library. |
+| `web/render.js` | `window.NAR`: pure payload → DOM for Today, Runs, Trends, Progress, Race and Details, plus `mountExport()` for the offline file. No `fetch`, no token, no timers; anything that changes data is an `actions` callback from `app.js`, and a control without one is not drawn. Text goes in with `textContent` only — run names come from Garmin. Hover text is the page's own popover (`installTips`, delegated on `data-tip`): `h()` turns every `title` into `data-tip`, and `term()` adds the glossary's name and direction, shown on hover, focus or click. |
 | `web/app.js` | Everything that talks to the server: `api()` (adds `X-Session-Token` to every mutating request), dashboard loading and the dimmed `refreshing` state, job polling, the Sync pill and ⌘R, the MFA sheet gated on `job.kind === 'sync'`, Settings, run days, the race form, export, erase. Holds `const TOKEN = '__SESSION_TOKEN__';`, the one placeholder the server substitutes. Never inlined into an export. |
 | `__main__.py` | `sys.exit(main())`. |
 
@@ -237,7 +237,7 @@ functions with the same arguments the CLI would pass, so the payloads it
 writes are the CLI's, and the page draws them without deciding anything.
 
 Tests mirror modules: `tests/` covers `garmin_export` (46 tests),
-`tests/analysis/` covers `running_analysis` (581), `tests/app/` covers
+`tests/analysis/` covers `running_analysis` (584), `tests/app/` covers
 `runner_app` (163). Pure logic is unit-tested against fixtures; network is
 exercised via injected fakes (no real API in the suite). The app tests are the
 exception to "fakes": `tests/app/conftest.py` starts **a real uvicorn server on
@@ -597,6 +597,10 @@ layer and a mocked transport would assert nothing.
   that every payload field the scripts read is written by the analysis. For a
   visual check, headless Chrome renders an export (`--headless=new
   --screenshot=… file://…`) with no server and no token.
+- **WKWebView never shows a native `title` tooltip.** The app's window is
+  WKWebView, so a `title=` attribute is invisible there even though it works in
+  `--browser` mode. Hover text goes through `data-tip` and `render.installTips`;
+  `h()` converts `title` for you, and markup in `index.html` uses `data-tip`.
 - **`Element.append` writes `null` as the text "null".** `render.js` builds
   with `h()` (which skips null children) and appends through `put()` (which
   does the same). Don't call `.append` directly with an optional child.
@@ -974,7 +978,7 @@ user's file, made on purpose, and `erase` leaves it alone.
 
 ## Status / known follow-ups
 
-- Fully unit-tested (790 tests: 46 export + 581 analysis + 163 app).
+- Fully unit-tested (793 tests: 46 export + 584 analysis + 163 app).
 - **The Mac app is built** — `src/runner_app/`, console script
   `not-a-runner`, spec at
   `docs/superpowers/specs/2026-12-14-mac-app-dashboards-design.md`. Against the
@@ -994,8 +998,8 @@ user's file, made on purpose, and `erase` leaves it alone.
   `avg_stride_length_cm` unit. `running_analysis` consumes
   `temperature_c` (performance index) and `split_type`, so those three are
   provisional inputs to the dashboards as well — the caveat list says so.
-- `running_analysis/` predates ruff being applied to it: **89 lint violations
-  in `src/running_analysis/`, 100 repo-wide** (double quotes, missing docstrings,
+- `running_analysis/` predates ruff being applied to it: **86 lint violations
+  in `src/running_analysis/`** (double quotes, missing docstrings,
   long lines), all in the pre-ruff modules — the report/insights and dashboard
   modules added since are clean. `garmin_export/`, `runner_app/` and `tests/app/` are clean.
   Worth a dedicated formatting pass

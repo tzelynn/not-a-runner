@@ -12,6 +12,24 @@ from .environment import neutralize_pace_for_temp
 def performance_index(
     activity_row, stream: pd.DataFrame, profile: AthleteProfile, cfg: AnalysisConfig = DEFAULTS
 ) -> float | None:
+    return performance_index_from_gap(activity_row, lambda: gap_pace(stream, cfg), profile, cfg)
+
+
+def performance_index_from_gap(
+    activity_row, gap_s_per_km, profile: AthleteProfile, cfg: AnalysisConfig = DEFAULTS
+) -> float | None:
+    """`performance_index` for a run whose grade-adjusted pace is already known.
+
+    Args:
+        activity_row: The run's activity summary row.
+        gap_s_per_km: Its grade-adjusted pace (s/km), ``None``, or a callable
+            returning either, so the pace is only computed when it is needed.
+        profile: Athlete profile (HR bounds).
+        cfg: Analysis configuration.
+
+    Returns:
+        The performance index, or ``None`` when the run cannot be scored.
+    """
     if profile.hr_max is None or profile.hr_rest is None:
         return None
     avg_hr = activity_row.get("avg_hr")
@@ -23,7 +41,7 @@ def performance_index(
     hr_frac = (float(avg_hr) - profile.hr_rest) / reserve
     if hr_frac <= 0:
         return None
-    gp = gap_pace(stream, cfg)
+    gp = gap_s_per_km() if callable(gap_s_per_km) else gap_s_per_km
     if gp is None or gp <= 0:
         return None
     temp = activity_row.get("temperature_c")
