@@ -265,6 +265,8 @@
    * opts.series: [{label, colour, points:[{x, y}], dots, dashed,
    *                fmt (y → string for the tooltip), width}]
    * opts.x: 'time' (x in ms) | 'number'; opts.xFmt for number axes.
+   * opts.xTicks: explicit tick positions for a number axis.
+   * series[].line with series[].dots: draw the line as well as the dots.
    * opts.bands: [{y0, y1, colour, label}] shaded across the plot.
    * opts.ribbon: {points:[{x, lo, hi}], colour} uncertainty band.
    * opts.invert: lower values at the top (paces).
@@ -344,7 +346,7 @@
     }
 
     yAxis(svg, (opts.clock ? clockTicks : niceTicks)(Math.min(...ly), Math.max(...ly), 4), y, pad.left, width - pad.right, opts.yFmt || String);
-    const xticks = opts.x === 'time' ? timeTicks(x0, x1) : niceTicks(x0, x1, 5).map((v) => ({ v, label: (opts.xFmt || String)(v) }));
+    const xticks = opts.x === 'time' ? timeTicks(x0, x1) : (opts.xTicks || niceTicks(x0, x1, 5)).map((v) => ({ v, label: (opts.xFmt || String)(v) }));
     for (const t of xticks) {
       if (t.v < x0 || t.v > x1) continue;
       text(svg, x(t.v), height - 8, t.label);
@@ -361,7 +363,7 @@
     }
 
     for (const s of series) {
-      if (!s.dots) {
+      if (!s.dots || s.line) {
         let d = '';
         let pen = false;
         for (const p of s.points) {
@@ -372,7 +374,8 @@
         plot.appendChild(svgEl('path', {
           d, class: 'ch-line', 'stroke-dasharray': s.dashed ? '5 4' : null,
         }, { stroke: s.colour, 'stroke-width': `${s.width || 2}px` }));
-      } else {
+      }
+      if (s.dots) {
         // dots mode thins nothing visually, but hit targets are shared below
         for (const p of s.points) {
           if (!finite(p.y)) continue;

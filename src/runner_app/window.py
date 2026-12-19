@@ -74,6 +74,7 @@ def _menu(window):
                 MenuAction('Today', call("NARApp.showTab('today')")),
                 MenuAction('Runs', call("NARApp.showTab('runs')")),
                 MenuAction('Trends', call("NARApp.showTab('trends')")),
+                MenuAction('Progress', call("NARApp.showTab('progress')")),
                 MenuAction('Race', call("NARApp.showTab('race')")),
                 MenuAction('Details', call("NARApp.showTab('details')")),
                 MenuSeparator(),

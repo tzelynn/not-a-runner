@@ -42,7 +42,15 @@ def test_every_element_the_script_reaches_for_exists_in_the_page():
 def test_every_tab_has_a_panel_to_show():
     tabs = TAB_NAMES.findall(PAGE)
     present = set(PAGE_IDS.findall(PAGE))
-    assert set(tabs) == {'today', 'runs', 'trends', 'race', 'details', 'settings'}
+    assert set(tabs) == {
+        'today',
+        'runs',
+        'trends',
+        'progress',
+        'race',
+        'details',
+        'settings',
+    }
     for tab in tabs:
         assert f'panel-{tab}' in present, tab
 

@@ -37,7 +37,7 @@ from .insights import CRITICAL, GOOD, NEUTRAL, WARNING
 
 #: Bumped whenever the payload's shape changes, so a file written by an older
 #: build is detected and rebuilt rather than mis-rendered.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 #: Technical labels that never appear in main-screen text. The idea is said in
 #: words there; the name lives in the hover gloss and in Details.
@@ -1091,6 +1091,462 @@ def _caveats(results: dict) -> list[str]:
     return out
 
 
+# --- progress -----------------------------------------------------------------
+
+_CONDITION_NAMES = {
+    'log_elapsed': 'Time into the run',
+    'km_before': 'Distance already run',
+    'rhr_dev': 'Morning resting heart rate',
+    'hrv_dev': 'Overnight heart-rate variability',
+    'sleep_dev': 'Sleep the night before',
+    'stress_dev': 'Stress the day before',
+    'temp_c': 'Temperature (watch sensor)',
+    'days_since': 'Days since your last run',
+    'freshness': 'A bigger week than usual',
+}
+
+# How each kept condition's effect is read: a step in its own units, and the
+# words for that step. ``log_elapsed`` is a doubling of time into the run.
+_CONDITION_STEPS = {
+    'log_elapsed': (math.log(2.0), 'from 20 to 40 minutes in'),
+    'km_before': (5.0, 'per 5 km already run'),
+    'rhr_dev': (5.0, 'when resting heart rate is 5 bpm above your usual'),
+    'hrv_dev': (10.0, 'when heart-rate variability is 10 ms above your usual'),
+    'sleep_dev': (1.0, 'per extra hour of sleep'),
+    'stress_dev': (10.0, 'per 10 points of stress above your usual'),
+    'temp_c': (1.0, 'per °C warmer'),
+    'days_since': (1.0, 'per extra day since your last run'),
+    'freshness': (10.0, 'in a week 10 km bigger than usual'),
+}
+
+# What the reference sentence calls each condition's usual value.
+_CONDITION_USUAL = {
+    'km_before': 'distance already run',
+    'rhr_dev': 'resting heart rate',
+    'hrv_dev': 'heart-rate variability',
+    'sleep_dev': 'sleep',
+    'stress_dev': 'stress',
+    'temp_c': 'temperature',
+    'days_since': 'rest between runs',
+    'freshness': 'weekly distance',
+}
+
+_BEST_NAMES = {
+    1000.0: '1 km',
+    5000.0: '5 km',
+    10000.0: '10 km',
+    21097.5: 'Half marathon',
+}
+
+_FORM = {
+    'cadence_spm': ('Cadence', 'cadence', 'steps/min', 0, 1.0),
+    'stride_cm': ('Stride length', 'stride_length', 'cm', 0, 1.0),
+    'gct_ms': ('Ground contact', 'ground_contact', 'ms', 0, 1.0),
+    # named _mm by the export, but Garmin reports it in centimetres (~8-9)
+    'vo_mm': ('Vertical oscillation', 'vertical_oscillation', 'cm', 1, 1.0),
+}
+
+# name, term, unit, digits, direction
+_OTHERS = {
+    'weekly_km': ('Weekly distance', 'training_volume', ' km', 1, 'neither'),
+    'runs_per_week': ('Runs per week', 'training_volume', '', 1, 'neither'),
+    'longest_km': ('Longest run', 'training_volume', ' km', 1, 'neither'),
+    'long_run_decoupling': (
+        'Heart-rate drift on long runs',
+        'decoupling',
+        '%',
+        1,
+        'lower',
+    ),
+    'perf_index': ('Fitness score', 'perf_index', '', 2, 'higher'),
+    'garmin_vo2max': ('Garmin VO2max', 'garmin_vo2max', '', 0, 'higher'),
+}
+
+
+def _window_name(window) -> str:
+    return 'the last 8 weeks' if window.months == 0 else f'{window.months} months ago'
+
+
+def _range_label(window) -> str:
+    start, end = window.start, window.end
+    head = f'{start.day} {start:%b}' + (
+        '' if start.year == end.year else f' {start.year}'
+    )
+    return f'{head} – {end.day} {end:%b} {end.year}'
+
+
+def _bpm(value) -> str:
+    return fmt.MISSING if _num(value) is None else f'{round(value):.0f} bpm'
+
+
+def _signed_bpm(value) -> str:
+    return fmt.fmt_signed(value, 1, ' bpm')
+
+
+def _heart_summary(change, then_name: str) -> tuple[str, str]:
+    """Tier and sentence for one lookback's heart-rate change."""
+    if change is None:
+        return (
+            NEUTRAL,
+            f'No pace was run often enough both now and {then_name} to compare.',
+        )
+    size = abs(change['value'])
+    if change['hi'] < 0:
+        return (
+            GOOD,
+            f'At the same paces your heart rate is {size:.0f} bpm lower '
+            f'than {then_name}.',
+        )
+    if change['lo'] > 0:
+        return (
+            WARNING,
+            f'At the same paces your heart rate is {size:.0f} bpm higher '
+            f'than {then_name}.',
+        )
+    return (
+        NEUTRAL,
+        f'No clear change in your heart rate at the same paces since {then_name}.',
+    )
+
+
+def _condition(cond) -> dict:
+    out = {
+        'key': cond.key,
+        'name': _CONDITION_NAMES[cond.key],
+        'verdict': cond.verdict,
+        'effect_bpm': None,
+        'effect_label': None,
+    }
+    if cond.verdict == 'kept':
+        step, words = _CONDITION_STEPS[cond.key]
+        effect = cond.beta * step
+        out['effect_bpm'] = _round(effect, 1)
+        out['effect_label'] = f'{fmt.fmt_signed(effect, 1, " bpm")} {words}'
+        out['text'] = 'Adjusted for.'
+    elif cond.verdict == 'no effect':
+        out['text'] = 'Tested: no measurable effect on your runs.'
+    else:
+        out['text'] = 'Not enough data to test.'
+    return out
+
+
+def _reference_sentence(model) -> str:
+    kept = {c.key: c for c in model.kept()}
+    if not kept:
+        return (
+            'Nothing measurably moved your heart rate beyond pace, so minutes '
+            'are compared as run.'
+        )
+    bits = []
+    if 'log_elapsed' in kept:
+        minutes = math.exp(kept['log_elapsed'].median)
+        bits.append(f'{minutes:.0f} minutes into a run')
+    usual = [_CONDITION_USUAL[k] for k in kept if k in _CONDITION_USUAL]
+    if usual:
+        joined = (
+            usual[0] if len(usual) == 1 else ', '.join(usual[:-1]) + ' and ' + usual[-1]
+        )
+        bits.append(f'on a day with your usual {joined}')
+    return 'Every minute is compared as if run ' + ', '.join(bits) + '.'
+
+
+def _band_rows(bands, windows, cfg, label_fn) -> list[dict]:
+    rows = []
+    for band in bands:
+        lo = band['band_s']
+        per = {}
+        for w in windows:
+            cell = band['windows'].get(w.key)
+            per[w.key] = (
+                None
+                if cell is None
+                else {
+                    'value': _round(cell['value'], 2),
+                    'lo': _round(cell['lo'], 2),
+                    'hi': _round(cell['hi'], 2),
+                    'label': label_fn(cell['value']),
+                    'minutes': cell['minutes'],
+                    'runs': cell['runs'],
+                }
+            )
+        rows.append(
+            {
+                'band_s': lo,
+                'centre_s': lo + cfg.progress_band_s / 2.0,
+                'label': fmt.fmt_pace_range(lo, lo + cfg.progress_band_s),
+                'windows': per,
+            }
+        )
+    return rows
+
+
+def _progress_heart(prog, cfg, terms) -> dict:
+    terms.ref('hr_at_pace')
+    caveat = (
+        'Steady, flat minutes after the first ten of each run. Ranges are where '
+        'the figure lands 9 times in 10 when whole runs are resampled. '
+        'Temperature is the watch’s own sensor, warmed by your wrist; the export '
+        'has no air temperature or humidity.'
+    )
+    model = prog.model
+    out = {
+        'unavailable_reason': prog.heart_reason,
+        'confidence': 'modelled',
+        'caveat': caveat,
+        'bands': [],
+        'changes': {},
+        'conditions': [_condition(c) for c in model.conditions] if model else [],
+        'reference': _reference_sentence(model) if model else None,
+        'fit_label': (
+            f'Fitted on {model.n_minutes:,} steady minutes from {model.n_runs} runs. '
+            f'Accounting for these cut the error on runs the fit had not seen from '
+            f'{model.base_rmse_bpm:.1f} to {model.rmse_bpm:.1f} bpm.'
+        )
+        if model
+        else None,
+    }
+    heart = prog.heart
+    for w in prog.windows[1:]:
+        change = heart['changes'].get(w.key) if heart else None
+        tier, summary = _heart_summary(change, _window_name(w))
+        out['changes'][w.key] = {
+            'value': _round(change['value'], 1) if change else None,
+            'lo': _round(change['lo'], 1) if change else None,
+            'hi': _round(change['hi'], 1) if change else None,
+            'label': _signed_bpm(change['value']) if change else fmt.MISSING,
+            'range_label': (
+                f'{_signed_bpm(change["lo"])} to {_signed_bpm(change["hi"])}'
+                if change
+                else fmt.MISSING
+            ),
+            'bands': change['bands'] if change else 0,
+            'tier': tier,
+            'summary': summary,
+        }
+    if heart:
+        out['bands'] = _band_rows(heart['bands'], prog.windows, cfg, _bpm)
+    return out
+
+
+def _form_summary(changes: dict, then_name: str) -> str:
+    cad = changes.get('cadence_spm')
+    stride = changes.get('stride_cm')
+    if cad is None:
+        return f'Not enough matched paces to compare your form with {then_name}.'
+    steps = cad['value']
+    if abs(steps) < 1.0:
+        return f'Your cadence at matched paces is about the same as {then_name}.'
+    more = 'more' if steps > 0 else 'fewer'
+    count = round(abs(steps))
+    noun = 'step' if count == 1 else 'steps'
+    text = f'At matched paces you take {count} {more} {noun} a minute than {then_name}'
+    if stride is not None and abs(stride['value']) >= 0.5:
+        longer = 'longer' if stride['value'] > 0 else 'shorter'
+        text += f', so each stride is {abs(stride["value"]):.0f} cm {longer}'
+    return text + '.'
+
+
+def _progress_form(prog, cfg, terms) -> dict:
+    out = {'metrics': [], 'changes': {}, 'speed_up': {}, 'unavailable_reason': None}
+    form = prog.form or {}
+    if not form:
+        out['unavailable_reason'] = 'No cadence in the steady minutes of your runs.'
+    for key, (name, term, unit, digits, scale) in _FORM.items():
+        block = form.get(key)
+        if block is None:
+            continue
+        terms.ref(term)
+
+        def label(v, unit=unit, digits=digits, scale=scale):
+            return fmt.MISSING if _num(v) is None else f'{v * scale:.{digits}f} {unit}'
+
+        bands = _band_rows(block['bands'], prog.windows, cfg, label)
+        for row in bands:
+            for cell in row['windows'].values():
+                if cell is not None and scale != 1.0:
+                    for k in ('value', 'lo', 'hi'):
+                        cell[k] = _round(cell[k] * scale, 2)
+        changes = {}
+        for w in prog.windows[1:]:
+            c = block['changes'].get(w.key)
+            changes[w.key] = (
+                None
+                if c is None
+                else {
+                    'value': _round(c['value'] * scale, 2),
+                    'label': fmt.fmt_signed(
+                    round(c['value'] * scale, digits) + 0.0, digits, f' {unit}'
+                ),
+                }
+            )
+        out['metrics'].append(
+            {
+                'key': key,
+                'name': name,
+                'term': term,
+                'unit': unit,
+                'bands': bands,
+                'changes': changes,
+            }
+        )
+    for w in prog.windows[1:]:
+        per = {}
+        for key in ('cadence_spm', 'stride_cm'):
+            block = form.get(key)
+            c = block['changes'].get(w.key) if block else None
+            per[key] = c
+        out['changes'][w.key] = {
+            'tier': NEUTRAL,
+            'summary': _form_summary(per, _window_name(w)),
+        }
+    for w in prog.windows:
+        share = prog.speed_up.get(w.key)
+        out['speed_up'][w.key] = (
+            None
+            if share is None
+            else {
+                'value': _round(share, 2),
+                'label': (
+                    f'{share * 100:.0f}% from longer strides, '
+                    f'{(1 - share) * 100:.0f}% from quicker steps'
+                ),
+            }
+        )
+    return out
+
+
+def _progress_bests(prog, terms) -> dict:
+    terms.ref('best_effort')
+    rows = []
+    for metres, per in prog.bests.items():
+        cells = {}
+        for w in prog.windows:
+            best = per.get(w.key)
+            cells[w.key] = (
+                None
+                if best is None
+                else {
+                    'time_s': _round(best['time_s'], 0),
+                    'label': fmt.fmt_duration(best['time_s']),
+                    'pace': _pace(best['time_s'] / (metres / 1000.0)),
+                    'date': _date(best['start_time_local']),
+                    'date_label': _date_label(best['start_time_local']),
+                    'activity_id': best['activity_id'],
+                    'maximal': best['maximal'],
+                    'note': None
+                    if best['maximal'] is not False
+                    else 'not an all-out effort',
+                }
+            )
+        now = cells.get('now')
+        changes = {}
+        for w in prog.windows[1:]:
+            then = cells.get(w.key)
+            if now is None or then is None:
+                changes[w.key] = None
+                continue
+            diff = now['time_s'] - then['time_s']
+            if diff < 0:
+                tier, note = GOOD, 'faster'
+            elif now['maximal'] is False:
+                tier, note = NEUTRAL, 'slower, but nothing recent was all-out'
+            elif diff > 0:
+                tier, note = WARNING, 'slower'
+            else:
+                tier, note = NEUTRAL, 'the same'
+            changes[w.key] = {
+                'value': _round(diff, 0),
+                'label': fmt.fmt_signed_duration(diff),
+                'tier': tier,
+                'note': note,
+            }
+        rows.append(
+            {
+                'key': str(int(metres)),
+                'label': _BEST_NAMES.get(metres, f'{metres / 1000:g} km'),
+                'windows': cells,
+                'changes': changes,
+            }
+        )
+    return {'rows': rows}
+
+
+def _progress_others(prog, cfg, terms) -> dict:
+    rows = []
+    for key, (name, term, unit, digits, direction) in _OTHERS.items():
+        terms.ref(term)
+        per = prog.others.get(key, {})
+        cells = {
+            w.key: None
+            if per.get(w.key) is None
+            else {
+                'value': _round(per[w.key], 3),
+                'label': f'{per[w.key]:.{digits}f}{unit}',
+            }
+            for w in prog.windows
+        }
+        now = per.get('now')
+        changes = {}
+        for w in prog.windows[1:]:
+            then = per.get(w.key)
+            if now is None or then is None:
+                changes[w.key] = None
+                continue
+            diff = now - then
+            base = abs(then)
+            small = (
+                base == 0 or abs(diff) / base * 100.0 < cfg.progress_change_floor_pct
+            )
+            if small or direction == 'neither':
+                tier = NEUTRAL
+            elif (diff > 0) == (direction == 'higher'):
+                tier = GOOD
+            else:
+                tier = WARNING
+            # a percentage moves in points, not in percent of itself
+            suffix = ' pts' if unit == '%' else unit
+            changes[w.key] = {
+                'value': _round(diff, 3),
+                'label': 'about the same'
+                if small
+                else fmt.fmt_signed(diff, digits, suffix),
+                'tier': tier,
+            }
+        rows.append(
+            {
+                'key': key,
+                'name': name,
+                'term': term,
+                'windows': cells,
+                'changes': changes,
+            }
+        )
+    return {'rows': rows}
+
+
+def _progress(results: dict, cfg: AnalysisConfig, terms: _Terms) -> dict | None:
+    prog = results.get('progress')
+    if prog is None:
+        return None
+    return {
+        'windows': [
+            {
+                'key': w.key,
+                'name': _window_name(w),
+                'label': 'Last 8 weeks' if w.months == 0 else f'{w.months} months ago',
+                'range_label': _range_label(w),
+                'runs': prog.runs.get(w.key, 0),
+            }
+            for w in prog.windows
+        ],
+        'default': prog.windows[1].key if len(prog.windows) > 1 else None,
+        'heart': _progress_heart(prog, cfg, terms),
+        'form': _progress_form(prog, cfg, terms),
+        'bests': _progress_bests(prog, terms),
+        'others': _progress_others(prog, cfg, terms),
+    }
+
+
 def _today(results: dict) -> dt.date:
     today = results.get('today')
     if isinstance(today, dt.date):
@@ -1146,6 +1602,7 @@ def build_dashboard(results: dict, cfg: AnalysisConfig = DEFAULTS) -> dict:
             'recovery_reading': _recovery_reading(results, cfg),
             'zones': _zones(results, recent, terms),
         },
+        'progress': _progress(results, cfg, terms),
         'stand': _stand(results, cfg, terms),
         'details': _details(results, terms),
         'caveats': _caveats(results),

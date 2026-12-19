@@ -52,6 +52,7 @@ const panels = {
   today: $('panel-today'),
   runs: $('panel-runs'),
   trends: $('panel-trends'),
+  progress: $('panel-progress'),
   race: $('panel-race'),
   details: $('panel-details'),
 };

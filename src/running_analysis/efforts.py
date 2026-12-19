@@ -74,6 +74,50 @@ def _best_window(
     return int(starts[best]), int(ends[best])
 
 
+def fastest_over_distance(stream: pd.DataFrame, metres: float) -> dict | None:
+    """The quickest stretch of one stream covering ``metres``.
+
+    For every start sample, the first sample at or past ``metres`` further on
+    is found and the crossing is interpolated, so the time is for exactly the
+    distance rather than for whatever sample happened to land past it.
+
+    Args:
+        stream: One activity stream with ``elapsed_s`` and ``distance_m``.
+        metres: The distance.
+
+    Returns:
+        ``{'time_s', 'avg_hr'}`` (``avg_hr`` ``None`` without heart rate), or
+        ``None`` when the stream is shorter than ``metres``.
+    """
+    arrays = _usable(stream)
+    if arrays is None:
+        return None
+    elapsed, distance, hr = arrays
+    distance = np.maximum.accumulate(distance)
+    ends = np.searchsorted(distance, distance + metres, side='left')
+    valid = (ends < len(distance)) & (ends > 0)
+    if not valid.any():
+        return None
+    starts = np.flatnonzero(valid)
+    ends = ends[valid]
+    before = ends - 1
+    span = distance[ends] - distance[before]
+    with np.errstate(divide='ignore', invalid='ignore'):
+        frac = np.where(
+            span > 0, (distance[starts] + metres - distance[before]) / span, 1.0
+        )
+    crossing = elapsed[before] + frac * (elapsed[ends] - elapsed[before])
+    times = crossing - elapsed[starts]
+    times = np.where(times > 0, times, np.inf)
+    best = int(np.argmin(times))
+    if not np.isfinite(times[best]):
+        return None
+    return {
+        'time_s': float(times[best]),
+        'avg_hr': _mean_hr(hr, int(starts[best]), int(ends[best])),
+    }
+
+
 def _usable(
     stream: pd.DataFrame,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None] | None:
