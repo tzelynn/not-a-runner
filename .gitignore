@@ -14,3 +14,6 @@ dist/
 .ruff_cache/
 build/
 .DS_Store
+
+# Personal launcher (real race dates, age)
+run.sh

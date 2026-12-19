@@ -89,9 +89,15 @@ def fmt_num(value: float | None, digits: int = 1) -> str:
 
 
 def fmt_signed(value: float | None, digits: int = 1, suffix: str = '') -> str:
-    """Format a number with an explicit sign, for deltas."""
+    """Format a number with an explicit sign, for deltas.
+
+    A value that rounds to zero has no direction, so it prints as ``0`` with
+    no sign rather than ``-0`` or ``+0``.
+    """
     if _is_missing(value):
         return MISSING
+    if round(value, digits) == 0:
+        return f'{0.0:.{digits}f}{suffix}'
     return f'{value:+.{digits}f}{suffix}'
 
 
@@ -106,9 +112,14 @@ def fmt_signed_duration(seconds: float | None) -> str:
 
 
 def fmt_pct(value: float | None, digits: int = 0) -> str:
-    """Format an already-percentage value with a ``%`` suffix."""
+    """Format an already-percentage value with a ``%`` suffix.
+
+    A value that rounds to zero prints as ``0%`` rather than ``-0%``.
+    """
     if _is_missing(value):
         return MISSING
+    if round(value, digits) == 0:
+        value = 0.0
     return f'{value:.{digits}f}%'
 
 

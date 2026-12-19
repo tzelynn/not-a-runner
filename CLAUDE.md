@@ -70,7 +70,7 @@ Dependencies live in a local virtualenv at `.venv/` (not global — PEP 668).
 .venv/bin/python -m garmin_export pull    # run the export
 .venv/bin/python -m running_analysis analyze  # run the analysis
 .venv/bin/python -m running_analysis race \
-    --race-date 2026-12-13 --race-distance half --goal-time 1:35:00
+    --race-date 2027-04-11 --race-distance half --goal-time 1:45:00
 .venv/bin/python -m runner_app            # open the app in its window
 .venv/bin/python -m runner_app --browser  # the same page in a browser tab
 ```
