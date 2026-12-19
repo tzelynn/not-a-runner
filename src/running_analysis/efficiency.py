@@ -10,7 +10,22 @@ from .gap import gap_pace
 def efficiency_factor(stream: pd.DataFrame, cfg: AnalysisConfig = DEFAULTS) -> float | None:
     if "hr" not in stream:
         return None
-    gp = gap_pace(stream, cfg)
+    return efficiency_factor_from_gap(stream, gap_pace(stream, cfg))
+
+
+def efficiency_factor_from_gap(stream: pd.DataFrame, gap_s_per_km: float | None) -> float | None:
+    """`efficiency_factor` for a stream whose grade-adjusted pace is already known.
+
+    Args:
+        stream: The activity stream (supplies ``hr``).
+        gap_s_per_km: Its grade-adjusted pace in seconds per km, or ``None``.
+
+    Returns:
+        Flat-equivalent metres per minute per beat, or ``None``.
+    """
+    if "hr" not in stream:
+        return None
+    gp = gap_s_per_km
     avg_hr = stream["hr"].astype(float).mean()
     if gp is None or gp <= 0 or not avg_hr or avg_hr <= 0:
         return None

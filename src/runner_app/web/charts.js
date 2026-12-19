@@ -650,6 +650,105 @@
     return svg;
   }
 
+  // --- dumbbell -------------------------------------------------------------
+
+  /**
+   * One row per category, a dot for each of two periods joined by a line.
+   * opts.rows: [{label, from: {value, label, hollow, note}, to: {...},
+   *              change: {label, tier}}]; opts.fromLabel / opts.toLabel name the
+   * periods; opts.fromColour / opts.toColour colour them; opts.invert puts the
+   * smallest value on the right (a pace axis, where right is faster);
+   * opts.clock uses minute ticks. A hollow dot is a figure with a caveat (an
+   * effort that was not all-out); a row with only one period draws one dot.
+   */
+  function dumbbell(container, opts) {
+    const rows = opts.rows || [];
+    const vals = rows.flatMap((r) => [r.from && r.from.value, r.to && r.to.value]).filter(finite);
+    if (!vals.length) return empty(container, opts.empty);
+    const rowH = 38;
+    const height = PAD.top + rows.length * rowH + PAD.bottom;
+    const { svg, width } = frame(container, height, opts);
+    const left = Math.min(90, width * 0.18);
+    const right = width - Math.min(150, width * 0.24);
+    const ext = extent(vals);
+    const x = opts.invert ? scale(ext[1], ext[0], left, right) : scale(ext[0], ext[1], left, right);
+    for (const t of (opts.clock ? clockTicks : niceTicks)(ext[0], ext[1], 5)) {
+      svg.appendChild(svgEl('line', { x1: x(t), x2: x(t), y1: PAD.top, y2: height - PAD.bottom, class: 'ch-grid' }));
+      text(svg, x(t), height - 8, (opts.xFmt || String)(t));
+    }
+    const fromColour = opts.fromColour || 'var(--series-2)';
+    const toColour = opts.toColour || 'var(--series-1)';
+    rows.forEach((r, i) => {
+      const cy = PAD.top + rowH * (i + 0.5);
+      text(svg, left - 12, cy + 4, r.label, 'ch-label', 'end');
+      const a = r.from && finite(r.from.value) ? r.from : null;
+      const b = r.to && finite(r.to.value) ? r.to : null;
+      if (!a && !b) {
+        text(svg, left, cy + 4, opts.emptyRow || 'not run in either period', 'ch-muted', 'start');
+        return;
+      }
+      if (a && b) {
+        const tier = (r.change && r.change.tier) || 'neutral';
+        svg.appendChild(svgEl('line', { x1: x(a.value), x2: x(b.value), y1: cy, y2: cy, class: `ch-db-link tier-${tier}` }));
+      }
+      const tipRows = [
+        [opts.fromLabel || 'then', a ? a.label : '—', fromColour],
+        [opts.toLabel || 'now', b ? b.label : '—', toColour],
+      ];
+      if (r.change && r.change.label) tipRows.push(['change', r.change.label, null]);
+      for (const n of [a && a.note, b && b.note]) if (n) tipRows.push([n, '', null]);
+      for (const [p, colour] of [[a, fromColour], [b, toColour]]) {
+        if (!p) continue;
+        const dot = svgEl('circle', { cx: x(p.value), cy, r: 6.5, class: p.hollow ? 'ch-db-dot hollow' : 'ch-db-dot' },
+          p.hollow ? { stroke: colour } : { fill: colour });
+        dot.addEventListener('pointermove', (event) => showTip(event, r.label, tipRows));
+        dot.addEventListener('pointerleave', hideTip);
+        svg.appendChild(dot);
+      }
+      if (r.change && r.change.label) {
+        text(svg, right + 18, cy + 4, r.change.label, `ch-db-change tier-${r.change.tier || 'neutral'}`, 'start');
+      }
+    });
+    return svg;
+  }
+
+  // --- mini columns -----------------------------------------------------------
+
+  /**
+   * A small zero-based column chart for a stat tile.
+   * opts.bars: [{label, value, valueLabel, colour, faded, title}].
+   */
+  function miniColumns(container, opts) {
+    const bars = opts.bars || [];
+    const vals = bars.map((b) => b.value).filter(finite);
+    if (!vals.length) return empty(container, opts.empty);
+    const height = opts.height || 96;
+    const { svg, width } = frame(container, height, opts);
+    const top = 16;
+    const bottom = height - 18;
+    const hi = Math.max(...vals.map(Math.abs)) || 1;
+    const y = scale(0, hi, bottom, top);
+    const slot = width / bars.length;
+    const w = Math.min(34, slot * 0.62);
+    svg.appendChild(svgEl('line', { x1: 0, x2: width, y1: bottom, y2: bottom, class: 'ch-axis' }));
+    bars.forEach((b, i) => {
+      const cx = slot * (i + 0.5);
+      text(svg, cx, height - 4, b.label, 'ch-tick');
+      if (!finite(b.value)) {
+        text(svg, cx, bottom - 4, '—', 'ch-muted');
+        return;
+      }
+      const py = y(Math.max(0, b.value));
+      const rect = svgEl('rect', { x: cx - w / 2, y: py, width: w, height: Math.max(1, bottom - py), rx: 3, class: b.faded ? 'ch-mini faded' : 'ch-mini' },
+        { fill: b.colour || 'var(--series-1)' });
+      rect.addEventListener('pointermove', (event) => showTip(event, b.title || b.label, [['', b.valueLabel || '', b.colour || null]]));
+      rect.addEventListener('pointerleave', hideTip);
+      svg.appendChild(rect);
+      text(svg, cx, py - 4, b.valueLabel || '', b.faded ? 'ch-mini-value faded' : 'ch-mini-value');
+    });
+    return svg;
+  }
+
   // --- percentile strip -----------------------------------------------------
 
   /**
@@ -786,6 +885,6 @@
 
   root.Charts = {
     niceTicks, timeTicks, parseDate, fmtDay, fmtDateLong, lineChart, stackedColumns, zoneBar,
-    waterfall, dotWhisker, percentileStrip, paceRuler, timeline, showTip, hideTip, resetGroup,
+    waterfall, dotWhisker, dumbbell, miniColumns, percentileStrip, paceRuler, timeline, showTip, hideTip, resetGroup,
   };
 })(window);

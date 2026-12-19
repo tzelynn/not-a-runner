@@ -130,6 +130,8 @@ def run_detail_table(
                     stream, profile.hr_max, profile.hr_rest, cfg
                 )
             zone_s = hr_zone_seconds(stream, profile.hr_zones)
+            # one grade-adjusted pace per run: the row, the index and EF share it
+            gap = gap_pace(stream, cfg)
             row = {
                 'activity_id': aid,
                 'start_time_local': activity.get('start_time_local'),
@@ -137,17 +139,17 @@ def run_detail_table(
                 'distance_m': distance_m,
                 'duration_s': duration_s,
                 'avg_pace_s_per_km': _avg_pace(activity, distance_m, duration_s),
-                'gap_pace_s_per_km': gap_pace(stream, cfg),
+                'gap_pace_s_per_km': gap,
                 'avg_hr': _float_or_none(activity.get('avg_hr')),
                 'max_hr': _float_or_none(activity.get('max_hr')),
                 'avg_cadence': _float_or_none(activity.get('avg_cadence')),
                 'temperature_c': _float_or_none(activity.get('temperature_c')),
                 'elevation_gain_m': _float_or_none(activity.get('elevation_gain_m')),
-                'perf_index': performance.performance_index(
-                    activity, stream, profile, cfg
+                'perf_index': performance.performance_index_from_gap(
+                    activity, gap, profile, cfg
                 ),
                 'trimp': trimp,
-                'ef': efficiency.efficiency_factor(stream, cfg),
+                'ef': efficiency.efficiency_factor_from_gap(stream, gap),
                 'decoupling_pct': efficiency.decoupling_pct(stream, cfg),
                 'hr_drift_pct': efficiency.hr_drift(stream, cfg),
                 'pacing': trends.pacing_strategy(stream),

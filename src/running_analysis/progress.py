@@ -209,6 +209,73 @@ def _column(stream: pd.DataFrame, name: str) -> np.ndarray:
     return pd.to_numeric(stream[name], errors='coerce').to_numpy(dtype=float)
 
 
+def _slice_stats(slices: np.ndarray, cols: dict[str, np.ndarray]) -> pd.DataFrame:
+    """Per-slice aggregates of one stream, NaN-skipping like a pandas groupby.
+
+    This is the hot loop of the Progress tab (one call per run, every sync), so
+    it reduces contiguous runs of a stably sorted key with ``reduceat`` rather
+    than building a ``groupby`` per run. Missing values are skipped exactly as
+    pandas skips them: ``first``/``last`` are the first and last *valid* value,
+    ``mean`` ignores NaN and ``std`` is the NaN-skipping sample deviation.
+    """
+    order = np.argsort(slices, kind='stable')
+    key = slices[order]
+    cols = {k: v[order] for k, v in cols.items()}
+    keys, starts = np.unique(key, return_index=True)
+    n = len(key)
+    counts = np.diff(np.append(starts, n))
+
+    def mean(x):
+        ok = ~np.isnan(x)
+        total = np.add.reduceat(np.where(ok, x, 0.0), starts)
+        k = np.add.reduceat(ok.astype(float), starts)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            return np.where(k > 0, total / k, np.nan), k
+
+    def std(x):
+        m, k = mean(x)
+        ok = ~np.isnan(x)
+        dev = np.where(ok, x - np.repeat(m, counts), 0.0)
+        ss = np.add.reduceat(dev * dev, starts)
+        with np.errstate(divide='ignore', invalid='ignore'):
+            return np.where(k > 1, np.sqrt(ss / (k - 1)), np.nan)
+
+    def edge(x, last):
+        pos = np.arange(n, dtype=float)
+        ok = ~np.isnan(x)
+        if last:
+            idx = np.maximum.reduceat(np.where(ok, pos, -1.0), starts)
+            hit = idx >= 0
+        else:
+            idx = np.minimum.reduceat(np.where(ok, pos, np.inf), starts)
+            hit = np.isfinite(idx)
+        res = np.full(len(starts), np.nan)
+        res[hit] = x[idx[hit].astype(int)]
+        return res
+
+    t = cols['t']
+    t0 = np.minimum.reduceat(t, starts)
+    t1 = np.maximum.reduceat(t, starts)
+    return pd.DataFrame(
+        {
+            'elapsed_s': t0,
+            'n': counts,
+            'span_s': t1 - t0,
+            'dist0': np.fmin.reduceat(cols['dist'], starts),
+            'dist1': np.fmax.reduceat(cols['dist'], starts),
+            'alt0': edge(cols['alt'], last=False),
+            'alt1': edge(cols['alt'], last=True),
+            'speed_mean': mean(cols['speed'])[0],
+            'speed_sd': std(cols['speed']),
+            'hr': mean(cols['hr'])[0],
+            'cadence_spm': mean(cols['cad'])[0],
+            'gct_ms': mean(cols['gct'])[0],
+            'vo_mm': mean(cols['vo'])[0],
+        },
+        index=pd.Index(keys, name='slice'),
+    )
+
+
 def stream_minutes(
     stream: pd.DataFrame, cfg: AnalysisConfig = DEFAULTS
 ) -> pd.DataFrame:
@@ -241,42 +308,22 @@ def stream_minutes(
         # no device speed: read it off the distance trace instead
         with np.errstate(divide='ignore', invalid='ignore'):
             speed = np.gradient(dist, t) if len(t) > 1 else speed
-    frame = pd.DataFrame(
-        {
-            'slice': np.floor(t / cfg.progress_minute_s),
-            't': t,
-            'dist': dist,
-            'alt': alt,
-            'speed': speed,
-            'hr': _column(stream, 'hr'),
-            # the stream counts one foot; the summary and the literature count both
-            'cad': _column(stream, 'cadence') * 2.0,
-            'gct': _column(stream, 'ground_contact_ms'),
-            'vo': _column(stream, 'vertical_oscillation_mm'),
-        }
-    )
-    frame = frame[np.isfinite(frame['t']) & np.isfinite(frame['slice'])]
-    frame = frame[frame['t'] >= cfg.progress_skip_s]
-    if frame.empty:
+    cols = {
+        't': t,
+        'dist': dist,
+        'alt': alt,
+        'speed': speed,
+        'hr': _column(stream, 'hr'),
+        # the stream counts one foot; the summary and the literature count both
+        'cad': _column(stream, 'cadence') * 2.0,
+        'gct': _column(stream, 'ground_contact_ms'),
+        'vo': _column(stream, 'vertical_oscillation_mm'),
+    }
+    slices = np.floor(t / cfg.progress_minute_s)
+    rows = np.isfinite(t) & np.isfinite(slices) & (t >= cfg.progress_skip_s)
+    if not rows.any():
         return pd.DataFrame(columns=columns)
-    g = frame.groupby('slice')
-    out = pd.DataFrame(
-        {
-            'elapsed_s': g['t'].min(),
-            'n': g['t'].size(),
-            'span_s': g['t'].max() - g['t'].min(),
-            'dist0': g['dist'].min(),
-            'dist1': g['dist'].max(),
-            'alt0': g['alt'].first(),
-            'alt1': g['alt'].last(),
-            'speed_mean': g['speed'].mean(),
-            'speed_sd': g['speed'].std(),
-            'hr': g['hr'].mean(),
-            'cadence_spm': g['cad'].mean(),
-            'gct_ms': g['gct'].mean(),
-            'vo_mm': g['vo'].mean(),
-        }
-    )
+    out = _slice_stats(slices[rows], {k: v[rows] for k, v in cols.items()})
     covered = out['dist1'] - out['dist0']
     with np.errstate(divide='ignore', invalid='ignore'):
         speed = covered / out['span_s']
