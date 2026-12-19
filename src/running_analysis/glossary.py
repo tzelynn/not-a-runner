@@ -1074,6 +1074,206 @@ TERMS: dict[str, Term] = dict(
                 source='See each comparison’s own cited reference study.',
             )
         ),
+
+        _t(
+            Term(
+                key='hr_at_pace',
+                name='Heart rate at pace',
+                unit='bpm',
+                short=(
+                    'Heart rate on steady, flat minutes at a given pace, moved to '
+                    'your usual conditions. Lower means fitter.'
+                ),
+                definition=(
+                    'Each steady, flat minute after the first ten of a run, '
+                    'grouped by pace. Time into the run, a raised morning heart '
+                    'rate, a heavy week and the other conditions that measurably '
+                    'move your heart rate are fitted and taken out, so two '
+                    'periods are compared as if run on the same kind of day. '
+                    'Only conditions that predicted heart rate in runs the fit '
+                    'had not seen are adjusted for.'
+                ),
+                direction='lower',
+                improve=(
+                    'It falls as aerobic fitness rises — blood volume and the '
+                    'heart’s stroke volume grow with consistent easy volume — so '
+                    'it answers to weeks of steady running, not to any one '
+                    'session. A fatigued block can raise or lower it for a while.'
+                ),
+                improve_source='Seiler 2010, Int J Sports Physiol Perform 5(3):276-91.',
+                reference=None,
+                source='This report; see the progress design spec (2026-12-19).',
+            )
+        ),
+        _t(
+            Term(
+                key='cadence',
+                name='Cadence',
+                unit='steps/min',
+                short='Steps per minute, both feet counted.',
+                definition=(
+                    'How many steps you take each minute. At a fixed pace it is '
+                    'tied to stride length — pace is stride times cadence — so '
+                    'a higher cadence at the same pace means a shorter stride.'
+                ),
+                direction='neither',
+                improve=(
+                    'There is no ideal number. Raising step rate 5-10% at the '
+                    'same pace reduces the load on the hip and knee, which can '
+                    'help an injury-prone runner, but it is not a fitness gain.'
+                ),
+                improve_source=(
+                    'Heiderscheit et al. 2011, Med Sci Sports Exerc 43(2):296-302.'
+                ),
+                reference=None,
+                source='Heiderscheit et al. 2011, Med Sci Sports Exerc 43(2):296-302.',
+            )
+        ),
+        _t(
+            Term(
+                key='stride_length',
+                name='Stride length',
+                unit='cm',
+                short='Distance covered per step: speed divided by cadence.',
+                definition=(
+                    'How far each step carries you, worked out from speed and '
+                    'cadence (the same way the watch does). It grows as you run '
+                    'faster, and how much of a speed-up comes from it rather '
+                    'than from quicker steps is shown alongside.'
+                ),
+                direction='neither',
+                improve=(
+                    'Not something to chase directly: overstriding raises braking '
+                    'forces. It lengthens on its own as strength and speed '
+                    'improve.'
+                ),
+                improve_source=(
+                    'Heiderscheit et al. 2011, Med Sci Sports Exerc 43(2):296-302.'
+                ),
+                reference=None,
+                source='This report; see the progress design spec (2026-12-19).',
+            )
+        ),
+        _t(
+            Term(
+                key='ground_contact',
+                name='Ground contact time',
+                unit='ms',
+                short='How long each foot stays on the ground per step.',
+                definition=(
+                    'Milliseconds each foot spends on the ground, measured by the '
+                    'watch. It shortens as you run faster, so it is only '
+                    'compared at matched paces here.'
+                ),
+                direction='neither',
+                improve=(
+                    'Shorter contact at the same pace usually comes with stiffer, '
+                    'springier running from strength and plyometric work, but '
+                    'its link to economy varies between runners.'
+                ),
+                improve_source='Moore 2016, Sports Med 46(6):793-807.',
+                reference=None,
+                source='Moore 2016, Sports Med 46(6):793-807.',
+            )
+        ),
+        _t(
+            Term(
+                key='vertical_oscillation',
+                name='Vertical oscillation',
+                unit='cm',
+                short='How far you bounce up and down with each step.',
+                definition=(
+                    'The height of the bounce in each step, measured by the '
+                    'watch. Some bounce is how running works; a lot of it is '
+                    'energy spent going up rather than forward.'
+                ),
+                direction='neither',
+                improve=(
+                    'Less bounce at the same pace tends to go with better '
+                    'economy, but the evidence is mixed and there is no target '
+                    'value.'
+                ),
+                improve_source='Moore 2016, Sports Med 46(6):793-807.',
+                reference=None,
+                source='Moore 2016, Sports Med 46(6):793-807.',
+            )
+        ),
+        _t(
+            Term(
+                key='training_volume',
+                name='Training volume',
+                unit='km',
+                short=(
+                    'How much you ran: weekly distance, runs per week and the '
+                    'longest run.'
+                ),
+                definition=(
+                    'Distance per week averaged over eight weeks, how many runs '
+                    'that took, and the longest single run. It is the dose of '
+                    'training, not a result.'
+                ),
+                direction='neither',
+                improve=(
+                    'More is not better on its own. Volume builds aerobic fitness '
+                    'when it rises gradually — new highs of no more than about '
+                    '10% — and the result shows in heart rate at pace, not here.'
+                ),
+                improve_source=(
+                    'Nielsen et al. 2014, J Orthop Sports Phys Ther 44(10):739-747.'
+                ),
+                reference=None,
+                source='This report; see the progress design spec (2026-12-19).',
+            )
+        ),
+        _t(
+            Term(
+                key='garmin_vo2max',
+                name='Garmin VO2max',
+                unit='ml/kg/min',
+                short=(
+                    'Garmin’s own VO2max estimate, shown beside this app’s numbers, '
+                    'never blended in.'
+                ),
+                definition=(
+                    'The watch’s estimate of maximal oxygen uptake, from pace and '
+                    'heart rate by Garmin’s own undisclosed method. It is shown '
+                    'as a second opinion; none of this app’s numbers are built '
+                    'from it.'
+                ),
+                direction='higher',
+                improve=(
+                    'It rises with the same things as any aerobic fitness '
+                    'measure: consistent volume and some hard running. It moves '
+                    'in whole numbers, so small changes do not register.'
+                ),
+                improve_source='Seiler 2010, Int J Sports Physiol Perform 5(3):276-91.',
+                reference=None,
+                source='Garmin Connect export (vo2max field).',
+            )
+        ),
+        _t(
+            Term(
+                key='best_effort',
+                name='Best time',
+                unit=None,
+                short=(
+                    'Your fastest stretch over a distance, found anywhere inside a run.'
+                ),
+                definition=(
+                    'The quickest 1 km, 5 km, 10 km or half marathon covered '
+                    'anywhere in a run, so the 5 km inside a 10 km tempo counts. '
+                    'Heart rate decides whether it was all-out; one that was not '
+                    'says little about fitness.'
+                ),
+                direction='lower',
+                improve=(
+                    'It only changes when you run that distance hard. A slower '
+                    'best in a period with no hard effort is not lost fitness.'
+                ),
+                reference=None,
+                source='This report; see the progress design spec (2026-12-19).',
+            )
+        ),
     ]
 )
 

@@ -55,6 +55,10 @@ Design specs and plans:
   rules, the week schedule and its `plan_min_hard_gap_days` citation,
   auto-generation and staleness, the page split into `charts.js` /
   `render.js` / `app.js`, the HTML export, the native window and publishing)
+- `docs/superpowers/specs/2026-12-19-progress-tab-design.md`
+  (the Progress tab: steady minutes, the conditions the heart-rate comparison
+  tests and how each must earn its place, the cluster bootstrap, why cadence and
+  stride are one fact at a fixed pace, and the citation source for `progress_*`)
 
 ## Environment
 
@@ -179,6 +183,7 @@ orchestration, and everything between them is a pure metric module.
 | `fitness.py` | `vdot_series` — one VDOT observation per usable run, via %HRR ≈ %VO2R (Swain & Leutholtz 1997) through Daniels' own oxygen-cost curve, each row carrying the *conditions* it was observed under (`hr_frac`, `log_duration_s`, `stress_dev` from `stress_baseline`) and `COVARIATE_DIRECTIONS` saying which way each may move the estimate; `calibrate` anchors that scale onto the Daniels axis, pairing each maximal whole run with *its own* estimate and taking the median offset (falling back to peak-against-peak only when no run matches); `garmin_crosscheck` compares with the exported `vo2max` and reports the difference without ever blending it in. |
 | `projection.py` | The fitness trajectory in three tiers: `fit_response` (Banister impulse-response, 3x3 tau grid, accepted only if it beats the mean out-of-sample under `TimeSeriesSplit`) → `project`; `trend_projection` (Theil-Sen, clamped, damped onto an asymptote); `hold_projection`. `covariates` centres every `cfg.fitness_covariates` column the series supports and `Covariates.bounds` constrains each to the sign its mechanism allows. The band is `_level_sigma` — `sqrt(xᵀΣx)` off the fitted parameter covariance — plus a tier-dependent horizon term, *not* the residual sd. `detrain` and `apply_detraining` cap any tier at what a break empirically costs. |
 | `endurance.py` | The athlete's own Peronnet-Thibault curve: `fit_endurance_index` → `EnduranceProfile` (the endurance index, %MAS lost per e-fold of duration, fitted to their mean-maximal curve with `hr_frac` controlled for, shrunk toward the published −6.40 and clamped to −9.96…−4.07), `sustainable_speed`, `time_for_distance`, `daniels_endurance_index` (what the VDOT table assumes) and `endurance_verdict`. |
+| `progress.py` | The Progress tab: the last 8 weeks against the 8 weeks ending 3/6/12 months earlier (`comparison_windows`). `stream_minutes` / `steady_minutes` cut each stream into steady, flat, running minutes past the warm-up; `run_conditions` / `with_conditions` attach the conditions in `CONDITIONS` (each with its allowed sign); `fit_heart_model` forward-selects them by held-out RMSE (`GroupKFold` over runs) with a fitness intercept per period; `adjusted_hr` moves each minute to the athlete's usual conditions and its band's centre; `heart_at_pace` / `form_at_pace` give per-band means with a cluster bootstrap over runs and the now-minus-then change; `speed_up_share`, `best_times` (via `efforts.fastest_over_distance`, gated on `efforts.maximal_hr_frac`), `other_trends`; `build_progress` runs it all. |
 | `durability.py` | The two things a pace model cannot see. `measure_durability` reads fatigue resistance off the median decoupling of the athlete's long runs; `assess_readiness` prices weekly volume and longest run against the race distance; `derate` combines them into a signed percentage of race pace, capped, with a sentence per component. The durability part is a *deviation* from typical, because the race-fitted models already contain the typical decline. |
 | `racetime.py` | `time_at_vdot` (the brentq fixed point that finally wires up `zones.velocity_at_vdot`), `riegel_exponent`, `tanda_pace`, and `predict_time` — the five-model ensemble. Members declare a `family` and are pooled within it before being pooled across (`_generalised_mean` / `_pool`), only the disagreement their own errors cannot explain is charged (`_heterogeneity`: DerSimonian-Laird `tau²`, Higgins-Thompson `I²`), each member's sigma is grown by how far it extrapolates from its anchor, Daniels is widened by endurance-index mismatch, fitness uncertainty is folded in *in quadrature*, and the `durability` derate is applied last. |
 | `raceplan.py` | `build_race_plan` → `RacePlan`: phases back-computed from the race date, weekly volume/intensity/sessions priced in *that week's projected* zones, reflowed around `Window` inactivity. `weekday_volume_shares` reads which days of the week the athlete actually runs, and how far, so a `Window` costs only the days it covers rather than the whole week it touches. `volume_to_trimp` is the loop — planned kilometres become planned load in the athlete's own units, and that drives the projection. `assess_goal` → `GoalAssessment`. |
@@ -192,7 +197,7 @@ typing → factor attribution → `derive_insights` + `headline_stats` →
 `run_readouts` → `build_week_plan` → (with a `race` argument)
 `raceplan.block_weeks` → `block.race_week_plan` → `block.weeks_ahead` (which calls
 `plan.week_schedule` with the `run_days`/`long_run_day` arguments) → `runs.run_trace` for the recent runs →
-`norms.profile_comparisons` → `dashboard.build_dashboard` → `dashboard.json`.
+`progress.build_progress` (best-effort) → `norms.profile_comparisons` → `dashboard.build_dashboard` → `dashboard.json`.
 
 `run_race` is the second pipeline: `_load_context` (shared with `run_analysis`)
 → refusal checks → `efforts.mean_maximal_curve` + `maximal_efforts` →
@@ -223,7 +228,7 @@ nothing here decides a number.
 | `web/icon.png` | The Dock icon when run from source (`window.run` passes it to `webview.start`). Rendered, like the bundle's `scripts/icon/icon.icns`, from `scripts/icon/icon.svg`; change the SVG and re-render both. |
 | `web/app.css` | The palette (the old report's data colours on navy-tinted neutrals, light and dark) and every class the page and the charts use. Opens with `[hidden] { display: none !important; }`. |
 | `web/charts.js` | `window.Charts`: hand-built SVG — `lineChart` (one axis, `clock` ticks on round minutes for an axis in seconds, bands, ribbon, inverted pace axes, linked hover across a `group`, draggable marker, legend), `stackedColumns`, `zoneBar`, `waterfall`, `dotWhisker`, `percentileStrip`, `paceRuler`, `timeline` (click a week, drag a range) — plus the shared tooltip. Colours are CSS custom properties, never literals. No library. |
-| `web/render.js` | `window.NAR`: pure payload → DOM for Today, Runs, Trends, Race and Details, plus `mountExport()` for the offline file. No `fetch`, no token, no timers; anything that changes data is an `actions` callback from `app.js`, and a control without one is not drawn. Text goes in with `textContent` only — run names come from Garmin. |
+| `web/render.js` | `window.NAR`: pure payload → DOM for Today, Runs, Trends, Progress, Race and Details, plus `mountExport()` for the offline file. No `fetch`, no token, no timers; anything that changes data is an `actions` callback from `app.js`, and a control without one is not drawn. Text goes in with `textContent` only — run names come from Garmin. |
 | `web/app.js` | Everything that talks to the server: `api()` (adds `X-Session-Token` to every mutating request), dashboard loading and the dimmed `refreshing` state, job polling, the Sync pill and ⌘R, the MFA sheet gated on `job.kind === 'sync'`, Settings, run days, the race form, export, erase. Holds `const TOKEN = '__SESSION_TOKEN__';`, the one placeholder the server substitutes. Never inlined into an export. |
 | `__main__.py` | `sys.exit(main())`. |
 
@@ -232,7 +237,7 @@ functions with the same arguments the CLI would pass, so the payloads it
 writes are the CLI's, and the page draws them without deciding anything.
 
 Tests mirror modules: `tests/` covers `garmin_export` (46 tests),
-`tests/analysis/` covers `running_analysis` (560), `tests/app/` covers
+`tests/analysis/` covers `running_analysis` (581), `tests/app/` covers
 `runner_app` (163). Pure logic is unit-tested against fixtures; network is
 exercised via injected fakes (no real API in the suite). The app tests are the
 exception to "fakes": `tests/app/conftest.py` starts **a real uvicorn server on
@@ -383,6 +388,32 @@ layer and a mocked transport would assert nothing.
   Metrics with no published distribution (perf index, EF, TRIMP, ACWR,
   decoupling) get the glossary's interpretation range, never an invented
   percentile.
+
+### Progress layer
+
+- **A condition is a deviation from the athlete's own baseline, never a raw
+  value.** Raw resting heart rate falls and raw weekly mileage rises with
+  fitness, so adjusting a then-against-now comparison for them erases the
+  improvement it exists to show (raw prior-week mileage was the second-strongest
+  term on a real history). `run_conditions` subtracts a trailing
+  `rhr_baseline_days` median; `freshness` is this week against the usual week.
+- **Conditions are selected per athlete, out of sample, and bounded.** Same
+  rule as `fitness.COVARIATE_DIRECTIONS`: each `CONDITIONS` entry declares its
+  sign, and `fit_heart_model` keeps one only if it lowers held-out error by
+  `progress_min_gain_bpm`. Every candidate is printed with its verdict, so
+  "did it account for sleep?" is answered on screen even when the answer is no.
+- **Compare minutes, not runs.** Whole-run averages blend warm-ups, reps and
+  recoveries; the unit is a steady, flat minute after `progress_skip_s`.
+  Minutes within a run are correlated, so intervals resample whole runs.
+- **At a fixed pace cadence and stride are one fact.** Present the cadence
+  change and say what it did to the stride; what varies independently is how
+  the athlete speeds up (`speed_up_share`). Form metrics have no better
+  direction and the card is always `neutral`.
+- **A best that was not all-out is not a decline.** `best_times` gates on
+  `efforts.maximal_hr_frac`; the payload says "not an all-out effort" instead of
+  tiering a slower time `warning`.
+- **The stream's `vertical_oscillation_mm` is centimetres** (8-9 on every run),
+  and its `cadence` counts one foot. Both are handled in `progress`/`dashboard`.
 
 ### Race layer
 
@@ -943,7 +974,7 @@ user's file, made on purpose, and `erase` leaves it alone.
 
 ## Status / known follow-ups
 
-- Fully unit-tested (769 tests: 46 export + 560 analysis + 163 app).
+- Fully unit-tested (790 tests: 46 export + 581 analysis + 163 app).
 - **The Mac app is built** — `src/runner_app/`, console script
   `not-a-runner`, spec at
   `docs/superpowers/specs/2026-12-14-mac-app-dashboards-design.md`. Against the

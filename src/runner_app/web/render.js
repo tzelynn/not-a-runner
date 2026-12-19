@@ -133,6 +133,7 @@
     params: null,
     actions: null,
     range: '12w',
+    compare: null,
     runId: null,
     revealRun: false,
     runFilter: { session: '', tier: '' },
@@ -167,6 +168,7 @@
     for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-current', b.dataset.tab === tab ? 'page' : 'false');
     // charts measure their container, so a newly shown tab is redrawn
     if (tab === 'trends') drawTrends();
+    if (tab === 'progress') drawProgress();
     if (tab === 'runs') drawRuns();
     if (tab === 'race') drawRace();
   }
@@ -781,6 +783,134 @@
         .concat((zones.hr || []).map((z) => [z.zone, z.label, 'heart rate'])))));
   }
 
+  // --- Progress --------------------------------------------------------------
+
+  // Pace runs slow to fast, left to right: x is minus the band's centre pace.
+  function paceChart(el, bands, then, opts) {
+    const at = (key, field) => bands.map((b) => {
+      const c = b.windows[key];
+      return { x: -b.centre_s, y: c ? c[field] : null };
+    });
+    const ribbon = opts.ribbon ? {
+      colour: 'var(--series-1)',
+      points: bands.map((b) => {
+        const c = b.windows.now;
+        return { x: -b.centre_s, lo: c ? c.lo : null, hi: c ? c.hi : null };
+      }),
+    } : null;
+    return C.lineChart(el, {
+      group: 'progress', x: 'number', height: opts.height || 220,
+      xTicks: bands.map((b) => -b.centre_s), xFmt: (v) => pace(-v), yFmt: opts.yFmt || String,
+      ribbon,
+      series: [
+        { label: then.label, colour: 'var(--muted)', dashed: true, dots: true, line: true, r: 3, width: 1.8, fmt: opts.fmt, points: at(then.key, 'value') },
+        { label: 'Last 8 weeks', colour: 'var(--series-1)', dots: true, line: true, r: 3.5, width: 2.4, fmt: opts.fmt, points: at('now', 'value') },
+      ],
+      legend: opts.legend,
+      empty: opts.empty || 'No pace was run often enough in either period.',
+    });
+  }
+
+  function cellLabel(cell) { return cell ? cell.label : '—'; }
+
+  function renderProgress(panel) {
+    clear(panel);
+    const board = state.board;
+    if (!board) return;
+    const pr = board.progress;
+    if (!pr) { put(panel, card('Progress', {}, h('p', { class: 'empty', text: 'No runs yet to compare.' }))); return; }
+    C.resetGroup('progress');
+    const wins = pr.windows;
+    if (!wins.some((w) => w.key === state.compare)) state.compare = pr.default;
+    const now = wins[0];
+    const then = wins.find((w) => w.key === state.compare) || wins[1];
+    const selector = h('div', { class: 'seg' }, wins.slice(1).map((w) => h('button', {
+      type: 'button', class: w.key === then.key ? 'on' : '', text: w.label,
+      on: { click: () => { state.compare = w.key; drawProgress(); } },
+    })));
+    put(panel, h('div', { class: 'toolbar-row' },
+      h('span', { class: 'muted', text: 'Compare the last 8 weeks with' }), selector,
+      h('span', { class: 'muted small', text: `${now.range_label} (${now.runs} runs) against ${then.range_label} (${then.runs} runs).` })));
+
+    // heart rate at each pace
+    const heart = pr.heart;
+    const hc = heart.changes[then.key];
+    const hBands = heart.bands;
+    const bpm = (v) => `${Math.round(v)} bpm`;
+    put(panel, chartCard('Does the same pace cost less heart rate?', {
+      id: 'chart-progress-heart',
+      answer: heart.unavailable_reason ? answer('neutral', heart.unavailable_reason) : answer(hc.tier, hc.summary, heart.confidence, heart.caveat),
+      lead: 'Average heart rate on steady, flat minutes at each pace, with the day’s conditions taken out. The shaded band is where the last 8 weeks’ figure likely sits.',
+      aside: term(board.glossary, 'hr_at_pace', 'how is this worked out?'),
+      intro: hc && hc.value !== null ? h('p', { class: 'small', text: `Change: ${hc.label} (likely ${hc.range_label}), averaged over the ${hc.bands} paces both periods ran.` }) : null,
+      foot: heart.conditions.length ? h('div', { class: 'conditions' },
+        h('h3', { text: 'What was accounted for' }),
+        h('p', { class: 'small', text: heart.reference }),
+        h('ul', {}, heart.conditions.map((c) => h('li', { class: c.verdict === 'kept' ? 'kept' : 'muted' },
+          h('strong', { text: c.name }), h('span', { text: ` — ${c.effect_label || c.text}` })))),
+        h('p', { class: 'muted small', text: heart.fit_label }),
+        h('p', { class: 'note', text: heart.caveat })) : null,
+    },
+    (el) => paceChart(el, hBands, then, { ribbon: true, fmt: bpm, yFmt: (v) => String(Math.round(v)) }),
+    () => table(['Pace', 'Last 8 weeks', 'Likely range', 'Minutes', then.label, 'Likely range', 'Minutes'], hBands.map((b) => {
+      const a = b.windows.now;
+      const t = b.windows[then.key];
+      return [b.label, cellLabel(a), a ? `${bpm(a.lo)}–${bpm(a.hi)}` : '—', a ? String(a.minutes) : '—',
+        cellLabel(t), t ? `${bpm(t.lo)}–${bpm(t.hi)}` : '—', t ? String(t.minutes) : '—'];
+    }))));
+
+    // form at each pace
+    const form = pr.form;
+    const fc = form.changes[then.key];
+    const speed = (k) => (form.speed_up[k] ? form.speed_up[k].label : 'not enough range of paces to tell');
+    put(panel, chartCard('How is your stride changing?', {
+      id: 'chart-progress-form',
+      answer: form.unavailable_reason ? answer('neutral', form.unavailable_reason) : answer(fc.tier, fc.summary),
+      lead: 'The same steady minutes. At any one pace, cadence and stride length are two sides of one number: more steps means shorter ones.',
+      aside: term(board.glossary, 'cadence', 'what is cadence?'),
+      intro: h('div', { class: 'small' },
+        h('p', {}, h('strong', { text: 'How you speed up. ' }), h('span', { text: `Last 8 weeks: ${speed('now')}. ${then.label}: ${speed(then.key)}.` }))),
+    },
+    (el) => {
+      form.metrics.forEach((m, i) => {
+        const box = h('div');
+        const change = m.changes[then.key];
+        put(el, h('div', { class: 'small-multiple' },
+          h('div', { class: 'muted small' }, term(board.glossary, m.term, m.name), change ? ` · ${change.label}` : null), box));
+        paceChart(box, m.bands, then, { height: 140, legend: i === 0, fmt: (v) => `${v} ${m.unit}`, yFmt: (v) => String(Math.round(v * 10) / 10) });
+      });
+    },
+    () => table(['Pace'].concat(form.metrics.flatMap((m) => [`${m.name} (last 8 wk)`, `${m.name} (${then.label})`])),
+      (form.metrics[0] ? form.metrics[0].bands : []).map((b, i) => [b.label].concat(form.metrics.flatMap((m) => {
+        const row = m.bands.find((x) => x.band_s === b.band_s) || m.bands[i];
+        return row ? [cellLabel(row.windows.now), cellLabel(row.windows[then.key])] : ['—', '—'];
+      }))))));
+
+    // best times
+    const bestCell = (c) => (c ? h('div', {}, h('span', { class: 'num', text: c.label }), h('span', { class: 'muted small', text: ` ${c.pace ? c.pace.label : ''} · ${c.date_label}` }),
+      c.note ? h('div', { class: 'muted small', text: c.note }) : null) : h('span', { class: 'muted', text: 'none run' }));
+    put(panel, card('Your best times, then and now', { id: 'progress-bests', aside: term(board.glossary, 'best_effort', 'how are these found?') },
+      h('p', { class: 'lead', text: 'The fastest stretch over each distance, found anywhere inside a run. Heart rate says whether it was all-out.' }),
+      h('div', { class: 'table-wrap' }, h('table', {},
+        h('thead', {}, h('tr', {}, ['Distance', 'Last 8 weeks', then.label, 'Change'].map((c) => h('th', { text: c })))),
+        h('tbody', {}, pr.bests.rows.map((r) => {
+          const ch = r.changes[then.key];
+          return h('tr', {}, h('td', { text: r.label }), h('td', {}, bestCell(r.windows.now)), h('td', {}, bestCell(r.windows[then.key])),
+            h('td', {}, ch ? h('span', {}, dot(ch.tier), h('span', { text: ` ${ch.label} ` }), h('span', { class: 'muted small', text: ch.note })) : h('span', { class: 'muted', text: '—' })));
+        }))))));
+
+    // everything else
+    put(panel, card('The rest of your running', { id: 'progress-others' },
+      h('p', { class: 'lead', text: 'How much you ran and how it held up. Volume is the dose, not a result, so it has no colour.' }),
+      h('div', { class: 'table-wrap' }, h('table', {},
+        h('thead', {}, h('tr', {}, ['', then.label, 'Last 8 weeks', 'Change'].map((c) => h('th', { text: c })))),
+        h('tbody', {}, pr.others.rows.map((r) => {
+          const ch = r.changes[then.key];
+          return h('tr', {}, h('td', {}, term(board.glossary, r.term, r.name)), h('td', { text: cellLabel(r.windows[then.key]) }), h('td', { text: cellLabel(r.windows.now) }),
+            h('td', {}, ch ? h('span', {}, dot(ch.tier), h('span', { text: ` ${ch.label}` })) : h('span', { class: 'muted', text: '—' })));
+        }))))));
+  }
+
   // --- Race ------------------------------------------------------------------
 
   function editRace(params) {
@@ -1030,13 +1160,14 @@
 
   function drawRuns() { if (state.panels.runs && state.tab === 'runs') renderRuns(state.panels.runs); }
   function drawTrends() { if (state.panels.trends && state.tab === 'trends') renderTrends(state.panels.trends); }
+  function drawProgress() { if (state.panels.progress && state.tab === 'progress') renderProgress(state.panels.progress); }
   function drawRace() { if (state.panels.race && state.tab === 'race') renderRace(state.panels.race); }
 
   /**
    * Draw every screen.
    *
    * @param {object} opts {board, race, params, panels: {today, runs, trends,
-   *   race, details}, actions, refreshing}
+   *   progress, race, details}, actions, refreshing}
    */
   function render(opts) {
     if ('board' in opts) state.board = opts.board;
@@ -1049,13 +1180,14 @@
     if (p.details) renderDetails(p.details);
     drawRuns();
     drawTrends();
+    drawProgress();
     drawRace();
   }
 
   let resizeTimer = null;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { drawRuns(); drawTrends(); drawRace(); }, 150);
+    resizeTimer = setTimeout(() => { drawRuns(); drawTrends(); drawProgress(); drawRace(); }, 150);
   });
 
   /** Entry point for an exported file: the payloads are inlined beside us. */
@@ -1067,7 +1199,7 @@
     const board = read('payload');
     const race = read('race-payload');
     const app = document.getElementById('app');
-    const tabs = [['today', 'Today'], ['runs', 'Runs'], ['trends', 'Trends'], ['race', 'Race'], ['details', 'Details']];
+    const tabs = [['today', 'Today'], ['runs', 'Runs'], ['trends', 'Trends'], ['progress', 'Progress'], ['race', 'Race'], ['details', 'Details']];
     const nav = h('nav', { class: 'sidebar' },
       h('div', { class: 'brand', text: 'not a runner' }),
       tabs.map(([k, label]) => h('button', { type: 'button', class: 'nav', data: { tab: k }, text: label, on: { click: () => showTab(k) } })),

@@ -343,6 +343,29 @@ class AnalysisConfig:
     recovery_hrv_sd: float = 0.5
     recovery_sleep_min_h: float = 7.0
 
+    # Progress: now against 3/6/12 months ago. Citations and the measured
+    # out-of-sample score of every condition are in
+    # docs/superpowers/specs/2026-12-19-progress-tab-design.md.
+    progress_window_weeks: int = 8              # = race_volume_window_weeks
+    progress_lookbacks_months: tuple[int, ...] = (3, 6, 12)
+    progress_minute_s: float = 60.0             # the steady-minute slice
+    progress_skip_s: float = 600.0              # HR kinetics + warm-up (Xu & Rhodes)
+    progress_steady_cv: float = 0.10            # speed CV inside a slice; heuristic
+    progress_flat_grade: float = 0.02           # ~10% cost over flat (Minetti 2002)
+    progress_min_speed_mps: float = 1.8         # slower is walking, for this purpose
+    progress_period_days: int = 56              # fitness intercept per block
+    progress_days_since_cap: float = 7.0        # detraining onset (Coyle 1984)
+    progress_cv_folds: int = 8                  # GroupKFold over runs
+    progress_min_gain_bpm: float = 0.02         # held-out RMSE a condition must save
+    progress_band_s: float = 30.0               # pace band width, s/km
+    progress_min_band_minutes: int = 10
+    progress_min_band_runs: int = 3
+    progress_bootstrap: int = 400               # cluster bootstrap (Field & Welsh)
+    progress_interval: float = 0.90
+    progress_seed: int = 20261219               # reproducible payloads
+    progress_best_distances_m: tuple[float, ...] = (1000.0, 5000.0, 10000.0, 21097.5)
+    progress_change_floor_pct: float = 2.0      # smaller moves read as "about the same"
+
     # Athlete profile.
     hr_rest_percentile: float = 5.0   # percentile of wellness resting_hr for HRrest
     sex: str = "M"                    # "M"/"F" for TRIMP coefficients

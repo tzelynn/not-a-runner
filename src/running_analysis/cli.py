@@ -12,7 +12,7 @@ import pandas as pd
 
 from . import loaders, athlete, load, trends, factors, progression
 from . import runs, insights, norms, readouts, plan
-from . import block, dashboard, efforts, raceplan, recovery, zones
+from . import block, dashboard, efforts, progress, raceplan, recovery, zones
 from .config import DEFAULTS, AnalysisConfig
 
 #: The two analysis outputs, and the only files `analyze` and `race` write.
@@ -279,6 +279,17 @@ def run_analysis(
     )
     traces = {aid: runs.run_trace(streams_by_id.get(aid), cfg) for aid in recent_ids}
 
+    # now against 3/6/12 months ago (best-effort: the rest of the dashboard
+    # does not depend on it)
+    progress_view = None
+    try:
+        progress_view = progress.build_progress(
+            detail, activities, wellness, streams_by_id, profile, cfg
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger(f"ERROR progress: {exc}")
+        errors += 1
+
     # population comparisons (only where a published distribution exists for
     # the configured age band and sex; omitted entirely otherwise)
     benchmarks = norms.profile_comparisons(profile, cfg)
@@ -323,6 +334,7 @@ def run_analysis(
         "race_inputs": race_inputs,
         "recovery": recovery.read_recovery(wellness, cfg),
         "traces": traces,
+        "progress": progress_view,
         "wellness": wellness,
         "cs_fit": cs_fit,
         "headline": headline,

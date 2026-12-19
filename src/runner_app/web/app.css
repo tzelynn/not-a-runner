@@ -667,3 +667,9 @@ svg.ch { display: block; overflow: visible; }
 @media print {
   .sidebar, .toolbar { display: none; }
 }
+
+/* Progress: the conditions the heart-rate comparison accounted for */
+.conditions { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+.conditions h3 { font-size: 13px; margin: 0 0 4px; }
+.conditions ul { list-style: none; padding: 0; margin: 6px 0; display: grid; gap: 3px; font-size: 12.5px; }
+.conditions li.muted strong { font-weight: 500; }
