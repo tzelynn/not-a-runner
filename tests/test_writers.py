@@ -1,4 +1,5 @@
 import csv
+import os
 
 from garmin_export import writers
 
@@ -58,3 +59,19 @@ def test_numeric_columns_not_float_coerced(tmp_path):
     writers.append_rows(p, rows, ['id', 'hr'], 'id')
     got = {r['id']: r['hr'] for r in _read(p)}
     assert got == {'123': '150', '456': ''}
+
+
+def test_rows_that_change_nothing_leave_the_file_alone(tmp_path):
+    # the app reads the modification time as "there is something new here"
+    path = tmp_path / 'w.csv'
+    row = {'date': '2026-07-01', 'hr': 48, 'note': None}
+    writers.append_rows(str(path), [row], ['date', 'hr', 'note'], 'date')
+    os.utime(path, (1000, 1000))
+    n = writers.append_rows(str(path), [row], ['date', 'hr', 'note'], 'date')
+    assert n == 1
+    assert path.stat().st_mtime == 1000
+
+    changed = {**row, 'hr': 49}
+    writers.append_rows(str(path), [changed], ['date', 'hr', 'note'], 'date')
+    assert path.stat().st_mtime > 1000
+    assert '49' in path.read_text()

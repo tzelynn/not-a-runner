@@ -73,6 +73,8 @@ $('nav').addEventListener('click', (event) => {
 
 const actions = {
   showTab,
+  editWeek: openWeek,
+  resetWeek,
   editRunDays: openDays,
   editRace: openRace,
   addAway: (start, end) => {
@@ -131,7 +133,10 @@ function renderSettings(status) {
   $('set-data-dir').value = s.data_dir;
   $('settings-days').textContent = s.run_days
     ? `You run on ${s.run_days.join(', ')}${s.long_run_day ? `, long run on ${s.long_run_day}` : ''}.`
-    : 'The week is placed on the days you usually run, read from your history.';
+    : 'Your weeks are placed on the days you usually run, read from your history.';
+  const own = status.week_days;
+  $('settings-week-days').hidden = !own;
+  $('settings-week-days').textContent = own ? `This week only: ${own.run_days.join(', ')}.` : '';
   const cred = status.credentials;
   const note = {
     keychain: `Signed in as ${cred.email}; the password is in your macOS keychain.`,
@@ -210,64 +215,157 @@ $('btn-erase').addEventListener('click', async () => {
 });
 
 // --- run days ----------------------------------------------------------------
+//
+// Two sheets on purpose. The one on Today changes this week and nothing else;
+// the usual days, which every other week follows, are changed from Settings or
+// from the weeks ahead.
 
-function openDays() {
-  const s = app.status.settings;
-  const usual = (NAR.state.board && NAR.state.board.week && NAR.state.board.week.run_days.days) || [];
-  const chosen = new Set(s.run_days || usual);
-  const grid = $('days-grid');
+const RUNNING = ['long', 'quality', 'easy'];
+
+function runningDays(schedule) {
+  return (schedule || []).filter((d) => RUNNING.includes(d.kind)).map((d) => d.weekday);
+}
+
+// `days` is [{ day, date, checked, locked, tag }]; a locked day cannot be moved.
+function fillDays(gridId, longId, days, longDay) {
+  const grid = $(gridId);
   grid.textContent = '';
-  for (const d of WEEKDAYS) {
+  for (const d of days) {
     const box = document.createElement('input');
     box.type = 'checkbox';
-    box.value = d;
-    box.checked = chosen.has(d);
-    box.addEventListener('change', fillLongDay);
+    box.value = d.day;
+    box.checked = d.checked;
+    box.disabled = !!d.locked;
+    box.addEventListener('change', () => fillLongDay(gridId, longId));
     const label = document.createElement('label');
-    label.append(box, document.createTextNode(d));
+    label.classList.toggle('locked', !!d.locked);
+    label.append(box, document.createTextNode(d.day));
+    for (const words of [d.date, d.tag]) {
+      if (!words) continue;
+      const small = document.createElement('span');
+      small.className = 'muted';
+      small.textContent = words;
+      label.appendChild(small);
+    }
     grid.appendChild(label);
   }
-  fillLongDay(s.long_run_day || (NAR.state.board && NAR.state.board.week && NAR.state.board.week.run_days.long_day));
-  $('days-sheet').hidden = false;
+  fillLongDay(gridId, longId, longDay || '');
 }
 
-function pickedDays() {
-  return Array.from($('days-grid').querySelectorAll('input:checked')).map((b) => b.value);
+function pickedDays(gridId) {
+  return Array.from($(gridId).querySelectorAll('input:checked')).map((b) => b.value);
 }
 
-function fillLongDay(preferred) {
-  const select = $('days-long');
-  const keep = typeof preferred === 'string' ? preferred : select.value;
+function fillLongDay(gridId, longId, preferred) {
+  const select = $(longId);
+  const keep = preferred === undefined ? select.value : preferred;
   select.textContent = '';
-  const none = document.createElement('option');
-  none.value = '';
-  none.textContent = 'wherever it fits best';
-  select.appendChild(none);
-  for (const d of pickedDays()) {
+  for (const [value, words] of [['', 'wherever it fits best'], ...pickedDays(gridId).map((d) => [d, d])]) {
     const o = document.createElement('option');
-    o.value = d;
-    o.textContent = d;
-    if (d === keep) o.selected = true;
+    o.value = value;
+    o.textContent = words;
+    o.selected = value === keep;
     select.appendChild(o);
   }
 }
 
-async function saveDays(runDays, longDay) {
+function openSheet(id) {
+  app.sheetOpener = document.activeElement;
+  $(id).hidden = false;
+  const first = $(id).querySelector('input:not(:disabled), button');
+  if (first) first.focus();
+}
+
+function closeSheet(id) {
+  $(id).hidden = true;
+  if (app.sheetOpener && app.sheetOpener.isConnected) app.sheetOpener.focus();
+}
+
+function usualDays() {
+  const s = app.status.settings;
+  return s.run_days ? s.run_days.join(', ') : 'the days you usually run';
+}
+
+function openWeek() {
+  // a dashboard still being rebuilt may be showing last week
+  if ($('content').classList.contains('refreshing')) { toast('Still updating your week. Try again in a moment.'); return; }
+  const week = NAR.state.board.week;
+  const tag = (d) => {
+    if (d.done) return 'ran';
+    if (d.kind === 'race' || d.kind === 'away') return d.kind;
+    return d.past ? 'passed' : '';
+  };
+  // What has happened stays put. A missed day is let go, so its session can
+  // move to one of the days that are left.
+  fillDays('week-grid', 'week-long', week.schedule.map((d) => ({
+    day: d.weekday,
+    date: String(Number(d.date.slice(8))),
+    checked: !!d.done || (!d.past && RUNNING.includes(d.kind)),
+    locked: !!tag(d),
+    tag: tag(d),
+  })), week.run_days.long_day);
+  $('week-lead').textContent = `Only this week changes. From Monday it is back to ${usualDays()}.`;
+  $('btn-week-reset').hidden = !app.status.week_days;
+  openSheet('week-sheet');
+}
+
+function openDays() {
+  const s = app.status.settings;
+  const week = (NAR.state.board && NAR.state.board.week) || null;
+  const own = app.status.week_days;
+  // with days of its own, this week says nothing about the usual ones
+  const next = week && week.month.weeks[0] ? week.month.weeks[0].schedule : [];
+  const shown = (own ? next : week && week.schedule) || [];
+  const chosen = s.run_days || runningDays(shown);
+  const long = shown.find((d) => d.kind === 'long');
+  fillDays('days-grid', 'days-long', WEEKDAYS.map((day) => ({ day, checked: chosen.includes(day) })),
+    s.run_days ? s.long_run_day : long && long.weekday);
+  $('days-lead').textContent = own
+    ? `Every week from the next one is planned on these days. This week keeps the days you picked for it: ${own.run_days.join(', ')}.`
+    : 'Every week, this one included, is planned on these days, with the hard ones kept apart.';
+  openSheet('days-sheet');
+}
+
+async function changeDays(sheet, message, ...request) {
   try {
-    await api('/api/settings', 'POST', { run_days: runDays, long_run_day: longDay });
-    $('days-sheet').hidden = true;
+    await api(...request);
+    if (!$(sheet).hidden) closeSheet(sheet);
+    toast(message);
     await refreshStatus();
     await loadDashboards();
   } catch (err) { toast(err.message, true); }
 }
 
-$('btn-days-open').addEventListener('click', openDays);
-$('btn-days-cancel').addEventListener('click', () => { $('days-sheet').hidden = true; });
-$('btn-days-habit').addEventListener('click', () => saveDays(null, null));
-$('btn-days-save').addEventListener('click', () => {
-  const days = pickedDays();
+function resetWeek() {
+  changeDays('week-sheet', 'This week is back on your usual days.', '/api/week-days', 'DELETE');
+}
+
+function saveUsual(runDays, longDay) {
+  changeDays('days-sheet', 'Your usual days are saved.', '/api/settings', 'POST', { run_days: runDays, long_run_day: longDay });
+}
+
+$('btn-week-cancel').addEventListener('click', () => closeSheet('week-sheet'));
+$('btn-week-reset').addEventListener('click', resetWeek);
+$('btn-week-every').addEventListener('click', () => { closeSheet('week-sheet'); openDays(); });
+$('btn-week-save').addEventListener('click', () => {
+  const days = pickedDays('week-grid');
   if (!days.length) { toast('Pick at least one day.', true); return; }
-  saveDays(days, $('days-long').value || null);
+  changeDays('week-sheet', 'This week is changed. Other weeks stay as they were.',
+    '/api/week-days', 'POST', { run_days: days, long_run_day: $('week-long').value || null });
+});
+
+$('btn-days-open').addEventListener('click', openDays);
+$('btn-days-cancel').addEventListener('click', () => closeSheet('days-sheet'));
+$('btn-days-habit').addEventListener('click', () => saveUsual(null, null));
+$('btn-days-save').addEventListener('click', () => {
+  const days = pickedDays('days-grid');
+  if (!days.length) { toast('Pick at least one day.', true); return; }
+  saveUsual(days, $('days-long').value || null);
+});
+
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Escape') return;
+  for (const id of ['week-sheet', 'days-sheet']) if (!$(id).hidden) closeSheet(id);
 });
 
 // --- the race ----------------------------------------------------------------
@@ -398,7 +496,7 @@ function showJob(job, replace) {
 
 function startPolling() {
   if (app.polling) return;
-  app.polling = setInterval(poll, 700);
+  app.polling = setInterval(poll, 250);
 }
 
 async function poll() {

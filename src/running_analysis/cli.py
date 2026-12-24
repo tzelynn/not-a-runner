@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import threading
+from collections import defaultdict
 from dataclasses import replace
 from datetime import date, datetime
 from pathlib import Path
@@ -62,6 +64,99 @@ def _build_factor_feature_table(perf_table: pd.DataFrame, wellness: pd.DataFrame
     return feat
 
 
+# What the slow stages last produced, one slot per stage. A sync runs the
+# analysis and then the race projection off the same export, and choosing other
+# run days re-plans a week without changing a single run, so most rebuilds would
+# otherwise redo work whose inputs have not moved.
+_KEPT: dict[str, tuple] = {}
+_KEPT_LOCKS: defaultdict[str, threading.Lock] = defaultdict(threading.Lock)
+
+
+def _once(stage: str, key: tuple, build):
+    """`build()`, or what it returned last time if `key` has not changed.
+
+    A second caller waits for the first instead of repeating its work, so an
+    analysis can pick up what `preload` has started. A stage that raises keeps
+    nothing. Callers must not modify what they get back.
+    """
+    with _KEPT_LOCKS[stage]:
+        kept = _KEPT.get(stage)
+        if kept is None or kept[0] != key:
+            kept = (key, build())
+            _KEPT[stage] = kept
+        return kept[1]
+
+
+def _export_key(data_dir: Path, cfg: AnalysisConfig) -> tuple:
+    """Everything the export-only stages read: each file's stamp, and `cfg`.
+
+    Taken before the files are read, so one that changes meanwhile leaves a key
+    that no longer matches and is read again.
+    """
+    files = [
+        data_dir / "activities.csv",
+        data_dir / "wellness_daily.csv",
+        *sorted((data_dir / "activity_streams").glob("*.csv")),
+    ]
+    stamps = []
+    for path in files:
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            continue
+        stamps.append((path.name, stat.st_mtime_ns, stat.st_size))
+    return str(data_dir.resolve()), tuple(stamps), cfg
+
+
+def _attribution(key: tuple, perf_table: pd.DataFrame, wellness: pd.DataFrame, cfg):
+    """The factor ranking, computed once per state of the export."""
+    return _once(
+        "factors",
+        key,
+        lambda: factors.attribute_factors(
+            _build_factor_feature_table(perf_table, wellness), "perf_index", "t", cfg
+        ),
+    )
+
+
+def _progress(key: tuple, context: tuple, cfg: AnalysisConfig):
+    """The Progress tab's comparison, computed once per state of the export.
+
+    It reads the profile's heart-rate bounds and never its pace zones, which
+    are the one part of the profile that moves with the day and the race.
+    """
+    activities, wellness, streams_by_id, profile, detail = context
+    return _once(
+        "progress",
+        key,
+        lambda: progress.build_progress(
+            detail, activities, wellness, streams_by_id, profile, cfg
+        ),
+    )
+
+
+def preload(data_dir, cfg: AnalysisConfig = DEFAULTS) -> None:
+    """Do the slow, day-independent part of an analysis ahead of time.
+
+    Writes nothing and reports nothing. Whatever fails here fails again, and is
+    reported, in the analysis that needed it.
+
+    Args:
+        data_dir: Directory holding the export CSVs.
+        cfg: The configuration the analysis will be run with.
+    """
+    try:
+        data_dir = Path(data_dir)
+        key = _export_key(data_dir, cfg)
+        context = _load_context(data_dir, cfg)
+        _progress(key, context, cfg)
+        perf_table = runs.perf_table_from_details(context[-1])
+        if len(perf_table) >= 20:
+            _attribution(key, perf_table, context[1], cfg)
+    except Exception:  # noqa: BLE001
+        return
+
+
 def _load_context(data_dir, cfg: AnalysisConfig = DEFAULTS):
     """Load the CSVs and derive everything both subcommands need.
 
@@ -76,14 +171,20 @@ def _load_context(data_dir, cfg: AnalysisConfig = DEFAULTS):
         `(activities, wellness, streams_by_id, profile, detail)`.
     """
     data_dir = Path(data_dir)
-    activities = loaders.load_activities(data_dir)
-    wellness = loaders.load_wellness(data_dir)
-    streams_by_id: dict[str, object] = {}
-    for aid, stream in loaders.iter_streams(data_dir):
-        streams_by_id[aid] = stream
-    profile = athlete.derive_profile(activities, wellness, cfg)
-    detail = runs.run_detail_table(activities, streams_by_id, profile, cfg)
-    return activities, wellness, streams_by_id, profile, detail
+
+    def build():
+        activities = loaders.load_activities(data_dir)
+        wellness = loaders.load_wellness(data_dir)
+        streams_by_id = dict(loaders.iter_streams(data_dir))
+        profile = athlete.derive_profile(activities, wellness, cfg)
+        detail = runs.run_detail_table(activities, streams_by_id, profile, cfg)
+        return activities, wellness, profile, detail
+
+    kept = _once("context", _export_key(data_dir, cfg), build)
+    activities, wellness, profile, detail = kept
+    # the loader keeps the parsed streams, so asking again is only a copy
+    streams_by_id = dict(loaders.iter_streams(data_dir))
+    return activities.copy(), wellness.copy(), streams_by_id, profile, detail.copy()
 
 
 def _training_vdots(context, race, today_date: date, cfg: AnalysisConfig) -> list:
@@ -113,6 +214,8 @@ def run_analysis(
     long_run_day: str | None = None,
     race: block.RaceTarget | None = None,
     race_inputs: dict | None = None,
+    this_week: block.OneWeek | None = None,
+    week_inputs: dict | None = None,
 ) -> dict:
     """Run the whole analysis and write `dashboard.json`.
 
@@ -129,6 +232,10 @@ def run_analysis(
             to plan from recent training alone. One already past is ignored.
         race_inputs: The saved race exactly as the caller stores it, echoed
             into the payload so the caller can tell when it has changed.
+        this_week: Run days for the current week alone, or `None`. The weeks
+            after it keep `run_days`.
+        week_inputs: The one-week choice exactly as the caller stores it,
+            echoed into the payload for the same reason as `race_inputs`.
 
     Returns:
         The dashboard payload, exactly as written.
@@ -141,6 +248,7 @@ def run_analysis(
     if race is not None and race.date < today_date:
         race = None
 
+    key = _export_key(data_dir, cfg)
     context = _load_context(data_dir, cfg)
     activities, wellness, streams_by_id, profile, detail = context
     perf_table = runs.perf_table_from_details(detail)
@@ -203,8 +311,7 @@ def run_analysis(
     factor_result = None
     if len(perf_table) >= 20:
         try:
-            feat = _build_factor_feature_table(perf_table, wellness)
-            factor_result = factors.attribute_factors(feat, "perf_index", "t", cfg)
+            factor_result = _attribution(key, perf_table, wellness, cfg)
         except Exception as exc:  # noqa: BLE001
             logger(f"ERROR attribution: {exc}")
             errors += 1
@@ -237,17 +344,23 @@ def run_analysis(
     race_block = []
     if race is not None and week_plan is not None:
         try:
-            race_block = raceplan.block_weeks(
-                detail,
-                profile,
-                race.distance_m,
-                race.date,
-                today=today_date,
-                windows=list(race.windows),
-                run_days=[plan.WEEKDAYS.index(d) for d in run_days] if run_days else None,
-                week_vdots=week_vdots or None,
-                cfg=cfg,
-            )
+            def block_on(days):
+                return raceplan.block_weeks(
+                    detail,
+                    profile,
+                    race.distance_m,
+                    race.date,
+                    today=today_date,
+                    windows=list(race.windows),
+                    run_days=[plan.WEEKDAYS.index(d) for d in days] if days else None,
+                    week_vdots=week_vdots or None,
+                    cfg=cfg,
+                )
+
+            race_block = block_on(run_days)
+            if race_block and this_week is not None:
+                # the same distance, cut into as many runs as this week has days
+                race_block = [block_on(this_week.run_days)[0], *race_block[1:]]
             if race_block:
                 week_plan = block.race_week_plan(
                     week_plan, race_block[0], race, detail, training_load,
@@ -264,7 +377,7 @@ def run_analysis(
     try:
         ahead = block.weeks_ahead(
             week_plan, detail, profile, today_date, race, race_block,
-            run_days, long_run_day, cfg,
+            run_days, long_run_day, cfg, this_week,
         )
     except Exception as exc:  # noqa: BLE001
         logger(f"ERROR week schedule: {exc}")
@@ -283,9 +396,7 @@ def run_analysis(
     # does not depend on it)
     progress_view = None
     try:
-        progress_view = progress.build_progress(
-            detail, activities, wellness, streams_by_id, profile, cfg
-        )
+        progress_view = _progress(key, context, cfg)
     except Exception as exc:  # noqa: BLE001
         logger(f"ERROR progress: {exc}")
         errors += 1
@@ -332,6 +443,7 @@ def run_analysis(
         "race": race,
         "race_block": race_block,
         "race_inputs": race_inputs,
+        "week_inputs": week_inputs,
         "recovery": recovery.read_recovery(wellness, cfg),
         "traces": traces,
         "progress": progress_view,

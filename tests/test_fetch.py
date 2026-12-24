@@ -73,9 +73,10 @@ def test_iter_dates_default_lookback_when_none():
     assert len(out) >= 1
 
 
-def test_fetch_day_bundles_sources():
+def test_every_wellness_source_is_fetched_by_name():
     g = FakeGarmin([])
-    day = W.fetch_day(g, '2026-07-01')
+    day = {s: W.fetch_source(g, '2026-07-01', s) for s in W.SOURCES}
+    assert list(day) == ['stats', 'sleep', 'hrv']
     assert day['stats']['restingHeartRate'] == 50
     assert day['sleep']['day'] == '2026-07-01'
     assert day['hrv']['day'] == '2026-07-01'

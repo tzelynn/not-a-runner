@@ -85,27 +85,34 @@ def _worker_client(garmin):
     return clone
 
 
-def fetch_ahead(garmin, items, fetch, workers: int = MAX_WORKERS):
+def fetch_ahead(garmin, items, fetches, workers: int = MAX_WORKERS):
     """Fetch items concurrently, yielding the results in the order given.
 
+    An item may take several independent calls. They overlap as well as the
+    items do, because a sync that brings one run and two days of wellness
+    otherwise waits on one reply after another. Never more than ``workers``
+    calls are in flight.
+
     Order is what lets the caller advance a watermark as results arrive. At
-    most ``workers`` results are in flight or waiting at once, so a long
-    history is never held in memory. Closing the generator early drops the
+    most ``workers`` items are in flight or waiting at once, so a long history
+    is never held in memory. Closing the generator early drops the
     fetches that have not started.
 
     Args:
         garmin: Authenticated Garmin client; each worker uses its own copy.
         items: Items to fetch.
-        fetch: Callable taking ``(client, item)``. It should return failures
-            rather than raise them: an exception here ends the iteration.
-        workers: Number of concurrent fetches.
+        fetches: Callables taking ``(client, item)``, one per call an item
+            needs. They should return failures rather than raise them: an
+            exception here ends the iteration.
+        workers: Number of concurrent calls.
 
     Yields:
-        ``(item, result)`` pairs, in the order of ``items``.
+        ``(item, results)`` pairs in the order of ``items``, with one result
+        per entry of ``fetches``, in that order.
     """
     local = threading.local()
 
-    def run(item):
+    def run(fetch, item):
         if not hasattr(local, 'client'):
             local.client = _worker_client(garmin)
         return fetch(local.client, item)
@@ -114,12 +121,12 @@ def fetch_ahead(garmin, items, fetch, workers: int = MAX_WORKERS):
     pending = deque()
     try:
         for item in items:
-            pending.append((item, pool.submit(run, item)))
+            pending.append((item, [pool.submit(run, fetch, item) for fetch in fetches]))
             if len(pending) >= workers:
-                done, future = pending.popleft()
-                yield done, future.result()
+                done, futures = pending.popleft()
+                yield done, [future.result() for future in futures]
         while pending:
-            done, future = pending.popleft()
-            yield done, future.result()
+            done, futures = pending.popleft()
+            yield done, [future.result() for future in futures]
     finally:
         pool.shutdown(wait=True, cancel_futures=True)

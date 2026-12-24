@@ -51,6 +51,19 @@ class RaceTarget:
 
 
 @dataclass(frozen=True)
+class OneWeek:
+    """Run days chosen for a single week, leaving the usual ones alone.
+
+    Attributes:
+        run_days: The weekdays to run on, ``'Mon'`` … ``'Sun'``.
+        long_run_day: The weekday for the long run, or ``None``.
+    """
+
+    run_days: tuple[str, ...]
+    long_run_day: str | None = None
+
+
+@dataclass(frozen=True)
 class WeekAhead:
     """One week of the month ahead, placed on days.
 
@@ -326,6 +339,7 @@ def weeks_ahead(
     run_days: list[str] | None = None,
     long_run_day: str | None = None,
     cfg: AnalysisConfig = DEFAULTS,
+    this_week: OneWeek | None = None,
 ) -> list[WeekAhead]:
     """This week and the ``cfg.plan_month_weeks`` after it, on days.
 
@@ -340,6 +354,8 @@ def weeks_ahead(
         run_days: The user's chosen weekdays, or ``None`` for habit.
         long_run_day: The user's chosen long-run day, or ``None``.
         cfg: Analysis configuration.
+        this_week: Days chosen for this week alone. They place week one and
+            nothing after it.
 
     Returns:
         Up to five weeks, this one first. Empty when there is no plan.
@@ -351,6 +367,21 @@ def weeks_ahead(
     def place(sessions: list[Session], start: dt.date) -> WeekSchedule:
         return _on_days(sessions, detail, start, race, run_days, long_run_day, cfg)
 
+    if this_week is None:
+        now = place(plan.sessions, monday)
+    else:
+        now = replace(
+            _on_days(
+                plan.sessions,
+                detail,
+                monday,
+                race,
+                list(this_week.run_days),
+                this_week.long_run_day,
+                cfg,
+            ),
+            source=plan_mod.THIS_WEEK,
+        )
     first = block[0] if block else None
     out = [
         WeekAhead(
@@ -360,7 +391,7 @@ def weeks_ahead(
             first.recovery if first else False,
             first.note if first else None,
             plan.sessions,
-            place(plan.sessions, monday),
+            now,
         )
     ]
     if block:

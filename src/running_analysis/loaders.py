@@ -5,6 +5,7 @@ timestamps.
 from __future__ import annotations
 
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Iterator
 
@@ -57,6 +58,10 @@ def _read_typed(path: Path, str_cols: set[str], dt_cols: set[str]) -> pd.DataFra
 _STREAM_CACHE: dict[Path, tuple[tuple[int, int], pd.DataFrame]] = {}
 _STREAM_CACHE_LOCK = threading.Lock()
 
+# The C reader lets go of the interpreter lock while it parses, so a few files
+# at once nearly halves a cold read. More threads than this gain nothing.
+_PARSE_THREADS = 4
+
 
 def _read_stream_cached(path: Path) -> pd.DataFrame:
     stat = path.stat()
@@ -103,5 +108,7 @@ def iter_streams(data_dir: Path) -> Iterator[tuple[str, pd.DataFrame]]:
         gone = [p for p in _STREAM_CACHE if p.parent == here and p not in resolved]
         for stale in gone:
             del _STREAM_CACHE[stale]
-    for path in paths:
-        yield path.stem, _read_stream_cached(path.resolve())
+    with ThreadPoolExecutor(_PARSE_THREADS) as pool:
+        frames = pool.map(_read_stream_cached, [path.resolve() for path in paths])
+        for path, frame in zip(paths, frames, strict=True):
+            yield path.stem, frame

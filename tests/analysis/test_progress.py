@@ -394,7 +394,7 @@ def test_slice_stats_matches_a_pandas_groupby():
     for name in ('alt', 'hr', 'gct'):
         cols[name][rng.random(n) < 0.2] = np.nan
     cols['vo'][slices == 3] = np.nan  # a slice with nothing at all
-    got = _slice_stats(slices, cols)
+    got = pd.DataFrame(_slice_stats(slices, cols))
     g = pd.DataFrame({'slice': slices, **cols}).groupby('slice')
     want = pd.DataFrame(
         {
@@ -412,5 +412,5 @@ def test_slice_stats_matches_a_pandas_groupby():
             'gct_ms': g['gct'].mean(),
             'vo_mm': g['vo'].mean(),
         }
-    )
+    ).reset_index(drop=True)
     pd.testing.assert_frame_equal(got, want, check_dtype=False, rtol=1e-12)

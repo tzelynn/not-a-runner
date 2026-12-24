@@ -33,7 +33,10 @@ def append_rows(
         os.makedirs(parent, exist_ok=True)
 
     frames = []
+    existing = None
     if os.path.exists(csv_path):
+        with open(csv_path, encoding='utf-8', newline='') as fh:
+            existing = fh.read()
         frames.append(pd.read_csv(csv_path, dtype=str, keep_default_na=False))
     if rows:
         frames.append(pd.DataFrame(rows, dtype=object))
@@ -54,5 +57,11 @@ def append_rows(
     combined = combined.where(combined.notna(), '').astype(str)
     combined = combined.drop_duplicates(subset=key_cols, keep='last')
 
-    combined.to_csv(csv_path, index=False)
+    # Today's wellness is fetched again on every pull and usually comes back the
+    # same. Leaving the file alone then keeps its modification time truthful,
+    # which is how the app knows that nothing needs rebuilding.
+    text = combined.to_csv(index=False, lineterminator='\n')
+    if existing is None or text != existing:
+        with open(csv_path, 'w', encoding='utf-8', newline='') as fh:
+            fh.write(text)
     return len(combined)

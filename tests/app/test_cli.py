@@ -1,4 +1,5 @@
 import socket
+import threading
 
 import pytest
 
@@ -59,6 +60,24 @@ def test_the_opening_url_carries_a_token_and_the_browser_is_not_forced(
     assert 'http://127.0.0.1:' in printed
     assert '?token=' in printed
     assert opened == []
+
+
+def test_the_launcher_gets_the_next_rebuild_ready(monkeypatch, tmp_path):
+    from runner_app import tasks
+
+    _no_serving(monkeypatch, tmp_path)
+    warmed = threading.Event()
+    monkeypatch.setattr(tasks, 'warm_up', lambda settings: warmed.set())
+    assert cli.main(['--no-browser']) == 0
+    assert warmed.wait(5)
+
+
+@pytest.fixture(autouse=True)
+def _no_warm_up(monkeypatch):
+    # started from a checkout, the launcher would read the developer's own runs
+    from runner_app import tasks
+
+    monkeypatch.setattr(tasks, 'warm_up', lambda settings: None)
 
 
 def _no_serving(monkeypatch, tmp_path):

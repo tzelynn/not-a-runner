@@ -11,6 +11,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
+import numpy as np
 import pandas as pd
 
 from . import formatting as fmt
@@ -106,26 +107,34 @@ def weekly_summary(detail: pd.DataFrame) -> pd.DataFrame:
         return pd.DataFrame(columns=columns)
     df = detail.copy()
     df['week_start'] = _times(df).dt.to_period('W').dt.start_time
-    rows = []
-    for week, group in df.groupby('week_start'):
-        zone_total = (
-            pd.to_numeric(group[['easy_s', 'moderate_s', 'hard_s']].sum(axis=1))
-            .dropna()
-            .sum()
+    # coerced once for the whole history, not once per week: this runs several
+    # times per analysis
+    amounts = {
+        name: np.nan_to_num(pd.to_numeric(df[name], errors='coerce').to_numpy(float))
+        for name in (
+            'distance_m',
+            'duration_s',
+            'trimp',
+            'easy_s',
+            'moderate_s',
+            'hard_s',
         )
-        easy = pd.to_numeric(group['easy_s'], errors='coerce').dropna().sum()
+    }
+    amounts['zoned_s'] = amounts['easy_s'] + amounts['moderate_s'] + amounts['hard_s']
+    rows = []
+    for week, index in df.groupby('week_start').indices.items():
+        if pd.isna(week):
+            continue
+        total = {name: float(values[index].sum()) for name, values in amounts.items()}
+        zoned = total['zoned_s']
         rows.append(
             {
-                'week_start': week,
-                'runs': int(len(group)),
-                'distance_km': float(
-                    pd.to_numeric(group['distance_m'], errors='coerce').sum() / 1000.0
-                ),
-                'duration_s': float(
-                    pd.to_numeric(group['duration_s'], errors='coerce').sum()
-                ),
-                'trimp': float(pd.to_numeric(group['trimp'], errors='coerce').sum()),
-                'easy_share': float(easy / zone_total) if zone_total > 0 else None,
+                'week_start': pd.Timestamp(week),
+                'runs': len(index),
+                'distance_km': total['distance_m'] / 1000.0,
+                'duration_s': total['duration_s'],
+                'trimp': total['trimp'],
+                'easy_share': total['easy_s'] / zoned if zoned > 0 else None,
             }
         )
     return pd.DataFrame(rows, columns=columns).sort_values('week_start')

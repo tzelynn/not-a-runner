@@ -16,9 +16,10 @@ from __future__ import annotations
 import csv
 import json
 import shutil
+import time
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from importlib import resources
 from pathlib import Path
 
@@ -89,12 +90,22 @@ def _race_target(params: dict | None):
     )
 
 
+def _one_week(week: dict | None):
+    """This week's own run days as the analysis takes them, or ``None``."""
+    from running_analysis.block import OneWeek
+
+    if week is None:
+        return None
+    return OneWeek(tuple(week['run_days']), week['long_run_day'])
+
+
 def _analyse(settings: Settings, log: Callable[[str], None]) -> dict:
     """Run the analysis and return the few numbers the job log reports."""
     from running_analysis.cli import run_analysis
 
     settings.out_path.mkdir(parents=True, exist_ok=True)
     params = load_race_params()
+    week = load_week_days()
     payload = run_analysis(
         settings.data_path,
         settings.out_path,
@@ -105,6 +116,8 @@ def _analyse(settings: Settings, log: Callable[[str], None]) -> dict:
         long_run_day=settings.long_run_day,
         race=_race_target(params),
         race_inputs=params,
+        this_week=_one_week(week),
+        week_inputs=week,
     )
     week = payload.get('week') or {}
     return {**payload['summary'], 'headline': week.get('headline')}
@@ -206,9 +219,13 @@ def sync(settings: Settings, mfa_prompt: Callable[[str], str]) -> Callable:
             if result['pull_error']:
                 raise RuntimeError(result['pull_error'])
             return result
+        params = load_race_params()
+        if _nothing_new(settings):
+            log('Nothing new since the last update.')
+            _stage(log, 'Done')
+            return result
         _stage(log, 'Reading your runs…')
         result['analysis'] = _analyse(settings, log)
-        params = load_race_params()
         if params is not None:
             _stage(log, 'Updating race projection…')
             try:
@@ -219,6 +236,45 @@ def sync(settings: Settings, mfa_prompt: Callable[[str], str]) -> Callable:
         return result
 
     return task
+
+
+def _nothing_new(settings: Settings) -> bool:
+    """Whether every dashboard already says what a rebuild would.
+
+    The race projection counts weeks from the day it was built, so unlike the
+    race screen's own staleness check this also wants it built today.
+    """
+    if dashboard(settings)[1]:
+        return False
+    if load_race_params() is None:
+        return True
+    payload, stale = race_dashboard(settings)
+    built = str((payload or {}).get('generated_at') or '')[:10]
+    return not stale and built == date.today().isoformat()
+
+
+#: How long a launch with nothing to rebuild waits before getting ready for the
+#: next rebuild, so that drawing the page has the machine to itself.
+WARM_UP_DELAY_S = 2.0
+
+
+def warm_up(settings: Settings, delay_s: float = WARM_UP_DELAY_S) -> None:
+    """Do the slow part of the next rebuild before anyone is waiting for it.
+
+    When the dashboard is stale the page is about to ask for a rebuild, so this
+    starts at once and that rebuild joins it part-way.
+
+    Args:
+        settings: Where the export is, and the age and sex to read it for.
+        delay_s: How long to hold off when nothing needs rebuilding.
+    """
+    if not has_data(settings):
+        return
+    if not dashboard(settings)[1]:
+        time.sleep(delay_s)
+    from running_analysis.cli import preload
+
+    preload(settings.data_path, _config(settings))
 
 
 def analyze(settings: Settings) -> Callable:
@@ -313,6 +369,85 @@ def clear_race(settings: Settings) -> bool:
             path.unlink()
             removed = True
     return removed
+
+
+# --- run days for one week -------------------------------------------------
+
+
+def _monday() -> str:
+    """The Monday of the current week, ``YYYY-MM-DD``."""
+    today = date.today()
+    return (today - timedelta(days=today.weekday())).isoformat()
+
+
+def save_week_days(run_days, long_run_day=None) -> dict:
+    """Store the days to run on this week, leaving the usual schedule alone.
+
+    Args:
+        run_days: The weekdays to run on.
+        long_run_day: The weekday for the long run, or ``None`` for wherever
+            it fits best.
+
+    Returns:
+        The stored choice, with the Monday it belongs to.
+
+    Raises:
+        ValueError: With a message meant for the user, if the days are not
+            weekdays or the long run is not on one of them.
+    """
+    if not isinstance(run_days, list) or not run_days:
+        raise ValueError('Pick at least one day.')
+    if any(paths.normalise_weekday(day) is None for day in run_days):
+        raise ValueError('Pick run days from Mon, Tue, Wed, Thu, Fri, Sat, Sun.')
+    days = paths.normalise_run_days(run_days)
+    long_day = paths.normalise_weekday(long_run_day)
+    if long_run_day and long_day not in days:
+        raise ValueError('The long-run day has to be one of your run days.')
+    stored = {
+        'week_start': _monday(),
+        'run_days': list(days),
+        'long_run_day': long_day,
+    }
+    path = paths.week_days_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(stored, indent=2), encoding='utf-8')
+    return stored
+
+
+def load_week_days() -> dict | None:
+    """Return this week's own run days, or ``None`` to use the usual ones.
+
+    A choice made in an earlier week has expired: it is ignored from Monday on,
+    so nobody has to remember to undo it.
+    """
+    try:
+        raw = json.loads(paths.week_days_path().read_text(encoding='utf-8'))
+    except OSError, ValueError:
+        return None
+    if not isinstance(raw, dict) or raw.get('week_start') != _monday():
+        return None
+    days = paths.normalise_run_days(raw.get('run_days'))
+    if days is None:
+        return None
+    long_day = paths.normalise_weekday(raw.get('long_run_day'))
+    return {
+        'week_start': raw['week_start'],
+        'run_days': list(days),
+        'long_run_day': long_day if long_day in days else None,
+    }
+
+
+def clear_week_days() -> bool:
+    """Put this week back on the usual days.
+
+    Returns:
+        Whether there was a choice to forget.
+    """
+    path = paths.week_days_path()
+    if not path.is_file():
+        return False
+    path.unlink()
+    return True
 
 
 # --- request parsing -------------------------------------------------------
@@ -492,7 +627,7 @@ def _read_payload(path: Path) -> dict | None:
     ``schema_version``: the renderer reads fields an older payload does not
     have, and would throw before it started waiting for the rebuild.
     """
-    from running_analysis.dashboard import SCHEMA_VERSION
+    from running_analysis.schema import SCHEMA_VERSION
 
     try:
         raw = json.loads(path.read_text(encoding='utf-8'))
@@ -512,10 +647,12 @@ def _stale(payload: dict | None, path: Path, inputs: list[Path]) -> bool:
     """
     if payload is None:
         return True
-    # the week is built towards the saved race; compared by content, because
-    # forgetting a race deletes its file and leaves no newer mtime behind
+    # the week is built towards the saved race, on this week's own days if it
+    # has any; compared by content, because forgetting either deletes its file
+    # and leaves no newer mtime behind
     if payload.get('kind') == 'dashboard' and (
         payload.get('race_inputs') != load_race_params()
+        or payload.get('week_inputs') != load_week_days()
     ):
         return True
     if payload.get('kind') == 'dashboard' and payload.get('today') != (
@@ -541,7 +678,7 @@ def input_signature(settings: Settings, kind: str) -> tuple:
     Two equal signatures mean nothing a rebuild reads has changed, so a
     rebuild that failed would fail again.
     """
-    inputs = [*_inputs(settings), paths.race_path()]
+    inputs = [*_inputs(settings), paths.race_path(), paths.week_days_path()]
     return (date.today().isoformat(), *(_mtime(p) for p in inputs))
 
 
@@ -655,9 +792,10 @@ def erase(settings: Settings, *, forget_credentials: bool = True) -> dict:
     """Delete everything this app stores on the machine.
 
     Removes the export directory (and the dashboards inside it), the sync
-    watermarks, the saved race, the cached Garmin OAuth tokens and -- unless
-    asked otherwise -- the keychain entry. Nothing is sent anywhere; nothing
-    is kept back. Files the user exported on purpose are theirs and stay.
+    watermarks, the saved race, this week's own run days, the cached Garmin
+    OAuth tokens and -- unless asked otherwise -- the keychain entry. Nothing
+    is sent anywhere; nothing is kept back. Files the user exported on purpose
+    are theirs and stay.
 
     Args:
         settings: Which data directory to remove.
@@ -675,6 +813,7 @@ def erase(settings: Settings, *, forget_credentials: bool = True) -> dict:
         settings.data_path,
         paths.state_path(),
         paths.race_path(),
+        paths.week_days_path(),
         Path(TOKEN_DIR).expanduser(),
     ]
     for target in targets:

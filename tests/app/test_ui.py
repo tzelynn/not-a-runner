@@ -9,6 +9,8 @@ between the file that holds the session token and the files an export inlines.
 
 import datetime as dt
 import re
+import subprocess
+import sys
 
 import pytest
 
@@ -117,6 +119,27 @@ def test_the_code_box_belongs_to_the_sync():
     assert "job.kind === 'sync' && job.state === 'awaiting_mfa'" in APP
 
 
+def test_the_control_on_today_changes_this_week_and_nothing_else():
+    # the usual days are a setting, reached from Settings and the weeks ahead
+    assert "button('editWeek', 'Change this week’s days'" in RENDER
+    save = APP[APP.index("$('btn-week-save')") :]
+    save = save[: save.index('});')]
+    assert '/api/week-days' in save and '/api/settings' not in save
+
+
+def test_the_first_paint_does_not_wait_for_the_science_stack():
+    # reading a payload back must not import what built it
+    code = (
+        'import sys; from runner_app import paths, server, tasks; '
+        'tasks.dashboard(paths.Settings(data_dir="/nowhere")); '
+        'print(sorted({"pandas", "scipy", "sklearn"} & set(sys.modules)))'
+    )
+    out = subprocess.run(
+        [sys.executable, '-c', code], capture_output=True, text=True, check=True
+    )
+    assert out.stdout.strip() == '[]'
+
+
 def test_hiding_an_element_actually_hides_it():
     # The script hides with the `hidden` property, but an author rule setting
     # `display` beats the browser's own `[hidden]` rule regardless of
@@ -139,6 +162,7 @@ def test_the_elements_that_depend_on_that_rule_are_the_ones_we_think():
     # Named rather than inferred, so a new hidden-toggled element is a test
     # failure someone has to look at.
     hidden_ids = set(re.findall(r"\$\('([\w-]+)'\)\.hidden", APP))
+    hidden_ids |= set(re.findall(r"openSheet\('([\w-]+)'\)", APP))
     assert hidden_ids == {
         'onboarding',
         'panel-settings',
@@ -146,6 +170,9 @@ def test_the_elements_that_depend_on_that_rule_are_the_ones_we_think():
         'mfa',
         'btn-job-close',
         'days-sheet',
+        'week-sheet',
+        'btn-week-reset',
+        'settings-week-days',
         'race-sheet',
         'btn-race-forget',
         'panel-today',
@@ -203,6 +230,7 @@ def test_every_payload_field_the_renderer_reads_is_written(payloads):
         'data_dir',
         'run_days',
         'long_run_day',
+        'week_days',
         'race_date',
         'goal_time',
         'goal_pace',
