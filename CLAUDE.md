@@ -142,11 +142,11 @@ on Python 3.14. The lazily imported packages (`running_analysis`,
 | File | Responsibility |
 |------|----------------|
 | `auth.py` | Login: resume from token cache (`~/.garmin_export/`), else fresh login with MFA prompt, using the `email`/`password` arguments when given (the app's keychain pair) and the environment/`.env` otherwise. `garminconnect` import is **deferred** inside `_default_factory` so the module imports without the dep. |
-| `client.py` | `call_with_retry(fn, ...)` — exponential backoff on HTTP 429/5xx. All network calls route through this. `fetch_ahead` — a few items fetched at once, yielded in order, one client copy per worker. `is_throttled` — is this failure a 429. |
+| `client.py` | `call_with_retry(fn, ...)` — exponential backoff on HTTP 429/5xx. All network calls route through this. `fetch_ahead` — a few calls in flight at once (an item may take several, given as a list), yielded per item in order, one client copy per worker. `is_throttled` — is this failure a 429. |
 | `state.py` | Read/write `.sync_state.json` watermarks (`last_activity_start`, `last_wellness_date`). |
-| `writers.py` | `append_rows(csv_path, rows, columns, key)` — the ONLY CSV writer. Stable schema + dedupe. |
+| `writers.py` | `append_rows(csv_path, rows, columns, key)` — the ONLY CSV writer. Stable schema + dedupe. Leaves the file untouched when nothing in it would change. |
 | `activities.py` | Pure flatteners (`flatten_activity/_splits/_stream`) + column lists (`ACTIVITY_COLUMNS`, `SPLIT_COLUMNS`, `STREAM_COLUMNS`), and fetch functions (`fetch_activities` pagination, `fetch_splits_raw`, `fetch_stream_raw`). |
-| `wellness.py` | Pure `flatten_wellness` + `WELLNESS_COLUMNS`, and fetch (`iter_dates`, `fetch_day`). |
+| `wellness.py` | Pure `flatten_wellness` + `WELLNESS_COLUMNS`, and fetch (`iter_dates`, `fetch_source` over `SOURCES`). |
 | `cli.py` | `run_pull(...)` orchestration + `main()` argparse entrypoint (`pull`). |
 | `__main__.py` | `sys.exit(main())`. |
 
@@ -158,7 +158,8 @@ orchestration, and everything between them is a pure metric module.
 | File | Responsibility |
 |------|----------------|
 | `config.py` | `AnalysisConfig` (frozen dataclass) + the `DEFAULTS` instance. Every constant is a published value with a citation in the design spec. Override with `dataclasses.replace(DEFAULTS, field=value)`. |
-| `loaders.py` | The only reader of the export CSVs, and the inverse of `writers.append_rows`: reads as strings, blanks → NaN, everything not listed as string/datetime → float. `load_activities` (filters to running by default), `load_splits`, `load_wellness`, `load_stream`, `iter_streams`. Numeric columns are parsed by the C reader with `float_precision='high'` (bit-identical to the old text-then-`to_numeric` read, ~3x faster), and `iter_streams` keeps parsed frames per file keyed on mtime+size, handing out copies, so a sync's second pass (the race) and later syncs re-parse only new streams. |
+| `schema.py` | `SCHEMA_VERSION`, in a module that imports nothing: the app reads it before its first paint and must not load pandas and scikit-learn for one number. `dashboard` re-exports it. |
+| `loaders.py` | The only reader of the export CSVs, and the inverse of `writers.append_rows`: reads as strings, blanks → NaN, everything not listed as string/datetime → float. `load_activities` (filters to running by default), `load_splits`, `load_wellness`, `load_stream`, `iter_streams`. Numeric columns are parsed by the C reader with `float_precision='high'` (bit-identical to the old text-then-`to_numeric` read, ~3x faster), and `iter_streams` keeps parsed frames per file keyed on mtime+size, handing out copies, so a sync's second pass (the race) and later syncs re-parse only new streams; the misses are parsed on `_PARSE_THREADS` threads. |
 | `gap.py` | Grade-adjusted pace off the Minetti 2002 cost-of-running polynomial: `grade_adjust_factor`, `gap_series`, `gap_pace` (sec per flat-equivalent km). Altitude is rolling-median smoothed; grade clamped to ±`cfg.grade_clamp`. |
 | `environment.py` | `temp_slowdown_pct` and `neutralize_pace_for_temp` — El Helou 2012 / Ely 2007 local linear approximation, zero at or below `cfg.temp_opt_c`. |
 | `zones.py` | Daniels–Gilbert VDOT primitives (`vo2_at_velocity`, `pct_vo2max_at_time`, `vdot_from_effort`, `velocity_at_vdot`) plus `hr_zones` (%HR-reserve Z1–Z5) and `pace_zones` (Daniels E/M/T/I/R, in sec/km). Unit discipline: velocity in m/min, time in minutes. |
@@ -173,7 +174,7 @@ orchestration, and everything between them is a pure metric module.
 | `readouts.py` | `run_readouts` → one plain-language `RunReadout` per run: the session type (`Easy`/`Long easy`/`Steady`/`Hard`), a tiered verdict judged against what that session asks for, a one-sentence `summary` (the main-screen line), the comparison with the athlete's own recent form, the one change that would improve the next one, and a `topic` key so the same advice can be merged with a matching insight. `advice_summary` collapses a window's advice by verdict and keeps the `activity_ids` behind each item |
 | `insights.py` | `derive_insights` → ranked `Insight(key, title, detail, action, tier, confidence, summary)` findings, plus the aggregates they share with the charts (`weekly_summary`, `intensity_shares`, `zone_totals`, `headline_stats`). `summary` is the short main-screen sentence; `detail` keeps the full reasoning for Details |
 | `plan.py` | `build_week_plan` → `WeekPlan`: the Today screen's lead. Collapses the frames above into one decision — a `build`/`hold`/`ease` stance with a one-sentence `summary` and the reasons behind it, a weekly volume and 80/20 intensity target, a `Session` menu (each with `km` and its zone `pace`) sized from the athlete's own run frequency, the `next_session`, and the recurring fixes from `advice_summary`. `week_schedule` → `WeekSchedule` lays that menu onto days: the user's chosen days or their habit (from `raceplan.weekday_volume_shares`), the long run on the chosen or biggest day, quality sessions placed so no two hard days (long run included) are closer than `cfg.plan_min_hard_gap_days`, easy kilometres split by habit, and a sentence for every compromise (merged easy runs, an unavoidable back-to-back). Empty — never invented — with no choice and too little history. Measures nothing new; every threshold is an `AnalysisConfig` field |
-| `block.py` | The week as part of a race block, and the month after it. `race_week_plan` turns `raceplan.block_weeks`' first week into the `WeekPlan` Today leads with (recent training keeps a veto: `_stance(ramping=True)` can still ease it); `weeks_ahead` puts this week plus `cfg.plan_month_weeks` on days, around `Window`s and the race. With no race the month repeats the week's target rather than inventing a ramp |
+| `block.py` | The week as part of a race block, and the month after it. `race_week_plan` turns `raceplan.block_weeks`' first week into the `WeekPlan` Today leads with (recent training keeps a veto: `_stance(ramping=True)` can still ease it); `weeks_ahead` puts this week plus `cfg.plan_month_weeks` on days, around `Window`s and the race. With no race the month repeats the week's target rather than inventing a ramp. `OneWeek` is the user's days for this week alone: it places week one (`source` `this_week`) and nothing after it |
 | `recovery.py` | `read_recovery` → `Recovery`: seven-day means of resting HR, HRV and sleep against a line (own 28-day baseline +3 bpm; baseline −0.5 SD; seven hours). The Today chip and the Trends chart both read it, so they cannot disagree |
 | `glossary.py` | One `Term` per metric the report prints: name, unit, hover gloss, definition, `direction` (which way is better), `improve` (what actually moves it) + `improve_source`, published reference range, citation. `reference=None` means the literature has no threshold, not that one was forgotten. `direction_phrase` / `improve_label` render the two new fields. |
 | `norms.py` | The ONLY module that compares the athlete to other people: published percentile distributions by age band and sex (VO₂max/VDOT, HRmax, resting HR), `percentile_of`, `compare`, `placement_verdict` (which direction is favourable, in one sentence), `profile_comparisons`. Tables carry their own citation, cohort caveat, `modelled` and `age_banded` flags. |
@@ -187,7 +188,7 @@ orchestration, and everything between them is a pure metric module.
 | `durability.py` | The two things a pace model cannot see. `measure_durability` reads fatigue resistance off the median decoupling of the athlete's long runs; `assess_readiness` prices weekly volume and longest run against the race distance; `derate` combines them into a signed percentage of race pace, capped, with a sentence per component. The durability part is a *deviation* from typical, because the race-fitted models already contain the typical decline. |
 | `racetime.py` | `time_at_vdot` (the brentq fixed point that finally wires up `zones.velocity_at_vdot`), `riegel_exponent`, `tanda_pace`, and `predict_time` — the five-model ensemble. Members declare a `family` and are pooled within it before being pooled across (`_generalised_mean` / `_pool`), only the disagreement their own errors cannot explain is charged (`_heterogeneity`: DerSimonian-Laird `tau²`, Higgins-Thompson `I²`), each member's sigma is grown by how far it extrapolates from its anchor, Daniels is widened by endurance-index mismatch, fitness uncertainty is folded in *in quadrature*, and the `durability` derate is applied last. |
 | `raceplan.py` | `build_race_plan` → `RacePlan`: phases back-computed from the race date, weekly volume/intensity/sessions priced in *that week's projected* zones, reflowed around `Window` inactivity. `weekday_volume_shares` reads which days of the week the athlete actually runs, and how far, so a `Window` costs only the days it covers rather than the whole week it touches. `volume_to_trimp` is the loop — planned kilometres become planned load in the athlete's own units, and that drives the projection. `assess_goal` → `GoalAssessment`. |
-| `cli.py` | `_load_context(...)` (the shared load path), `run_analysis(...)` and `run_race(...)` — each returns its payload and writes it atomically (`write_payload`: temp file + replace, `allow_nan=False`) as `dashboard.json` / `race_dashboard.json` — plus the `main()` argparse entrypoint (`analyze` and `race`), which prints one summary line naming the file. `--age`/`--sex` build the `AnalysisConfig` via `dataclasses.replace`; the race inputs and the run days are function arguments, not config. |
+| `cli.py` | `_load_context(...)` (the shared load path), `run_analysis(...)` and `run_race(...)` — each returns its payload and writes it atomically (`write_payload`: temp file + replace, `allow_nan=False`) as `dashboard.json` / `race_dashboard.json` — plus `preload` (the day-independent stages ahead of time, writing nothing), `_once` (the memo they share) and the `main()` argparse entrypoint (`analyze` and `race`), which prints one summary line naming the file. `--age`/`--sex` build the `AnalysisConfig` via `dataclasses.replace`; the race inputs and the run days are function arguments, not config. |
 | `__main__.py` | `sys.exit(main())`. |
 
 `run_analysis` is the whole pipeline in order: load CSVs → `derive_profile` →
@@ -216,15 +217,15 @@ nothing here decides a number.
 
 | File | Responsibility |
 |------|----------------|
-| `paths.py` | `Settings` (frozen dataclass: `data_dir`, `age`, `sex`, `email`, `run_days`, `long_run_day`) plus load/save/normalise (`normalise_run_days`, `normalise_weekday`; a long-run day outside the chosen days is dropped). `race_path()` is the saved race. Everything the app writes lives under one directory (`~/.not-a-runner`, or `$NOT_A_RUNNER_HOME`) so "erase everything" is enumerable. Corrupt or partial settings degrade to defaults rather than raising — the app must start so the user can fix them |
+| `paths.py` | `Settings` (frozen dataclass: `data_dir`, `age`, `sex`, `email`, `run_days`, `long_run_day`) plus load/save/normalise (`normalise_run_days`, `normalise_weekday`; a long-run day outside the chosen days is dropped). `race_path()` is the saved race, `week_days_path()` the run days for one week. Everything the app writes lives under one directory (`~/.not-a-runner`, or `$NOT_A_RUNNER_HOME`) so "erase everything" is enumerable. Corrupt or partial settings degrade to defaults rather than raising — the app must start so the user can fix them |
 | `credentials.py` | The Garmin password, and only it. `store`/`load`/`clear` over the OS keychain via `keyring`; `GARMIN_EMAIL`/`GARMIN_PASSWORD` stay a *read* fallback, reported as the weaker `source`. With no keychain backend, `store` **raises** rather than inventing a plaintext file of its own. |
 | `jobs.py` | `JobRunner` — one background task at a time on a worker thread, a capped log the page polls, a `stage` line for the toolbar pill (set through `emit.stage`), and the MFA gate: `request_mfa` is handed to `auth.get_client` in place of `input`, parks the worker on a `threading.Event`, and `submit_mfa` releases it. `cancel_mfa` releases it *without* a code and `request_mfa` then raises `MfaAbandoned` (also on timeout), so a prompt the user cannot answer does not hold the runner, and `_displace_mfa_prompt` does the same automatically for any job that is not a sync — the analysis and the race projection touch Garmin nowhere and must never sit behind a code box |
-| `tasks.py` | The ONLY module that imports `garmin_export` / `running_analysis`. `sync` is one job — pull, then `run_analysis`, then re-project the saved race — that analyses what is on disk even when the pull fails (and says so in `pull_error`), but not when the code prompt was abandoned. `analyze`, `race`; the saved race (`save_race_params` / `load_race_params` / `clear_race`); the race form parsers (`parse_race_params`, `parse_duration`); `dashboard` / `race_dashboard` read a payload and say whether it is stale (`_stale`: missing, built for another day, or older than an input) and `input_signature` fingerprints those inputs; `web_file` reads the page files; `export_html`; `data_summary`, `erase` and `archive` |
+| `tasks.py` | The ONLY module that imports `garmin_export` / `running_analysis`. `sync` is one job — pull, then `run_analysis`, then re-project the saved race — that analyses what is on disk even when the pull fails (and says so in `pull_error`), but not when the code prompt was abandoned. `analyze`, `race`; the saved race (`save_race_params` / `load_race_params` / `clear_race`); this week's own run days (`save_week_days` / `load_week_days` / `clear_week_days`); `warm_up`, which the launcher runs on a thread to have the slow stages ready; the race form parsers (`parse_race_params`, `parse_duration`); `dashboard` / `race_dashboard` read a payload and say whether it is stale (`_stale`: missing, built for another day, or older than an input) and `input_signature` fingerprints those inputs; `web_file` reads the page files; `export_html`; `data_summary`, `erase` and `archive` |
 | `security.py` | `new_token`, `host_is_loopback`, `SessionGuard` and `CSP`. The four defences: per-start session token (URL once → `HttpOnly` `SameSite=strict` cookie, stripped from the address bar by a redirect), `Host` allow-list, `X-Session-Token` on every mutating request, and `default-src 'none'`. |
-| `server.py` | `create_app(token)` and the route table. Static page files from `STATIC`; `/app.js` with the token substituted for `TOKEN_PLACEHOLDER` once. `GET /api/dashboard` and `GET /api/race/dashboard` return the payload and start a rebuild when it is stale (`_refresh`, which will not retry a rebuild that failed on unchanged inputs); `POST /api/export`; the job routes; settings (including a run-days-only partial update), credentials, archive and erase. Routes validate, delegate to `tasks`, return JSON. No analysis, no formatting |
+| `server.py` | `create_app(token)` and the route table. Static page files from `STATIC`; `/app.js` with the token substituted for `TOKEN_PLACEHOLDER` once. `GET /api/dashboard` and `GET /api/race/dashboard` return the payload and start a rebuild when it is stale (`_refresh`, which will not retry a rebuild that failed on unchanged inputs); `POST /api/export`; the job routes; settings (including a run-days-only partial update), `POST`/`DELETE /api/week-days` for this week alone, credentials, archive and erase. Routes validate, delegate to `tasks`, return JSON. No analysis, no formatting |
 | `cli.py` | `main()` — argparse, the loopback refusal, `free_port`, the printed URL. Opens the native window by default (`window.run`); `--browser` serves and opens the default browser instead, `--no-browser` only serves and prints |
 | `window.py` | `run(app, host, port, url)` — uvicorn on a daemon thread (`_serve` waits for it to listen), then a `pywebview` window (WKWebView) on that same loopback URL, with a native menu (`_menu`: Sync, Export, the screens, Settings) that calls into the page through `window.NARApp`. Downloads allowed, external links to the default browser. The server and its defences are unchanged by the window. |
-| `web/index.html` | The page skeleton: sidebar, toolbar with the Sync pill, one panel per screen, Settings, and the sheets (job log, MFA code, run days, race form). No inline script, no handler attributes. |
+| `web/index.html` | The page skeleton: sidebar, toolbar with the Sync pill, one panel per screen, Settings, and the sheets (job log, MFA code, this week's days, usual days, race form). No inline script, no handler attributes. |
 | `web/icon.png` | The Dock icon when run from source (`window.run` passes it to `webview.start`). Rendered, like the bundle's `scripts/icon/icon.icns`, from `scripts/icon/icon.svg`; change the SVG and re-render both. |
 | `web/app.css` | The palette (the old report's data colours on navy-tinted neutrals, light and dark) and every class the page and the charts use. Opens with `[hidden] { display: none !important; }`. |
 | `web/charts.js` | `window.Charts`: hand-built SVG — `lineChart` (one axis, `clock` ticks on round minutes for an axis in seconds, bands, ribbon, inverted pace axes, linked hover across a `group`, draggable marker, legend), `stackedColumns`, `zoneBar`, `waterfall`, `dotWhisker`, `dumbbell` (two periods per row, hollow = caveated), `miniColumns` (a stat tile's columns), `percentileStrip`, `paceRuler`, `timeline` (click a week, drag a range) — plus the shared tooltip. Colours are CSS custom properties, never literals. No library. |
@@ -236,9 +237,9 @@ nothing here decides a number.
 functions with the same arguments the CLI would pass, so the payloads it
 writes are the CLI's, and the page draws them without deciding anything.
 
-Tests mirror modules: `tests/` covers `garmin_export` (46 tests),
-`tests/analysis/` covers `running_analysis` (584), `tests/app/` covers
-`runner_app` (163). Pure logic is unit-tested against fixtures; network is
+Tests mirror modules: `tests/` covers `garmin_export` (49 tests),
+`tests/analysis/` covers `running_analysis` (590), `tests/app/` covers
+`runner_app` (172). Pure logic is unit-tested against fixtures; network is
 exercised via injected fakes (no real API in the suite). The app tests are the
 exception to "fakes": `tests/app/conftest.py` starts **a real uvicorn server on
 a real port** and drives it over real HTTP with `urllib`, because the cookie,
@@ -554,6 +555,18 @@ layer and a mocked transport would assert nothing.
   so the page dims rather than blanks. A rebuild that failed is not retried
   until `tasks.input_signature` changes, or every page load would start it
   again. There is no background sync — the spec decided against it.
+- **This week's days and the usual days are two controls.** The button on
+  Today's week changes this week only (`week_days.json`, stamped with its
+  Monday, so it expires by itself and is never undone by hand); the usual days
+  live in `settings.json` and are changed from Settings or the weeks ahead. In
+  the week sheet, days already run are locked on and missed ones locked off, so
+  a missed session moves to the days that are left. The one-week choice is
+  echoed as `week_inputs` and compared by content in `_stale`, like the race.
+  It is not an input to the race projection, which must not rebuild for it.
+- **A sync that brought nothing rebuilds nothing** (`tasks._nothing_new`). This
+  rests on `append_rows` not touching an unchanged file, because today's
+  wellness is re-fetched every time. The race also has to have been projected
+  today, since it counts weeks from the day it was built.
 - **Run days and the race are settings, not arguments typed each time.** Run
   days live in `settings.json` and are passed to `run_analysis`; the race
   lives in `race.json` (`paths.race_path`, in `erase`'s list) and every sync
@@ -659,6 +672,15 @@ layer and a mocked transport would assert nothing.
 
 ### Analysis
 
+- **`cli._once` answers only from an unchanged export and config.** The key is
+  every input file's mtime and size plus the whole `cfg`, taken *before* the
+  files are read. Only stages that read neither today's date, the race nor the
+  run days belong in it: the context, the progress comparison and the factor
+  ranking. Paces, load and the week are rebuilt every time. What it returns is
+  shared, so don't modify it (`_load_context` hands out copies).
+- **`progress._HeldOut` solves on a QR triangle, not on the rows.** Forward
+  selection scores dozens of condition sets on the same folds; the triangle has
+  the same least-squares solution for any subset of its columns.
 - **`gap_pace` returns `None`, not NaN, when altitude is all-NaN** (treadmill
   runs). The guard is the `np.isfinite(adj_dist)` check on the summed
   grade-adjusted distance — without it every downstream metric inherits a NaN
@@ -964,8 +986,8 @@ payload and every chart has a table toggle.
 ### App (under `~/.not-a-runner/`, or `$NOT_A_RUNNER_HOME`)
 
 `settings.json` (data directory, age, sex, e-mail, run days, long-run day —
-never a password), `race.json` (the saved race the sync re-projects) and
-`sync_state.json` (the watermarks; the app's own copy, so it does not depend on
+never a password), `race.json` (the saved race the sync re-projects),
+`week_days.json` (run days for the current week only) and `sync_state.json` (the watermarks; the app's own copy, so it does not depend on
 the cwd the way the CLI's `./.sync_state.json` does). The data directory itself
 is wherever settings point — a checkout's `data/` is adopted on first run when
 it already holds an export, otherwise `~/.not-a-runner/data`.
@@ -978,7 +1000,7 @@ user's file, made on purpose, and `erase` leaves it alone.
 
 ## Status / known follow-ups
 
-- Fully unit-tested (793 tests: 46 export + 584 analysis + 163 app).
+- Fully unit-tested (811 tests: 49 export + 590 analysis + 172 app).
 - **The Mac app is built** — `src/runner_app/`, console script
   `not-a-runner`, spec at
   `docs/superpowers/specs/2026-12-14-mac-app-dashboards-design.md`. Against the

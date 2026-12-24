@@ -111,21 +111,26 @@ def iter_dates(since, today: str) -> list[str]:
     return out
 
 
-def fetch_day(garmin, date_str: str, sleep=time.sleep) -> dict:
-    """Fetch the three raw wellness payloads for one day.
+#: The payloads one wellness row is made of, in the order ``flatten_wellness``
+#: takes them, and the client method each comes from.
+SOURCES = {
+    'stats': 'get_stats',
+    'sleep': 'get_sleep_data',
+    'hrv': 'get_hrv_data',
+}
+
+
+def fetch_source(garmin, date_str: str, source: str, sleep=time.sleep):
+    """Fetch one of the raw wellness payloads for one day.
 
     Args:
         garmin: Authenticated Garmin client.
         date_str: ISO-8601 date to fetch.
+        source: A key of ``SOURCES``.
         sleep: Sleep function used between retries, injectable so tests run
             without real delays.
 
     Returns:
-        The raw payloads under keys ``'stats'``, ``'sleep'`` and ``'hrv'``,
-        shaped for :func:`flatten_wellness`.
+        The raw payload.
     """
-    return {
-        'stats': call_with_retry(garmin.get_stats, date_str, sleep=sleep),
-        'sleep': call_with_retry(garmin.get_sleep_data, date_str, sleep=sleep),
-        'hrv': call_with_retry(garmin.get_hrv_data, date_str, sleep=sleep),
-    }
+    return call_with_retry(getattr(garmin, SOURCES[source]), date_str, sleep=sleep)

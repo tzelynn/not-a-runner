@@ -122,11 +122,15 @@ def main(argv: list[str] | None = None) -> int:
 
     import uvicorn
 
+    from runner_app import tasks
     from runner_app.server import create_app
 
     app = create_app()
     port = free_port(args.host, args.port)
     url = f'http://{args.host}:{port}/?token={app.state.token}'
+    threading.Thread(
+        target=tasks.warm_up, args=(app.state.settings,), name='warm-up', daemon=True
+    ).start()
 
     if not (args.browser or args.no_browser):
         try:

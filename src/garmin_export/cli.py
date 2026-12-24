@@ -101,14 +101,18 @@ def run_pull(
         summary['errors'] += 1
         activities_fetch_ok = False
 
-    def fetch_detail(worker, act):
-        aid = act.get('activityId')
-        splits = _attempt(A.fetch_splits_raw, worker, aid, sleep=sleep)
-        if os.path.exists(os.path.join(streams_dir, f'{aid}.csv')):
-            return splits, (None, None)
-        return splits, _attempt(A.fetch_stream_raw, worker, aid, sleep=sleep)
+    def fetch_splits(worker, act):
+        return _attempt(A.fetch_splits_raw, worker, act.get('activityId'), sleep=sleep)
 
-    for act, (splits_got, stream_got) in fetch_ahead(garmin, raw_acts, fetch_detail):
+    def fetch_stream(worker, act):
+        aid = act.get('activityId')
+        if os.path.exists(os.path.join(streams_dir, f'{aid}.csv')):
+            return None, None
+        return _attempt(A.fetch_stream_raw, worker, aid, sleep=sleep)
+
+    for act, (splits_got, stream_got) in fetch_ahead(
+        garmin, raw_acts, [fetch_splits, fetch_stream]
+    ):
         aid = act.get('activityId')
         try:
             append_rows(
@@ -188,17 +192,21 @@ def run_pull(
             anchor = date.fromisoformat(today) - timedelta(days=1)
         since_well = anchor.isoformat()
 
-    def fetch_wellness(worker, day):
-        return _attempt(W.fetch_day, worker, day, sleep=sleep)
+    def fetch_source(source):
+        def fetch(worker, day):
+            return _attempt(W.fetch_source, worker, day, source, sleep=sleep)
+
+        return fetch
 
     days = W.iter_dates(since_well, today)
-    for day, (payloads, error) in fetch_ahead(garmin, days, fetch_wellness):
+    fetches = [fetch_source(source) for source in W.SOURCES]
+    for day, got in fetch_ahead(garmin, days, fetches):
         try:
+            error = next((error for _, error in got if error), None)
             if error:
                 raise error
-            row = W.flatten_wellness(
-                day, payloads['stats'], payloads['sleep'], payloads['hrv']
-            )
+            stats, sleep_data, hrv = (payload for payload, _ in got)
+            row = W.flatten_wellness(day, stats, sleep_data, hrv)
             append_rows(wellness_csv, [row], W.WELLNESS_COLUMNS, 'date')
             summary['wellness_days'] += 1
             # Don't record today as synced — it's still finalizing. Leaving the

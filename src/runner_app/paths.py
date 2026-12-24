@@ -17,6 +17,7 @@ DEFAULT_APP_DIR = Path.home() / '.not-a-runner'
 SETTINGS_NAME = 'settings.json'
 STATE_NAME = 'sync_state.json'
 RACE_NAME = 'race.json'
+WEEK_DAYS_NAME = 'week_days.json'
 
 #: Weekday names as the settings store them, Monday first.
 WEEKDAYS = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
@@ -46,6 +47,11 @@ def state_path() -> Path:
 def race_path() -> Path:
     """Return the path of the last-submitted race inputs."""
     return app_dir() / RACE_NAME
+
+
+def week_days_path() -> Path:
+    """Return the path of the run days chosen for one week only."""
+    return app_dir() / WEEK_DAYS_NAME
 
 
 @dataclass(frozen=True)

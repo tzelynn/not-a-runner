@@ -146,6 +146,7 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
         return JSONResponse(
             {
                 'settings': asdict(settings),
+                'week_days': tasks.load_week_days(),
                 'credentials': {
                     'source': source,
                     'email': email,
@@ -378,6 +379,21 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
         )
         request.app.state.settings = saved
         return JSONResponse(asdict(saved))
+
+    @app.post('/api/week-days')
+    async def save_week_days(request: Request) -> JSONResponse:
+        """Choose the run days for this week alone; the usual ones stand."""
+        body = await _payload(request)
+        try:
+            saved = tasks.save_week_days(body.get('run_days'), body.get('long_run_day'))
+        except ValueError as exc:
+            return _bad(str(exc))
+        return JSONResponse(saved)
+
+    @app.delete('/api/week-days')
+    async def forget_week_days(request: Request) -> JSONResponse:
+        """Put this week back on the usual run days."""
+        return JSONResponse({'removed': tasks.clear_week_days()})
 
     @app.post('/api/credentials')
     async def save_credentials(request: Request) -> JSONResponse:

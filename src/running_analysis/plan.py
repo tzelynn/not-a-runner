@@ -558,6 +558,7 @@ WEEKDAYS = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
 
 HABIT = 'habit'
 CHOSEN = 'chosen'
+THIS_WEEK = 'this_week'
 
 LONG = 'long'
 QUALITY = 'quality'
@@ -600,8 +601,8 @@ class WeekSchedule:
     Attributes:
         days: Seven ``ScheduledDay`` entries, Monday first, or empty when the
             history cannot say which days to use and the user has not chosen.
-        source: ``habit`` (read from the athlete's own run days) or
-            ``chosen`` (the user picked them).
+        source: ``habit`` (read from the athlete's own run days), ``chosen``
+            (the user picked them) or ``this_week`` (picked for one week only).
         run_days: The weekdays used, ``Mon`` … ``Sun``.
         long_day: The weekday the long run went on, or ``None``.
         notes: One sentence per compromise made — sessions merged because

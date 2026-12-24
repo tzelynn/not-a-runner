@@ -172,6 +172,7 @@ button.link, .destructive-link {
 }
 .destructive-link { color: var(--critical); margin-right: auto; }
 button.link.small { font-size: 12px; }
+button.small { font-size: 12px; padding: 4px 10px; }
 input, select {
   font: inherit;
   padding: 6px 9px;
@@ -639,6 +640,8 @@ svg.ch { display: block; overflow: visible; }
 #mfa-code { font-size: 22px; letter-spacing: 0.2em; width: 100%; text-align: center; margin: 6px 0; }
 .days-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 6px; margin: 10px 0 14px; }
 .days-grid label { align-items: center; padding: 8px 0; border: 1px solid var(--border); border-radius: 8px; color: var(--text-primary); font-size: 12px; }
+.days-grid label.locked { background: var(--surface-2); color: var(--text-secondary); }
+.sheet-switch { margin: 12px 0 0; }
 .away-row { display: flex; gap: 8px; align-items: flex-end; margin-bottom: 8px; flex-wrap: wrap; }
 .steps { padding-left: 18px; }
 .steps li { margin-bottom: 12px; }

@@ -76,9 +76,10 @@
         </section>
 
         <section class="card">
-          <h2>Run days</h2>
+          <h2>Usual run days</h2>
           <p class="lead" id="settings-days"></p>
-          <button type="button" id="btn-days-open">Choose run days</button>
+          <p class="muted small" id="settings-week-days" hidden></p>
+          <button type="button" id="btn-days-open">Change usual days</button>
         </section>
 
         <section class="card">
@@ -145,16 +146,31 @@
   </div>
 </div>
 
+<div class="sheet-backdrop" id="week-sheet" hidden>
+  <div class="sheet narrow" role="dialog" aria-modal="true" aria-labelledby="week-title" aria-describedby="week-lead">
+    <h2 id="week-title">This week’s run days</h2>
+    <p class="lead" id="week-lead"></p>
+    <div class="days-grid" id="week-grid" role="group" aria-label="Days to run this week"></div>
+    <label>Long run on <select id="week-long"></select></label>
+    <p class="sheet-switch muted small">Different days from now on? <button type="button" class="link small" id="btn-week-every">Change usual days</button></p>
+    <div class="button-row end">
+      <button type="button" id="btn-week-reset">Back to usual days</button>
+      <button type="button" id="btn-week-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-week-save">Save for this week</button>
+    </div>
+  </div>
+</div>
+
 <div class="sheet-backdrop" id="days-sheet" hidden>
-  <div class="sheet narrow" role="dialog" aria-labelledby="days-title">
-    <h2 id="days-title">Your run days</h2>
-    <p class="lead">Pick the days you can run. The week's sessions are placed on them, hard days kept apart.</p>
-    <div class="days-grid" id="days-grid"></div>
+  <div class="sheet narrow" role="dialog" aria-modal="true" aria-labelledby="days-title" aria-describedby="days-lead">
+    <h2 id="days-title">Usual run days</h2>
+    <p class="lead" id="days-lead"></p>
+    <div class="days-grid" id="days-grid" role="group" aria-label="Days you usually run"></div>
     <label>Long run on <select id="days-long"></select></label>
     <div class="button-row end">
-      <button type="button" id="btn-days-habit">Use my usual days</button>
+      <button type="button" id="btn-days-habit" data-tip="Read the days from your run history">Follow my history</button>
       <button type="button" id="btn-days-cancel">Cancel</button>
-      <button type="button" class="primary" id="btn-days-save">Save</button>
+      <button type="button" class="primary" id="btn-days-save">Save for every week</button>
     </div>
   </div>
 </div>

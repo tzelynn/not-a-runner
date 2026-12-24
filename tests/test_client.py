@@ -53,8 +53,39 @@ def test_fetch_ahead_overlaps_but_yields_in_order():
         barrier.wait()
         return item * 10
 
-    out = list(client.fetch_ahead(object(), [1, 2, 3, 4], fetch, workers=2))
-    assert out == [(1, 10), (2, 20), (3, 30), (4, 40)]
+    out = list(client.fetch_ahead(object(), [1, 2, 3, 4], [fetch], workers=2))
+    assert out == [(1, [10]), (2, [20]), (3, [30]), (4, [40])]
+
+
+def test_the_calls_for_one_item_overlap_and_stay_in_order():
+    barrier = threading.Barrier(2, timeout=5)
+
+    def call(name):
+        def fetch(worker, item):
+            barrier.wait()
+            return f'{name}{item}'
+
+        return fetch
+
+    out = list(client.fetch_ahead(object(), [1, 2], [call('a'), call('b')], workers=2))
+    assert out == [(1, ['a1', 'b1']), (2, ['a2', 'b2'])]
+
+
+def test_several_calls_per_item_never_exceed_the_worker_limit():
+    lock = threading.Lock()
+    running = peak = 0
+
+    def fetch(worker, item):
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        time.sleep(0.005)
+        with lock:
+            running -= 1
+
+    list(client.fetch_ahead(object(), range(8), [fetch] * 3, workers=4))
+    assert peak <= 4
 
 
 def test_fetch_ahead_workers_never_see_each_others_replies():
@@ -72,8 +103,8 @@ def test_fetch_ahead_workers_never_see_each_others_replies():
             self.garth = Garth()
 
     items = list(range(40))
-    out = client.fetch_ahead(Garmin(), items, lambda g, i: g.garth.request(i))
-    assert [result for _, result in out] == items
+    out = client.fetch_ahead(Garmin(), items, [lambda g, i: g.garth.request(i)])
+    assert [result for _, (result,) in out] == items
 
 
 def test_real_client_copies_do_not_share_garth():

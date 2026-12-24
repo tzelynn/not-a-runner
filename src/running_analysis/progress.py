@@ -209,7 +209,9 @@ def _column(stream: pd.DataFrame, name: str) -> np.ndarray:
     return pd.to_numeric(stream[name], errors='coerce').to_numpy(dtype=float)
 
 
-def _slice_stats(slices: np.ndarray, cols: dict[str, np.ndarray]) -> pd.DataFrame:
+def _slice_stats(
+    slices: np.ndarray, cols: dict[str, np.ndarray]
+) -> dict[str, np.ndarray]:
     """Per-slice aggregates of one stream, NaN-skipping like a pandas groupby.
 
     This is the hot loop of the Progress tab (one call per run, every sync), so
@@ -217,11 +219,13 @@ def _slice_stats(slices: np.ndarray, cols: dict[str, np.ndarray]) -> pd.DataFram
     than building a ``groupby`` per run. Missing values are skipped exactly as
     pandas skips them: ``first``/``last`` are the first and last *valid* value,
     ``mean`` ignores NaN and ``std`` is the NaN-skipping sample deviation.
+    Plain arrays come back, one value per slice in slice order: a frame per run
+    cost more than the arithmetic in it.
     """
     order = np.argsort(slices, kind='stable')
     key = slices[order]
     cols = {k: v[order] for k, v in cols.items()}
-    keys, starts = np.unique(key, return_index=True)
+    starts = np.unique(key, return_index=True)[1]
     n = len(key)
     counts = np.diff(np.append(starts, n))
 
@@ -256,24 +260,21 @@ def _slice_stats(slices: np.ndarray, cols: dict[str, np.ndarray]) -> pd.DataFram
     t = cols['t']
     t0 = np.minimum.reduceat(t, starts)
     t1 = np.maximum.reduceat(t, starts)
-    return pd.DataFrame(
-        {
-            'elapsed_s': t0,
-            'n': counts,
-            'span_s': t1 - t0,
-            'dist0': np.fmin.reduceat(cols['dist'], starts),
-            'dist1': np.fmax.reduceat(cols['dist'], starts),
-            'alt0': edge(cols['alt'], last=False),
-            'alt1': edge(cols['alt'], last=True),
-            'speed_mean': mean(cols['speed'])[0],
-            'speed_sd': std(cols['speed']),
-            'hr': mean(cols['hr'])[0],
-            'cadence_spm': mean(cols['cad'])[0],
-            'gct_ms': mean(cols['gct'])[0],
-            'vo_mm': mean(cols['vo'])[0],
-        },
-        index=pd.Index(keys, name='slice'),
-    )
+    return {
+        'elapsed_s': t0,
+        'n': counts,
+        'span_s': t1 - t0,
+        'dist0': np.fmin.reduceat(cols['dist'], starts),
+        'dist1': np.fmax.reduceat(cols['dist'], starts),
+        'alt0': edge(cols['alt'], last=False),
+        'alt1': edge(cols['alt'], last=True),
+        'speed_mean': mean(cols['speed'])[0],
+        'speed_sd': std(cols['speed']),
+        'hr': mean(cols['hr'])[0],
+        'cadence_spm': mean(cols['cad'])[0],
+        'gct_ms': mean(cols['gct'])[0],
+        'vo_mm': mean(cols['vo'])[0],
+    }
 
 
 def stream_minutes(
@@ -335,19 +336,19 @@ def stream_minutes(
         & np.isfinite(speed)
         & (speed >= cfg.progress_min_speed_mps)
         & np.isfinite(grade)
-        & (grade.abs() <= cfg.progress_flat_grade)
+        & (np.abs(grade) <= cfg.progress_flat_grade)
         & np.isfinite(cv)
         & (cv <= cfg.progress_steady_cv)
         & np.isfinite(out['hr'])
         & (out['hr'] > 0)
     )
-    out = out[keep].assign(speed_mps=speed[keep], km_before=out['dist0'][keep] / 1000.0)
-    with np.errstate(divide='ignore', invalid='ignore'):
-        stride = out['speed_mps'] / (out['cadence_spm'] / 60.0) * 100.0
-    out['stride_cm'] = stride.where(out['cadence_spm'] > 0)
+    out = {name: values[keep] for name, values in out.items()}
+    out['speed_mps'] = speed[keep]
+    out['km_before'] = out['dist0'] / 1000.0
     for name in ('gct_ms', 'vo_mm', 'cadence_spm'):
-        out[name] = out[name].where(out[name] > 0)
-    return out[columns].reset_index(drop=True)
+        out[name] = np.where(out[name] > 0, out[name], np.nan)
+    out['stride_cm'] = out['speed_mps'] / (out['cadence_spm'] / 60.0) * 100.0
+    return pd.DataFrame({name: out[name] for name in columns})
 
 
 def steady_minutes(
@@ -544,15 +545,37 @@ def _solve(x: np.ndarray, y: np.ndarray, lo, hi) -> np.ndarray:
     return lsq_linear(x, y, bounds=(lo, hi), method='bvls').x
 
 
-def _cv_rmse(frame, keys, medians, periods, groups, folds) -> float:
-    x, n_base = _design(frame, keys, medians, periods)
-    y = frame['hr'].to_numpy(dtype=float)
-    lo, hi = _bounds(n_base, keys)
-    errors = []
-    for train, test in GroupKFold(n_splits=folds).split(x, y, groups):
-        coef = _solve(x[train], y[train], lo, hi)
-        errors.append((x[test] @ coef - y[test]) ** 2)
-    return float(np.sqrt(np.mean(np.concatenate(errors))))
+class _HeldOut:
+    """Held-out error of the heart-rate model for any set of conditions.
+
+    Forward selection scores dozens of condition sets on the same folds, and
+    every design is a subset of one full design's columns. So each fold's
+    training rows are reduced once, by QR, to a triangle as wide as that full
+    design; the least-squares problem on a subset of the triangle's columns has
+    the same solution as on the rows themselves, and is a few numbers across.
+    """
+
+    def __init__(self, frame, keys, medians, periods, groups, folds) -> None:
+        self._keys = list(keys)
+        x, self._n_base = _design(frame, self._keys, medians, periods)
+        y = frame['hr'].to_numpy(dtype=float)
+        self._folds = []
+        for train, test in GroupKFold(n_splits=folds).split(x, y, groups):
+            q, r = np.linalg.qr(x[train])
+            self._folds.append((r, q.T @ y[train], x[test], y[test]))
+
+    def rmse(self, chosen: list[str]) -> float:
+        """The held-out RMSE, in bpm, of the model using ``chosen``."""
+        cols = [
+            *range(self._n_base),
+            *(self._n_base + self._keys.index(key) for key in chosen),
+        ]
+        lo, hi = _bounds(self._n_base, chosen)
+        errors = []
+        for r, qty, x_test, y_test in self._folds:
+            coef = _solve(r[:, cols], qty, lo, hi)
+            errors.append((x_test[:, cols] @ coef - y_test) ** 2)
+        return float(np.sqrt(np.mean(np.concatenate(errors))))
 
 
 def fit_heart_model(
@@ -596,17 +619,15 @@ def fit_heart_model(
         medians[key] = float(np.median(real))
         testable.append(key)
 
-    folds = cfg.progress_cv_folds
-    base = _cv_rmse(frame, [], medians, periods, groups, folds)
+    held_out = _HeldOut(
+        frame, testable, medians, periods, groups, cfg.progress_cv_folds
+    )
+    base = held_out.rmse([])
     chosen: list[str] = []
     gains: dict[str, float] = {}
     best = base
     while True:
-        trials = [
-            (_cv_rmse(frame, chosen + [k], medians, periods, groups, folds), k)
-            for k in testable
-            if k not in chosen
-        ]
+        trials = [(held_out.rmse([*chosen, k]), k) for k in testable if k not in chosen]
         if not trials:
             break
         score, key = min(trials)

@@ -355,11 +355,11 @@
   function skyline(week) {
     const days = week.schedule || [];
     const src = week.run_days || {};
-    const edit = state.actions && state.actions.editRunDays
-      ? h('button', { class: 'link small', type: 'button', text: 'change ›', on: { click: () => state.actions.editRunDays() } })
-      : null;
+    const button = (action, text, cls) => (state.actions && state.actions[action]
+      ? h('button', { class: cls, type: 'button', text, on: { click: () => state.actions[action]() } })
+      : null);
     if (!days.length) {
-      return section('The week', edit,
+      return section('The week', button('editRunDays', 'Choose your run days', 'small'),
         h('p', { class: 'muted', text: 'Not enough history yet to know which days you run. Here is the week as a menu.' }),
         menu(week.sessions),
         monthAhead(week));
@@ -396,8 +396,12 @@
     h('span', { class: 'sky-name', text: d.is_today ? 'Today' : d.weekday }),
     h('span', { class: 'sky-what' }, d.done ? [dot(d.done.tier), ' done'] : sessionName(d)))));
     show(days.find((d) => d.date === state.selectedDay) || null);
-    const whose = src.source === 'chosen' ? 'your chosen days' : 'your usual days';
-    return section('The week', h('div', { class: 'card-aside' }, h('span', { class: 'muted small', text: `km · outlined is planned · ${whose}` }), edit),
+    const own = src.source === 'this_week';
+    return section('The week', h('div', { class: 'card-aside' },
+      h('span', { class: 'muted small', text: `km · outlined is planned${own ? '' : ' · your usual days'}` }),
+      own ? h('span', { class: 'badge', text: 'This week only' }) : null,
+      own ? button('resetWeek', 'Back to usual days', 'link small') : null,
+      button('editWeek', 'Change this week’s days', 'small')),
       row, (src.notes || []).map((n) => h('p', { class: 'note', text: n })), detail, monthAhead(week));
   }
 
@@ -471,7 +475,9 @@
     const weeks = (week.month && week.month.weeks) || [];
     if (!weeks.length) return null;
     const body = h('div', { class: 'month', hidden: !state.monthOpen },
-      h('p', { class: 'muted small', text: week.month.summary }),
+      h('p', { class: 'muted small' }, week.month.summary, ' ', state.actions && state.actions.editRunDays
+        ? h('button', { class: 'link small', type: 'button', text: 'Change usual days', on: { click: () => state.actions.editRunDays() } })
+        : null),
       weeks.map((w) => h('div', { class: 'month-week' },
         h('div', { class: 'month-head' },
           h('strong', { text: w.dates_label }),

@@ -8,6 +8,7 @@ more than three things to change.
 import datetime as dt
 import json
 import re
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -263,6 +264,84 @@ def test_run_days_reach_the_schedule(tmp_path):
     assert days['long_day'] == 'Sat'
     used = {d['weekday'] for d in out['week']['schedule'] if d['kind'] != 'rest'}
     assert used <= {'Mon', 'Wed', 'Fri', 'Sat'}
+
+
+def _run(tmp_path, out='out', **kwargs):
+    return cli.run_analysis(
+        tmp_path / 'data',
+        tmp_path / out,
+        today=TODAY,
+        logger=lambda *a: None,
+        **kwargs,
+    )
+
+
+def test_days_for_this_week_move_this_week_only(tmp_path):
+    _make_data(tmp_path / 'data')
+    race = block.RaceTarget(
+        dt.date.fromisoformat(TODAY) + dt.timedelta(weeks=14), 21097.5, 'half marathon'
+    )
+    usual = {'run_days': ['Mon', 'Wed', 'Fri', 'Sat'], 'race': race}
+    plain = _run(tmp_path, **usual)
+    echo = {'run_days': ['Tue', 'Sun']}
+    out = _run(
+        tmp_path,
+        **usual,
+        this_week=block.OneWeek(('Tue', 'Sun'), 'Sun'),
+        week_inputs=echo,
+    )
+    assert out['summary']['errors'] == 0
+    assert out['week_inputs'] == echo and plain['week_inputs'] is None
+    assert out['week']['run_days']['source'] == 'this_week'
+    used = {d['weekday'] for d in out['week']['schedule'] if d['kind'] != 'rest'}
+    assert used == {'Tue', 'Sun'}
+    # the distance is the block's; only the days carrying it have changed
+    assert out['week']['volume']['target'] == plain['week']['volume']['target']
+    assert out['week']['month'] == plain['week']['month']
+
+
+def test_a_repeat_analysis_reuses_the_slow_stages_and_says_the_same(
+    tmp_path, monkeypatch
+):
+    _make_data(tmp_path / 'data')
+    cli._KEPT.clear()
+    first = _run(tmp_path)
+
+    def again(*args, **kwargs):
+        raise AssertionError('recomputed from an export that has not changed')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(cli.runs, 'run_detail_table', again)
+        patch.setattr(cli.progress, 'build_progress', again)
+        patch.setattr(cli.factors, 'attribute_factors', again)
+        second = _run(tmp_path)
+    cli._KEPT.clear()
+    fresh = _run(tmp_path)
+    for payload in (first, second, fresh):
+        payload.pop('generated_at')
+    assert first == second == fresh
+
+
+def test_a_changed_export_or_config_is_never_answered_from_memory(tmp_path):
+    data = tmp_path / 'data'
+    _make_data(data)
+    first = _run(tmp_path)
+    older = _run(tmp_path, cfg=replace(DEFAULTS, sex='F'))
+    assert older['trends']['load'] != first['trends']['load']
+
+    path = data / 'activities.csv'
+    lines = path.read_text().splitlines()
+    path.write_text('\n'.join(lines[:-1]) + '\n')
+    assert _run(tmp_path)['summary']['runs'] == first['summary']['runs'] - 1
+
+
+def test_preloading_is_silent_and_leaves_the_analysis_less_to_do(tmp_path, monkeypatch):
+    cli.preload(tmp_path / 'nowhere')  # nothing there: the analysis will say so
+    _make_data(tmp_path / 'data')
+    cli.preload(tmp_path / 'data')
+    assert not (tmp_path / 'out').exists()
+    monkeypatch.setattr(cli.runs, 'run_detail_table', None)
+    assert _run(tmp_path)['summary']['errors'] == 0
 
 
 def test_every_dated_trend_row_has_a_label_to_read(payload):

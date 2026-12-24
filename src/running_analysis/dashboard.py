@@ -34,10 +34,7 @@ from . import insights as insights_mod
 from . import recovery as recovery_mod
 from .config import DEFAULTS, AnalysisConfig
 from .insights import CRITICAL, GOOD, NEUTRAL, WARNING
-
-#: Bumped whenever the payload's shape changes, so a file written by an older
-#: build is detected and rebuilt rather than mis-rendered.
-SCHEMA_VERSION = 6
+from .schema import SCHEMA_VERSION
 
 #: Technical labels that never appear in main-screen text. The idea is said in
 #: words there; the name lives in the hover gloss and in Details.
@@ -1591,6 +1588,7 @@ def build_dashboard(results: dict, cfg: AnalysisConfig = DEFAULTS) -> dict:
         },
         'race': _countdown(results, terms),
         'race_inputs': results.get('race_inputs'),
+        'week_inputs': results.get('week_inputs'),
         'week': _week(results, cfg, terms),
         'recent_runs': recent,
         'runs': every,

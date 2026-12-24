@@ -190,3 +190,19 @@ def test_without_a_race_the_month_holds_rather_than_inventing_a_ramp():
 
 def test_no_plan_means_no_month():
     assert block.weeks_ahead(None, pd.DataFrame(), SimpleNamespace(), MONDAY) == []
+
+
+def test_days_for_one_week_leave_the_weeks_after_it_alone():
+    detail = _history(*[40.0] * 10)
+    week = plan.build_week_plan(detail, {}, PROFILE, [])
+    usual = block.weeks_ahead(week, detail, PROFILE, MONDAY, run_days=DAYS)
+    own = block.OneWeek(('Mon', 'Wed', 'Fri'), 'Fri')
+    ahead = block.weeks_ahead(
+        week, detail, PROFILE, MONDAY, run_days=DAYS, this_week=own
+    )
+    first = ahead[0].schedule
+    assert first.source == plan.THIS_WEEK
+    assert set(first.run_days) <= {'Mon', 'Wed', 'Fri'}
+    assert first.long_day == 'Fri'
+    assert ahead[0].volume_km == usual[0].volume_km
+    assert ahead[1:] == usual[1:]

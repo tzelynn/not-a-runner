@@ -201,6 +201,55 @@ def test_run_days_reject_what_is_not_a_weekday(live):
     assert reply.status == 400
 
 
+def test_days_for_this_week_leave_the_usual_days_alone(live, app_home):
+    live.request('/api/settings', 'POST', {'run_days': ['Tue', 'Sat']})
+    _build(live)
+    reply = live.request(
+        '/api/week-days', 'POST', {'run_days': ['sun', 'Wed'], 'long_run_day': 'Sun'}
+    )
+    assert reply.status == 200
+    status = live.request('/api/status').json()
+    assert status['settings']['run_days'] == ['Tue', 'Sat']
+    assert status['week_days']['run_days'] == ['Wed', 'Sun']
+    assert status['week_days']['long_run_day'] == 'Sun'
+
+    board = _build(live)
+    assert board['payload']['week_inputs'] == status['week_days']
+    assert board['refreshing'] is False
+
+    # undoing it deletes the file, and the week still has to be rebuilt
+    assert live.request('/api/week-days', 'DELETE').json() == {'removed': True}
+    assert live.request('/api/status').json()['week_days'] is None
+    assert live.request('/api/dashboard').json()['refreshing'] is True
+    assert live.wait_for_job()['state'] == 'done'
+
+
+def test_days_for_this_week_reject_what_cannot_be_run(live):
+    for body in (
+        {},
+        {'run_days': []},
+        {'run_days': 'Tue'},
+        {'run_days': ['Tue', 'Funday']},
+        {'run_days': ['Tue'], 'long_run_day': 'Sat'},
+    ):
+        assert live.request('/api/week-days', 'POST', body).status == 400, body
+    assert not paths.week_days_path().exists()
+
+
+def test_days_for_one_week_expire_on_monday(live):
+    import json
+
+    from runner_app import tasks
+
+    stored = tasks.save_week_days(['Tue'])
+    assert tasks.load_week_days() == stored
+    stored['week_start'] = '2020-01-06'
+    paths.week_days_path().write_text(json.dumps(stored), encoding='utf-8')
+    assert tasks.load_week_days() is None
+    paths.week_days_path().write_text('not json', encoding='utf-8')
+    assert tasks.load_week_days() is None
+
+
 def test_a_failed_rebuild_is_not_retried_on_every_page_load(live, monkeypatch):
     from runner_app import tasks
 
@@ -300,6 +349,47 @@ def test_a_sync_pulls_then_rebuilds_the_dashboard_and_the_race(live, monkeypatch
     assert race['refreshing'] is False
     assert race['payload']['kind'] == 'race_dashboard'
     assert race['params']['distance'] == 'half'
+
+
+def test_a_sync_that_brings_nothing_new_rebuilds_nothing(live, monkeypatch):
+    import os
+
+    from runner_app import tasks
+
+    _fake_garmin(monkeypatch)
+    tasks.save_race_params({'race_date': '2027-06-05', 'distance': 'half'})
+    live.request('/api/sync', 'POST', {})
+    assert 'analysis' in live.wait_for_job()['result']
+
+    live.request('/api/sync', 'POST', {})
+    job = live.wait_for_job()
+    assert job['state'] == 'done', job['error']
+    assert 'analysis' not in job['result'] and 'race' not in job['result']
+
+    # anything new on disk, and the next one does the work again
+    data = Path(live.request('/api/status').json()['data']['data_dir'])
+    later = time.time() + 5
+    os.utime(data / 'wellness_daily.csv', (later, later))
+    live.request('/api/sync', 'POST', {})
+    result = live.wait_for_job()['result']
+    assert 'analysis' in result and 'race' in result
+
+
+def test_a_sync_reprojects_a_race_last_projected_on_another_day(live, monkeypatch):
+    import json
+
+    from runner_app import tasks
+
+    _fake_garmin(monkeypatch)
+    tasks.save_race_params({'race_date': '2027-06-05', 'distance': 'half'})
+    live.request('/api/sync', 'POST', {})
+    live.wait_for_job()
+    path = paths.load_settings().out_path / tasks.PAYLOADS['race']
+    payload = json.loads(path.read_text())
+    payload['generated_at'] = '2020-01-01T08:00'
+    path.write_text(json.dumps(payload))
+    live.request('/api/sync', 'POST', {})
+    assert 'race' in live.wait_for_job()['result']
 
 
 def test_a_sync_signs_in_with_the_keychain_credentials(live, monkeypatch):
@@ -603,6 +693,15 @@ def test_erasing_removes_the_saved_race_too(live):
     reply = live.request('/api/erase', 'POST', {'forget_credentials': False})
     assert str(paths.race_path()) in reply.json()['removed']
     assert not paths.race_path().exists()
+
+
+def test_erasing_removes_the_days_picked_for_this_week(live):
+    from runner_app import tasks
+
+    tasks.save_week_days(['Tue'])
+    reply = live.request('/api/erase', 'POST', {'forget_credentials': False})
+    assert str(paths.week_days_path()) in reply.json()['removed']
+    assert not paths.week_days_path().exists()
 
 
 def test_erasing_with_nothing_to_erase_is_not_an_error(live):
