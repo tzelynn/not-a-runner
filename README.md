@@ -46,7 +46,7 @@ uv run running-analysis race \
 | `--race-date` | Race day, `YYYY-MM-DD`, at least a week out (required) |
 | `--race-distance` | `5k`, `10k`, `half`, `marathon`, or e.g. `15km` (required) |
 | `--goal-time` / `--goal-pace` | Target finish (`h:mm:ss`) or pace (`m:ss` per km) |
-| `--unavailable` | `START[:END][:RETAINED]`, repeatable: time away, with the fraction of normal volume you'll still run (default `0`) |
+| `--unavailable` | Also on `analyze`. `START[:END][:RETAINED]`, repeatable: time away, with the fraction of normal volume you'll still run (default `0`) |
 | `--race-temp-c` | Expected race-day temperature |
 | `--age` / `--sex` | As for `analyze`: unlock the population comparisons |
 | `--data-dir` / `--out-dir` | Defaults `data` / `data/analysis` |
@@ -57,7 +57,9 @@ Run any command with `--help` for the full list.
 
 - **Today**: whether to build, hold or ease off this week and why, the week
   laid out on the days you run, the next run with its pace, and what your
-  recent runs said.
+  recent runs said. The next run adjusts each day to your heart-rate
+  variability, resting heart rate and sleep, and **Plan a break** reshapes the
+  weeks around time off.
 - **Runs**: every run's pace and heart-rate trace against your own zones.
 - **Trends**: volume, intensity, fitness, training load and recovery on one
   timeline.
@@ -93,7 +95,7 @@ to your heart rate, sleep and GPS traces.
   and serves `default-src 'none'`, so a web page you have open can't drive it.
 - Your password goes to the macOS keychain, never to a file. The Garmin
   session token is cached in `~/.garmin_export/`.
-- Settings and your saved race live in `~/.not-a-runner/`. Your data lives in
+- Settings, your saved race and your breaks live in `~/.not-a-runner/`. Your data lives in
   a folder you choose (`data/` in a checkout).
 - Settings can export the dashboards as one offline HTML file, zip all your
   data, or erase everything the app stores.

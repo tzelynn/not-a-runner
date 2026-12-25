@@ -47,6 +47,7 @@ def _main_screen_text(p):
     week = p['week']
     texts = [week['headline'], week['summary'], week['next_run']['title']]
     texts.append(week['next_run']['why'])
+    texts.append(week['readiness']['text'])
     texts += week['run_days']['notes']
     for change in week['changes']:
         texts += [change['text'], change['because']]
@@ -351,3 +352,41 @@ def test_every_dated_trend_row_has_a_label_to_read(payload):
         assert trends[key] and all(r['date_label'] for r in trends[key])
     assert all(r['date_label'] for r in trends['load']['rows'])
     assert all(r['date_label'] for r in trends['zones']['runs'])
+
+
+def test_the_next_run_is_the_schedules_own_next_day(race_payloads, payload):
+    for p in (payload, *race_payloads.values()):
+        week = p['week']
+        days = week['schedule'] + [
+            d for w in week['month']['weeks'] for d in w['schedule']
+        ]
+        coming = [
+            d
+            for d in days
+            if not d['past'] and not d['done'] and d['kind'] not in ('rest', 'away')
+        ]
+        assert week['next_run']['title'].startswith(coming[0]['session'])
+
+
+def test_a_strained_week_changes_today_on_the_payload(tmp_path):
+    """From the CSVs to the page: poor nights turn today's hard run easy."""
+    _make_data(tmp_path / 'data')
+    today = dt.date.fromisoformat(TODAY)
+    path = tmp_path / 'data' / 'wellness_daily.csv'
+    nights = pd.DataFrame(
+        {'date': [str(today - dt.timedelta(days=i)) for i in range(39, -1, -1)]}
+    )
+    nights['resting_hr'] = [50.0 + (-1) ** i for i in range(40)]
+    nights['hrv_avg_ms'] = [60.0 + 4 * (-1) ** i for i in range(40)]
+    nights['sleep_duration_s'] = 8 * 3600.0
+    nights.loc[33:, 'hrv_avg_ms'] = 35.0
+    nights.to_csv(path, index=False)
+    p = cli.run_analysis(
+        tmp_path / 'data', tmp_path / 'out', today=TODAY, logger=lambda *a: None
+    )
+    assert p['week']['readiness']['level'] == 'strained'
+    now = next((d for d in p['week']['schedule'] if d['is_today']), None)
+    assert now is None or now['kind'] != 'quality'
+    for text in _main_screen_text(p):
+        for sentence in _sentences(text):
+            assert len(sentence.split()) <= DEFAULTS.dashboard_max_words, sentence

@@ -59,6 +59,11 @@ Design specs and plans:
   (the Progress tab: steady minutes, the conditions the heart-rate comparison
   tests and how each must earn its place, the cluster bootstrap, why cadence and
   stride are one fact at a fixed pace, and the citation source for `progress_*`)
+- `docs/superpowers/specs/2026-12-24-daily-readiness-and-breaks-design.md`
+  (the audit of the plan against the literature, today's run adjusted to
+  recovery, breaks and the return from them, and the citation source for
+  `return_*`, `long_run_spike_*`, `threshold_week_share`,
+  `interval_week_share`, `ready_short_night_h` and `ready_max_age_days`)
 
 ## Environment
 
@@ -174,7 +179,9 @@ orchestration, and everything between them is a pure metric module.
 | `readouts.py` | `run_readouts` → one plain-language `RunReadout` per run: the session type (`Easy`/`Long easy`/`Steady`/`Hard`), a tiered verdict judged against what that session asks for, a one-sentence `summary` (the main-screen line), the comparison with the athlete's own recent form, the one change that would improve the next one, and a `topic` key so the same advice can be merged with a matching insight. `advice_summary` collapses a window's advice by verdict and keeps the `activity_ids` behind each item |
 | `insights.py` | `derive_insights` → ranked `Insight(key, title, detail, action, tier, confidence, summary)` findings, plus the aggregates they share with the charts (`weekly_summary`, `intensity_shares`, `zone_totals`, `headline_stats`). `summary` is the short main-screen sentence; `detail` keeps the full reasoning for Details |
 | `plan.py` | `build_week_plan` → `WeekPlan`: the Today screen's lead. Collapses the frames above into one decision — a `build`/`hold`/`ease` stance with a one-sentence `summary` and the reasons behind it, a weekly volume and 80/20 intensity target, a `Session` menu (each with `km` and its zone `pace`) sized from the athlete's own run frequency, the `next_session`, and the recurring fixes from `advice_summary`. `week_schedule` → `WeekSchedule` lays that menu onto days: the user's chosen days or their habit (from `raceplan.weekday_volume_shares`), the long run on the chosen or biggest day, quality sessions placed so no two hard days (long run included) are closer than `cfg.plan_min_hard_gap_days`, easy kilometres split by habit, and a sentence for every compromise (merged easy runs, an unavoidable back-to-back). Empty — never invented — with no choice and too little history. Measures nothing new; every threshold is an `AnalysisConfig` field |
-| `block.py` | The week as part of a race block, and the month after it. `race_week_plan` turns `raceplan.block_weeks`' first week into the `WeekPlan` Today leads with (recent training keeps a veto: `_stance(ramping=True)` can still ease it); `weeks_ahead` puts this week plus `cfg.plan_month_weeks` on days, around `Window`s and the race. With no race the month repeats the week's target rather than inventing a ramp. `OneWeek` is the user's days for this week alone: it places week one (`source` `this_week`) and nothing after it |
+| `breaks.py` | Time off. `Window`, `week_shape` (what a break or the way back leaves of each day of a week), `return_steps` (Daniels' return load: as long as the break, half easy then three quarters), `observed_break` (a gap in the runs nobody declared, only as far as the export reaches) and `current_breaks` (declared breaks as they turned out, plus the observed one). `training_before` is the day whose history says what normal was |
+| `daily.py` | Today. `read_readiness` → `Readiness` (`ready` / `short night` / `strained` / `rest` / `unknown`) from the nights; `adapt_week` fits the rest of the week to it and to what has been run: a hard session moves to a later easy day or is dropped, a missed one is placed once, nothing is added. Stateless. `next_day` is the hero's next run |
+| `block.py` | The week as part of a race block, and the month after it. `race_week_plan` turns `raceplan.block_weeks`' first week into the `WeekPlan` Today leads with (recent training and the recovery the week began on keep a veto: `_stance(ramping=True)` can still ease it); `break_week_plan` shapes this week around a break when there is no race; `weeks_ahead` puts this week plus `cfg.plan_month_weeks` on days, around `Window`s and the race. With no race the month repeats the week's target rather than inventing a ramp. `OneWeek` is the user's days for this week alone: it places week one (`source` `this_week`) and nothing after it |
 | `recovery.py` | `read_recovery` → `Recovery`: seven-day means of resting HR, HRV and sleep against a line (own 28-day baseline +3 bpm; baseline −0.5 SD; seven hours). The Today chip and the Trends chart both read it, so they cannot disagree |
 | `glossary.py` | One `Term` per metric the report prints: name, unit, hover gloss, definition, `direction` (which way is better), `improve` (what actually moves it) + `improve_source`, published reference range, citation. `reference=None` means the literature has no threshold, not that one was forgotten. `direction_phrase` / `improve_label` render the two new fields. |
 | `norms.py` | The ONLY module that compares the athlete to other people: published percentile distributions by age band and sex (VO₂max/VDOT, HRmax, resting HR), `percentile_of`, `compare`, `placement_verdict` (which direction is favourable, in one sentence), `profile_comparisons`. Tables carry their own citation, cohort caveat, `modelled` and `age_banded` flags. |
@@ -197,7 +204,8 @@ fitness-fatigue → `progression_metrics` + `best_efforts` → critical-speed ru
 typing → factor attribution → `derive_insights` + `headline_stats` →
 `run_readouts` → `build_week_plan` → (with a `race` argument)
 `raceplan.block_weeks` → `block.race_week_plan` → `block.weeks_ahead` (which calls
-`plan.week_schedule` with the `run_days`/`long_run_day` arguments) → `runs.run_trace` for the recent runs →
+`plan.week_schedule` with the `run_days`/`long_run_day` arguments) →
+`daily.read_readiness` + `daily.adapt_week` → `runs.run_trace` for the recent runs →
 `progress.build_progress` (best-effort) → `norms.profile_comparisons` → `dashboard.build_dashboard` → `dashboard.json`.
 
 `run_race` is the second pipeline: `_load_context` (shared with `run_analysis`)
@@ -217,15 +225,15 @@ nothing here decides a number.
 
 | File | Responsibility |
 |------|----------------|
-| `paths.py` | `Settings` (frozen dataclass: `data_dir`, `age`, `sex`, `email`, `run_days`, `long_run_day`) plus load/save/normalise (`normalise_run_days`, `normalise_weekday`; a long-run day outside the chosen days is dropped). `race_path()` is the saved race, `week_days_path()` the run days for one week. Everything the app writes lives under one directory (`~/.not-a-runner`, or `$NOT_A_RUNNER_HOME`) so "erase everything" is enumerable. Corrupt or partial settings degrade to defaults rather than raising — the app must start so the user can fix them |
+| `paths.py` | `Settings` (frozen dataclass: `data_dir`, `age`, `sex`, `email`, `run_days`, `long_run_day`) plus load/save/normalise (`normalise_run_days`, `normalise_weekday`; a long-run day outside the chosen days is dropped). `race_path()` is the saved race, `week_days_path()` the run days for one week, `breaks_path()` the declared breaks. Everything the app writes lives under one directory (`~/.not-a-runner`, or `$NOT_A_RUNNER_HOME`) so "erase everything" is enumerable. Corrupt or partial settings degrade to defaults rather than raising — the app must start so the user can fix them |
 | `credentials.py` | The Garmin password, and only it. `store`/`load`/`clear` over the OS keychain via `keyring`; `GARMIN_EMAIL`/`GARMIN_PASSWORD` stay a *read* fallback, reported as the weaker `source`. With no keychain backend, `store` **raises** rather than inventing a plaintext file of its own. |
 | `jobs.py` | `JobRunner` — one background task at a time on a worker thread, a capped log the page polls, a `stage` line for the toolbar pill (set through `emit.stage`), and the MFA gate: `request_mfa` is handed to `auth.get_client` in place of `input`, parks the worker on a `threading.Event`, and `submit_mfa` releases it. `cancel_mfa` releases it *without* a code and `request_mfa` then raises `MfaAbandoned` (also on timeout), so a prompt the user cannot answer does not hold the runner, and `_displace_mfa_prompt` does the same automatically for any job that is not a sync — the analysis and the race projection touch Garmin nowhere and must never sit behind a code box |
-| `tasks.py` | The ONLY module that imports `garmin_export` / `running_analysis`. `sync` is one job — pull, then `run_analysis`, then re-project the saved race — that analyses what is on disk even when the pull fails (and says so in `pull_error`), but not when the code prompt was abandoned. `analyze`, `race`; the saved race (`save_race_params` / `load_race_params` / `clear_race`); this week's own run days (`save_week_days` / `load_week_days` / `clear_week_days`); `warm_up`, which the launcher runs on a thread to have the slow stages ready; the race form parsers (`parse_race_params`, `parse_duration`); `dashboard` / `race_dashboard` read a payload and say whether it is stale (`_stale`: missing, built for another day, or older than an input) and `input_signature` fingerprints those inputs; `web_file` reads the page files; `export_html`; `data_summary`, `erase` and `archive` |
+| `tasks.py` | The ONLY module that imports `garmin_export` / `running_analysis`. `sync` is one job — pull, then `run_analysis`, then re-project the saved race — that analyses what is on disk even when the pull fails (and says so in `pull_error`), but not when the code prompt was abandoned. `analyze`, `race`; the saved race (`save_race_params` / `load_race_params` / `clear_race`); the breaks (`save_breaks` / `load_breaks`, which also moves the ones an older `race.json` held); this week's own run days (`save_week_days` / `load_week_days` / `clear_week_days`); `warm_up`, which the launcher runs on a thread to have the slow stages ready; the race form parsers (`parse_race_params`, `parse_duration`); `dashboard` / `race_dashboard` read a payload and say whether it is stale (`_stale`: missing, built for another day, or older than an input) and `input_signature` fingerprints those inputs; `web_file` reads the page files; `export_html`; `data_summary`, `erase` and `archive` |
 | `security.py` | `new_token`, `host_is_loopback`, `SessionGuard` and `CSP`. The four defences: per-start session token (URL once → `HttpOnly` `SameSite=strict` cookie, stripped from the address bar by a redirect), `Host` allow-list, `X-Session-Token` on every mutating request, and `default-src 'none'`. |
-| `server.py` | `create_app(token)` and the route table. Static page files from `STATIC`; `/app.js` with the token substituted for `TOKEN_PLACEHOLDER` once. `GET /api/dashboard` and `GET /api/race/dashboard` return the payload and start a rebuild when it is stale (`_refresh`, which will not retry a rebuild that failed on unchanged inputs); `POST /api/export`; the job routes; settings (including a run-days-only partial update), `POST`/`DELETE /api/week-days` for this week alone, credentials, archive and erase. Routes validate, delegate to `tasks`, return JSON. No analysis, no formatting |
+| `server.py` | `create_app(token)` and the route table. Static page files from `STATIC`; `/app.js` with the token substituted for `TOKEN_PLACEHOLDER` once. `GET /api/dashboard` and `GET /api/race/dashboard` return the payload and start a rebuild when it is stale (`_refresh`, which will not retry a rebuild that failed on unchanged inputs); `POST /api/export`; the job routes; settings (including a run-days-only partial update), `POST`/`DELETE /api/week-days` for this week alone, `POST /api/breaks` (replaces the list), credentials, archive and erase. Routes validate, delegate to `tasks`, return JSON. No analysis, no formatting |
 | `cli.py` | `main()` — argparse, the loopback refusal, `free_port`, the printed URL. Opens the native window by default (`window.run`); `--browser` serves and opens the default browser instead, `--no-browser` only serves and prints |
 | `window.py` | `run(app, host, port, url)` — uvicorn on a daemon thread (`_serve` waits for it to listen), then a `pywebview` window (WKWebView) on that same loopback URL, with a native menu (`_menu`: Sync, Export, the screens, Settings) that calls into the page through `window.NARApp`. Downloads allowed, external links to the default browser. The server and its defences are unchanged by the window. |
-| `web/index.html` | The page skeleton: sidebar, toolbar with the Sync pill, one panel per screen, Settings, and the sheets (job log, MFA code, this week's days, usual days, race form). No inline script, no handler attributes. |
+| `web/index.html` | The page skeleton: sidebar, toolbar with the Sync pill, one panel per screen, Settings, and the sheets (job log, MFA code, this week's days, usual days, breaks, race form). No inline script, no handler attributes. |
 | `web/icon.png` | The Dock icon when run from source (`window.run` passes it to `webview.start`). Rendered, like the bundle's `scripts/icon/icon.icns`, from `scripts/icon/icon.svg`; change the SVG and re-render both. |
 | `web/app.css` | The palette (the old report's data colours on navy-tinted neutrals, light and dark) and every class the page and the charts use. Opens with `[hidden] { display: none !important; }`. |
 | `web/charts.js` | `window.Charts`: hand-built SVG — `lineChart` (one axis, `clock` ticks on round minutes for an axis in seconds, bands, ribbon, inverted pace axes, linked hover across a `group`, draggable marker, legend), `stackedColumns`, `zoneBar`, `waterfall`, `dotWhisker`, `dumbbell` (two periods per row, hollow = caveated), `miniColumns` (a stat tile's columns), `percentileStrip`, `paceRuler`, `timeline` (click a week, drag a range) — plus the shared tooltip. Colours are CSS custom properties, never literals. No library. |
@@ -238,8 +246,8 @@ functions with the same arguments the CLI would pass, so the payloads it
 writes are the CLI's, and the page draws them without deciding anything.
 
 Tests mirror modules: `tests/` covers `garmin_export` (49 tests),
-`tests/analysis/` covers `running_analysis` (590), `tests/app/` covers
-`runner_app` (172). Pure logic is unit-tested against fixtures; network is
+`tests/analysis/` covers `running_analysis` (632), `tests/app/` covers
+`runner_app` (176). Pure logic is unit-tested against fixtures; network is
 exercised via injected fakes (no real API in the suite). The app tests are the
 exception to "fakes": `tests/app/conftest.py` starts **a real uvicorn server on
 a real port** and drives it over real HTTP with `urllib`, because the cookie,
@@ -416,6 +424,32 @@ layer and a mocked transport would assert nothing.
 - **The stream's `vertical_oscillation_mm` is centimetres** (8-9 on every run),
   and its `cadence` counts one foot. Both are handled in `progress`/`dashboard`.
 
+### Daily and break layer
+
+- **The daily rule only takes away.** Recovery can turn a hard run easy, move
+  it, or rest a day; a good night never adds one, and missed distance is never
+  made up. The trials it rests on (Vesterinen 2016, Nuuttila 2022) gated hard
+  sessions, and their effect on performance is small: don't widen it.
+- **The seven-day means decide; one night does not.** Single-night HRV is
+  noise. Last night matters only for agreeing with a strained week (rest) and
+  for sleep under `ready_short_night_h` (move, never cancel). Two rest days in
+  a row are not prescribed.
+- **The week's target is read as at Monday, the day as at today.** Otherwise
+  the weekly distance would move every morning.
+- **`adapt_week` stores nothing.** It starts from the planned week on every
+  rebuild and finds a moved session again because its day passed unrun. A
+  change must stay stable over a rebuild; `test_daily` checks it.
+- **The hero and the week are the same plan.** `dashboard._next_run` reads the
+  adapted schedule; never pick the next run by a second rule.
+- **ACWR alone never eases a week.** It can stop one growing. Frandsen 2025
+  found no harm in a high ratio and did find it in one run over 10% longer than
+  the last 30 days' longest, which is what `raceplan.LongestRun` caps.
+- **Breaks are not part of the race.** They live in `breaks.json`, reach both
+  pipelines as `windows=`, and are echoed as `break_inputs` for `_stale`.
+- **A break must replan the same way every sync.** The first week after the
+  return is seeded from the week before it (`weekly_volumes`' `disturbed`), and
+  a declared break keeps its own dates (`break_slack_days`).
+
 ### Race layer
 
 - **Today and the Race tab share one block.** `raceplan._skeleton` lays out
@@ -441,10 +475,8 @@ layer and a mocked transport would assert nothing.
   `cfg.race_volume_window_weeks` the plan reads volume over. A window covering
   all seven days still returns its `retained` exactly, so a genuine week off is
   unchanged; a window falling only on rest days costs nothing and does not mark
-  the week away at all. The return-week cap is priced the same way: scaled by
-  what the break actually cost, so a full week off still comes back at
-  `cfg.race_return_volume_share` and a two-day trip is not held back as though
-  it were one.
+  the week away at all. The way back is `breaks.return_steps`: five days off or
+  fewer need none.
 
 - **The plan and the projection are one loop.** `raceplan.volume_to_trimp`
   turns planned kilometres into planned load in the athlete's own units, and
@@ -987,6 +1019,7 @@ payload and every chart has a table toggle.
 
 `settings.json` (data directory, age, sex, e-mail, run days, long-run day —
 never a password), `race.json` (the saved race the sync re-projects),
+`breaks.json` (declared breaks from running),
 `week_days.json` (run days for the current week only) and `sync_state.json` (the watermarks; the app's own copy, so it does not depend on
 the cwd the way the CLI's `./.sync_state.json` does). The data directory itself
 is wherever settings point — a checkout's `data/` is adopted on first run when
@@ -1000,7 +1033,7 @@ user's file, made on purpose, and `erase` leaves it alone.
 
 ## Status / known follow-ups
 
-- Fully unit-tested (811 tests: 49 export + 590 analysis + 172 app).
+- Fully unit-tested (857 tests: 49 export + 632 analysis + 176 app).
 - **The Mac app is built** — `src/runner_app/`, console script
   `not-a-runner`, spec at
   `docs/superpowers/specs/2026-12-14-mac-app-dashboards-design.md`. Against the
@@ -1020,7 +1053,7 @@ user's file, made on purpose, and `erase` leaves it alone.
   `avg_stride_length_cm` unit. `running_analysis` consumes
   `temperature_c` (performance index) and `split_type`, so those three are
   provisional inputs to the dashboards as well — the caveat list says so.
-- `running_analysis/` predates ruff being applied to it: **86 lint violations
+- `running_analysis/` predates ruff being applied to it: **85 lint violations
   in `src/running_analysis/`** (double quotes, missing docstrings,
   long lines), all in the pre-ruff modules — the report/insights and dashboard
   modules added since are clean. `garmin_export/`, `runner_app/` and `tests/app/` are clean.

@@ -131,7 +131,8 @@ def test_the_first_paint_does_not_wait_for_the_science_stack():
     # reading a payload back must not import what built it
     code = (
         'import sys; from runner_app import paths, server, tasks; '
-        'tasks.dashboard(paths.Settings(data_dir="/nowhere")); '
+        'tasks.dashboard(paths.Settings(data_dir="/nowhere")); tasks.load_breaks(); '
+        'tasks._break_dates([{"start": "2026-01-01"}]); '
         'print(sorted({"pandas", "scipy", "sklearn"} & set(sys.modules)))'
     )
     out = subprocess.run(
@@ -174,6 +175,7 @@ def test_the_elements_that_depend_on_that_rule_are_the_ones_we_think():
         'btn-week-reset',
         'settings-week-days',
         'race-sheet',
+        'break-sheet',
         'btn-race-forget',
         'panel-today',
     }

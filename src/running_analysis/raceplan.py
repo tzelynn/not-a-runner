@@ -28,6 +28,7 @@ import numpy as np
 import pandas as pd
 
 from . import athlete as athlete_mod
+from . import breaks as breaks_mod
 from . import durability as durability_mod
 from . import efforts as efforts_mod
 from . import endurance as endurance_mod
@@ -40,12 +41,25 @@ from . import racetime
 from . import runs as runs_mod
 from . import zones as zones_mod
 from .athlete import AthleteProfile
+from .breaks import Window
 from .config import DEFAULTS, AnalysisConfig
 from .insights import CRITICAL, GOOD, WARNING
 from .plan import Session
 
 #: Phases in the order a block runs them.
 PHASES = ('base', 'build', 'peak', 'taper')
+
+#: What a week on the way back from a break says.
+RETURN_NOTE = (
+    'Easing back in after time off: shorter runs, all of them easy. The hard '
+    'running returns with your usual distance.'
+)
+
+#: What the last week before a break says.
+BEFORE_NOTE = (
+    'Your last week before time off. Train as normal: extra distance now would '
+    'add risk, not fitness.'
+)
 
 #: Verdict bands for the probability of hitting a goal, and their tiers.
 _VERDICTS = (
@@ -60,24 +74,6 @@ _VERDICTS = (
 _MAX_ACHIEVABLE_WEEKS = 104.0
 
 _Z = {80.0: 1.2816, 90.0: 1.6449, 95.0: 1.9600}
-
-
-@dataclass(frozen=True)
-class Window:
-    """A stretch of the block the athlete will not be training normally.
-
-    Attributes:
-        start: First day away, inclusive.
-        end: Last day away, inclusive.
-        retained: Fraction of normal volume still run *on the days the window
-            covers*, 0.0 for a full break. A week the window only partly
-            covers keeps whatever the athlete normally runs on the days
-            outside it -- see :func:`weekday_volume_shares`.
-    """
-
-    start: dt.date
-    end: dt.date
-    retained: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -242,14 +238,14 @@ def weekly_volumes(
     An inactivity window scales only the days it actually covers. Flying out on
     a Saturday does not cost the Tuesday and Thursday already run that week, so
     the week keeps whatever share of a normal week's distance those days carry
-    in ``weekday_shares``. The week after a window is capped in proportion to
-    what the window actually cost, so a full break still returns at
-    ``race_return_volume_share`` while a two-day trip is barely held back.
+    in ``weekday_shares``. The days after it are held to the return
+    ``breaks.return_share`` prescribes for a break of that length, and the
+    ramp picks up from the pre-break volume once that return is over.
 
     Args:
         current_km: The athlete's current weekly distance.
         total_weeks: Length of the block.
-        windows: Declared periods of inactivity.
+        windows: Declared and observed periods of inactivity.
         week_starts: First day of each week, in order.
         cfg: Analysis configuration.
         weekday_shares: Fraction of a typical week's distance run on each
@@ -266,32 +262,45 @@ def weekly_volumes(
         ``(volumes_km, inactive)``, one entry per week.
     """
     weekday_shares = weekday_shares or [1.0 / 7.0] * 7
-    ceiling = current_km * cfg.race_volume_ceiling_multiple
     ramp = 1.0 + cfg.weekly_ramp_warn_pct / 100.0
 
     volumes: list[float] = []
     inactive: list[bool] = []
-    retained_shares: list[float | None] = []
     running_max = highest_km if highest_km is not None else current_km
-    ceiling = max(ceiling, running_max)
+    ceiling = max(current_km * cfg.race_volume_ceiling_multiple, running_max)
     build_index = 0
+    # The block is rebuilt every sync, so the week before it counts too: the
+    # first week after a return must not start ramping just because the
+    # return is no longer in the list.
+    disturbed = False
+    if week_starts:
+        last = breaks_mod.week_shape(
+            week_starts[0] - dt.timedelta(days=7), windows, weekday_shares, cfg
+        )
+        disturbed = last.returning or (last.kept is not None and last.kept < 1.0)
 
     for index in range(total_weeks):
         weeks_to_race = total_weeks - 1 - index
         phase = phase_for_week(weeks_to_race, total_weeks, cfg)
+        shape = breaks_mod.week_shape(week_starts[index], windows, weekday_shares, cfg)
+        # A window that falls entirely on days this athlete never runs costs
+        # nothing, so the week is not marked away and still counts toward the
+        # ramp. Marking it would stall the block over a rest day.
+        away = shape.kept is not None and shape.kept < 1.0
 
         if phase == 'taper':
             weeks_in = cfg.race_taper_weeks - weeks_to_race
-            decay = cfg.race_taper_volume_share ** (
+            factor = cfg.race_taper_volume_share ** (
                 weeks_in / max(1, cfg.race_taper_weeks)
             )
-            km = running_max * decay
         else:
             # Every ramp is measured against the highest week so far, not the
             # week before. That is what the 10% rule actually governs — new
             # highs — and it stops a recovery week stalling the whole block, or
-            # a week off resetting the progression to nothing.
-            km = min(ceiling, running_max * ramp)
+            # a week off resetting the progression to nothing. A week coming
+            # out of a break gets back to that high before going past it.
+            step = 1.0 if shape.returning or disturbed else ramp
+            factor = min(ceiling / running_max, step) if running_max > 0 else step
             if phase != 'peak':
                 build_index += 1
                 down = (
@@ -300,28 +309,23 @@ def weekly_volumes(
                     else build_index % cfg.race_down_week_every == 0
                 )
                 if down:
-                    km = running_max * cfg.race_down_week_share
+                    factor = cfg.race_down_week_share
 
-        retained = _week_retained_share(week_starts[index], windows, weekday_shares)
-        # A window that falls entirely on days this athlete never runs costs
-        # nothing, so the week is not marked away and still counts toward the
-        # ramp. Marking it would stall the block over a rest day.
-        away = retained is not None and retained < 1.0
-        if away:
-            km *= retained
-        elif inactive and inactive[-1]:
-            # The cap on a return week is priced by what the break actually
-            # cost. A full week off comes back at ``race_return_volume_share``;
-            # a week that only gave up its long run has nothing to re-enter
-            # from, and capping it as though it did would stall the block.
-            lost = 1.0 - (retained_shares[-1] or 0.0)
-            cap = 1.0 - (1.0 - cfg.race_return_volume_share) * lost
-            km = min(km, _pre_break_volume(volumes, inactive) * cap)
+        km = 0.0
+        for offset, share in enumerate(shape.day_shares):
+            day = week_starts[index] + dt.timedelta(days=offset)
+            if share is None:
+                day_factor = factor
+            elif breaks_mod.retained_on(day, windows) is not None:
+                day_factor = factor * share
+            else:
+                day_factor = min(factor, share)
+            km += running_max * weekday_shares[offset] * day_factor
 
         volumes.append(max(0.0, km))
         inactive.append(away)
-        retained_shares.append(retained)
-        if not away:
+        disturbed = away or shape.returning
+        if not disturbed:
             running_max = max(running_max, volumes[-1])
 
     return volumes, inactive
@@ -377,62 +381,6 @@ def weekday_volume_shares(
     weights = [float(by_day.get(day, 0.0)) for day in range(7)]
     total = sum(weights)
     return [weight / total for weight in weights] if total > 0 else flat
-
-
-def _retained_on(day: dt.date, windows: list[Window]) -> float | None:
-    """Retained fraction for one day, or ``None`` if no window covers it.
-
-    Windows may overlap -- a fortnight away can contain a few days on which
-    nothing at all is run. Where several cover the same day the most
-    restrictive one wins, so the answer does not depend on the order they were
-    declared in.
-    """
-    covering = [
-        max(0.0, min(1.0, float(window.retained)))
-        for window in windows or ()
-        if window.start <= day <= window.end
-    ]
-    return min(covering) if covering else None
-
-
-def _week_retained_share(
-    week_start: dt.date, windows: list[Window], weekday_shares: list[float]
-) -> float | None:
-    """Share of a normal week's distance still run, or ``None`` if untouched.
-
-    Every day contributes the share of a typical week the athlete runs on that
-    weekday: in full when no window covers it, scaled by the window's
-    ``retained`` when one does. A window covering all seven days therefore
-    returns ``retained`` exactly, which is what it has always meant.
-    """
-    share = 0.0
-    covered = False
-    for offset in range(7):
-        day = week_start + dt.timedelta(days=offset)
-        weight = weekday_shares[day.weekday()]
-        retained = _retained_on(day, windows)
-        if retained is None:
-            share += weight
-        else:
-            covered = True
-            share += weight * retained
-    return min(1.0, max(0.0, share)) if covered else None
-
-
-def _days_away_in_week(week_start: dt.date, windows: list[Window]) -> int:
-    """How many of this week's seven days a window covers."""
-    return sum(
-        _retained_on(week_start + dt.timedelta(days=offset), windows) is not None
-        for offset in range(7)
-    )
-
-
-def _pre_break_volume(volumes: list[float], inactive: list[bool]) -> float:
-    """The last full week's volume before the break that just ended."""
-    for index in range(len(volumes) - 1, -1, -1):
-        if not inactive[index]:
-            return volumes[index]
-    return volumes[-1] if volumes else 0.0
 
 
 def volume_to_trimp(
@@ -567,6 +515,7 @@ def build_race_plan(
     anchor_s = _vdot_anchor_s(maximal)
 
     weeks = _assemble(
+        detail,
         skeleton,
         trimps,
         trajectory,
@@ -639,6 +588,28 @@ def _weeks_until(race_date: dt.date, today: dt.date) -> int | None:
     return weeks_to_race(race_date, today) + 1
 
 
+def _planned_recovery(
+    shapes: list, total: int, cfg: AnalysisConfig, before=None
+) -> list[bool]:
+    """Which weeks are recovery weeks once time off is counted as recovery.
+
+    A lighter week beside a week mostly off, or inside a return, is rest on
+    top of rest: the week is trained normally instead. ``before`` is the shape
+    of the week the block starts after.
+    """
+    resting = [
+        shape.returning
+        or (shape.kept is not None and shape.kept < cfg.race_down_week_share)
+        for shape in ([before] if before is not None else []) + shapes
+    ]
+    if before is None:
+        resting.insert(0, False)
+    return [
+        is_recovery_week(total - 1 - i, cfg) and not any(resting[i : i + 3])
+        for i in range(total)
+    ]
+
+
 def ramp_base(
     weekly: pd.DataFrame,
     race_date: dt.date,
@@ -704,6 +675,8 @@ class _Skeleton:
     recovery: list[bool]
     retained: list[float | None]
     days_away: list[int]
+    returning: list[bool]
+    observed: list[bool]
     phases: list[str]
     shares: list[float]
 
@@ -717,7 +690,11 @@ def _skeleton(
     cfg: AnalysisConfig,
 ) -> _Skeleton | None:
     """Lay out phases and volumes on calendar weeks, race week last."""
-    base = ramp_base(weekly, race_date, today, cfg)
+    # during and just after a break, "what the athlete runs now" is what they
+    # ran before it
+    base = ramp_base(
+        weekly, race_date, breaks_mod.training_before(windows, today, cfg), cfg
+    )
     total = weeks_to_race(race_date, today) + 1
     if base is None or total < 1:
         return None
@@ -727,7 +704,11 @@ def _skeleton(
     # It is what decides the cost of a window that covers only part of a week.
     weekday_shares = weekday_volume_shares(detail, cfg)
     phases = [phase_for_week(total - 1 - i, total, cfg) for i in range(total)]
-    recovery = [is_recovery_week(total - 1 - i, cfg) for i in range(total)]
+    shapes = [breaks_mod.week_shape(d, windows, weekday_shares, cfg) for d in starts]
+    before = breaks_mod.week_shape(
+        starts[0] - dt.timedelta(days=7), windows, weekday_shares, cfg
+    )
+    recovery = _planned_recovery(shapes, total, cfg, before)
     volumes, inactive = weekly_volumes(
         current_km,
         total,
@@ -746,10 +727,23 @@ def _skeleton(
         # The share still run, week by week: `None` where nothing was
         # declared, 0.0 for a complete break, and the fraction still run for a
         # partial one. A partial week is training, so it is planned as training.
-        retained=[_week_retained_share(d, windows, weekday_shares) for d in starts],
-        days_away=[_days_away_in_week(d, windows) for d in starts],
+        retained=[shape.kept for shape in shapes],
+        days_away=[shape.days_away for shape in shapes],
+        returning=[shape.returning for shape in shapes],
+        # a gap read from the history is described as a return, not a trip
+        observed=[
+            not any(
+                not w.observed and w.start <= d + dt.timedelta(days=6) and w.end >= d
+                for w in windows
+            )
+            for d in starts
+        ],
         phases=phases,
-        shares=[_easy_share(phase, cfg) for phase in phases],
+        # the way back from a break is run easy, all of it
+        shares=[
+            1.0 if shape.returning else _easy_share(phase, cfg)
+            for shape, phase in zip(shapes, phases, strict=True)
+        ],
     )
 
 
@@ -766,6 +760,7 @@ class BlockWeek:
         quality_km: Of that, run at threshold or faster.
         recovery: Whether this is a planned recovery week.
         inactive: Whether time away costs this week any running.
+        returning: Whether the week is part of the way back from a break.
         note: One sentence when the week is unusual, else ``None``.
         sessions: The week's session menu, at that week's fitness.
     """
@@ -780,6 +775,7 @@ class BlockWeek:
     inactive: bool
     note: str | None
     sessions: list[Session]
+    returning: bool = False
 
 
 def training_vdots(
@@ -911,6 +907,7 @@ def block_weeks(
     usual = run_days or [day for day in range(7) if shares[day] > 0]
     zones = (profile.pace_zones or {}) if profile is not None else {}
     total = len(skeleton.volumes)
+    longest = LongestRun(detail, cfg)
     out = []
     for i, volume in enumerate(skeleton.volumes):
         easy_km = volume * skeleton.shares[i]
@@ -918,7 +915,7 @@ def block_weeks(
         left = [
             day
             for day in usual
-            if _retained_on(
+            if breaks_mod.retained_on(
                 skeleton.week_starts[i] + dt.timedelta(days=day), windows or []
             )
             != 0.0
@@ -932,8 +929,10 @@ def block_weeks(
             zones_mod.pace_zones(week_vdots[i]) if week_vdots else zones,
             one_quality=skeleton.inactive[i],
             race_week=i == total - 1,
+            longest_km=longest.limit(skeleton.week_starts[i]),
             cfg=cfg,
         )
+        longest.plan(skeleton.week_starts[i], sessions)
         if i == total - 1:
             # the race replaces the long run, so it is not part of the target
             long_km = volume - sum((s.km or 0.0) * s.count for s in sessions)
@@ -950,6 +949,7 @@ def block_weeks(
                 inactive=skeleton.inactive[i],
                 note=_note(skeleton, i),
                 sessions=sessions,
+                returning=skeleton.returning[i],
             )
         )
     return out
@@ -1080,6 +1080,7 @@ def _future_load(trimps: list[float], daily: pd.Series, today: dt.date) -> pd.Se
 
 
 def _assemble(
+    detail: pd.DataFrame,
     skeleton: _Skeleton,
     trimps: list[float],
     trajectory: pd.DataFrame,
@@ -1096,6 +1097,7 @@ def _assemble(
     cfg: AnalysisConfig,
 ) -> list[WeekProjection]:
     weeks: list[WeekProjection] = []
+    longest = LongestRun(detail, cfg)
     volumes, shares = skeleton.volumes, skeleton.shares
     total_weeks = len(volumes)
     for index in range(total_weeks):
@@ -1119,6 +1121,19 @@ def _assemble(
             vdot_anchor_s=anchor_s,
             cfg=cfg,
         )
+        sessions = sessions_for(
+            phase,
+            distance_m,
+            volumes[index],
+            quality_km,
+            runs_per_week,
+            zones_mod.pace_zones(pace_vdots[index]),
+            one_quality=skeleton.inactive[index],
+            race_week=index == total_weeks - 1,
+            longest_km=longest.limit(skeleton.week_starts[index]),
+            cfg=cfg,
+        )
+        longest.plan(skeleton.week_starts[index], sessions)
         weeks.append(
             WeekProjection(
                 week_start=pd.Timestamp(skeleton.week_starts[index]),
@@ -1136,17 +1151,7 @@ def _assemble(
                 hi_s=prediction.hi_s if prediction else None,
                 inactive=bool(skeleton.inactive[index]),
                 note=_note(skeleton, index),
-                sessions=sessions_for(
-                    phase,
-                    distance_m,
-                    volumes[index],
-                    quality_km,
-                    runs_per_week,
-                    zones_mod.pace_zones(pace_vdots[index]),
-                    one_quality=skeleton.inactive[index],
-                    race_week=index == total_weeks - 1,
-                    cfg=cfg,
-                ),
+                sessions=sessions,
             )
         )
     return weeks
@@ -1166,7 +1171,9 @@ def _note(skeleton: _Skeleton, index: int) -> str | None:
     if index == len(volumes) - 1:
         return 'Race week. The race takes the place of the long run.'
     share = retained[index]
-    if inactive[index]:
+    if skeleton.returning[index]:
+        return RETURN_NOTE
+    if inactive[index] and not skeleton.observed[index]:
         if share and volumes[index] > 0:
             if days_away[index] < 7:
                 return (
@@ -1185,16 +1192,14 @@ def _note(skeleton: _Skeleton, index: int) -> str | None:
             'Away this week. The plan expects the training to stop, and the '
             'projection already accounts for what that costs.'
         )
-    if index and inactive[index - 1]:
-        if retained[index - 1]:
-            return (
-                'First week back. The week before only gave up part of itself, '
-                'so this one steps up rather than restarting the block.'
-            )
+    if index and (inactive[index - 1] or skeleton.returning[index - 1]):
         return (
-            'First week back. Volume is capped well under where it was \u2014 the '
-            'aim is to re-enter without buying an injury.'
+            'Back to your usual distance. The build-up carries on from where it '
+            'was before the time off.'
         )
+    ahead = index + 1
+    if ahead < len(volumes) and inactive[ahead] and (retained[ahead] or 0.0) < 0.5:
+        return BEFORE_NOTE
     if skeleton.recovery[index]:
         return 'Recovery week — the volume drops so the next block can go up.'
     if phase == 'taper':
@@ -1212,6 +1217,7 @@ def sessions_for(
     *,
     one_quality: bool = False,
     race_week: bool = False,
+    longest_km: float | None = None,
     cfg: AnalysisConfig = DEFAULTS,
 ) -> list[Session]:
     """One block week's session menu.
@@ -1231,6 +1237,8 @@ def sessions_for(
         one_quality: Hold the week to a single quality session: a week partly
             away, or one being eased, is not the week to stack them.
         race_week: Drop the long run, because the race is the long run.
+        longest_km: The furthest the long run may go, from
+            :class:`LongestRun`, or ``None`` for no such limit.
         cfg: Analysis configuration.
 
     Returns:
@@ -1241,6 +1249,8 @@ def sessions_for(
     n_quality = 1 if phase in ('base', 'taper') else cfg.plan_quality_per_week
     if one_quality:
         n_quality = min(n_quality, 1)
+    if quality_km <= 0:
+        n_quality = 0
     n_quality = max(0, min(n_quality, runs_per_week - 2))
     n_easy = max(0, runs_per_week - 1 - n_quality)
     per_quality = quality_km / n_quality if n_quality else 0.0
@@ -1250,14 +1260,19 @@ def sessions_for(
     aerobic_km = volume_km - (quality_km if n_quality else 0.0)
     long_km = min(
         cfg.race_long_run_cap_km,
-        max(volume_km * cfg.plan_long_run_share, aerobic_km / (n_easy + 1)),
+        max(
+            min(volume_km * cfg.plan_long_run_share, longest_km or math.inf),
+            aerobic_km / (n_easy + 1),
+        ),
     )
 
     sessions: list[Session] = []
     if n_quality:
-        sessions.append(_threshold(per_quality, zones))
+        sessions.append(_threshold(per_quality, volume_km, zones, cfg))
     if n_quality >= 2:
-        sessions.append(_second_quality(distance_m, phase, per_quality, zones))
+        sessions.append(
+            _second_quality(distance_m, phase, per_quality, volume_km, zones, cfg)
+        )
     if not race_week:
         sessions.append(_long_run(distance_m, phase, long_km, zones))
     if n_easy:
@@ -1266,12 +1281,69 @@ def sessions_for(
     return sessions
 
 
-def _threshold(km: float, zones: dict) -> Session:
+class LongestRun:
+    """The longest run of the last month, and the furthest the next may go.
+
+    One run much longer than anything recent is what the injury data flags,
+    not the week's total. The block's own long runs count as they come, so a
+    limit in week six is measured from week five rather than from today.
+    """
+
+    def __init__(self, detail: pd.DataFrame, cfg: AnalysisConfig = DEFAULTS) -> None:
+        """Start from the runs already on file."""
+        self._cfg = cfg
+        times = pd.to_datetime(detail['start_time_local'], errors='coerce')
+        km = pd.to_numeric(detail['distance_m'], errors='coerce') / 1000.0
+        keep = times.notna() & (km > 0)
+        self._runs = [
+            (when.date(), float(far))
+            for when, far in zip(times[keep], km[keep], strict=True)
+        ]
+
+    def limit(self, week_start: dt.date) -> float | None:
+        """The furthest one run of that week should go, in km.
+
+        ``None`` when the month before it holds no run to measure from.
+        """
+        since = week_start - dt.timedelta(days=self._cfg.long_run_spike_days)
+        recent = [km for day, km in self._runs if since <= day < week_start]
+        if not recent:
+            return None
+        return max(recent) * (1.0 + self._cfg.long_run_spike_pct / 100.0)
+
+    def plan(self, week_start: dt.date, sessions: list[Session]) -> None:
+        """Count a planned week's longest run towards the weeks after it."""
+        planned = [s.km for s in sessions if s.km]
+        if planned:
+            self._runs.append((week_start + dt.timedelta(days=6), max(planned)))
+
+
+def threshold_detail(
+    km: float, week_km: float, zone: tuple[float, float] | None, cfg: AnalysisConfig
+) -> str:
+    """A threshold run in words, its hard part held to a tenth of the week."""
+    most = week_km * cfg.threshold_week_share
+    if km <= most:
+        return f'about {km:.1f} km{_pace(zone)}, inside an easy warm-up and cool-down'
+    return f'{km:.1f} km in all: about {most:.1f} km{_pace(zone)}, the rest easy'
+
+
+def interval_detail(
+    km: float, week_km: float, zone: tuple[float, float] | None, cfg: AnalysisConfig
+) -> str:
+    """An interval session in words, with how much fast running it holds."""
+    fast = min(km, week_km * cfg.interval_week_share)
+    return (
+        f'repetitions{_pace(zone)} with equal-time easy recoveries, about '
+        f'{fast:.1f} km of fast running'
+    )
+
+
+def _threshold(km: float, week_km: float, zones: dict, cfg: AnalysisConfig) -> Session:
     return Session(
         'Threshold session',
         1,
-        f'about {km:.1f} km{_pace(zones.get("T"))}, inside an easy warm-up '
-        'and cool-down',
+        threshold_detail(km, week_km, zones.get('T'), cfg),
         'Controlled-hard: comfortably uncomfortable, held rather than raced.',
         'T',
         km,
@@ -1279,7 +1351,14 @@ def _threshold(km: float, zones: dict) -> Session:
     )
 
 
-def _second_quality(distance_m: float, phase: str, km: float, zones: dict) -> Session:
+def _second_quality(
+    distance_m: float,
+    phase: str,
+    km: float,
+    week_km: float,
+    zones: dict,
+    cfg: AnalysisConfig,
+) -> Session:
     if distance_m >= racetime.STANDARD_DISTANCES['half'] and phase == 'peak':
         return Session(
             'Race-pace session',
@@ -1294,7 +1373,7 @@ def _second_quality(distance_m: float, phase: str, km: float, zones: dict) -> Se
     return Session(
         'Interval session',
         1,
-        f'repetitions{_pace(zones.get("I"))} with equal-time easy recoveries',
+        interval_detail(km, week_km, zones.get('I'), cfg),
         "The week's top end, run as short repeats rather than one long effort.",
         'I',
         None,

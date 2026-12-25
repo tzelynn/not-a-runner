@@ -1,5 +1,6 @@
 """End-to-end checks against a live server, over real HTTP."""
 
+import datetime as dt
 import time
 from pathlib import Path
 
@@ -248,6 +249,70 @@ def test_days_for_one_week_expire_on_monday(live):
     assert tasks.load_week_days() is None
     paths.week_days_path().write_text('not json', encoding='utf-8')
     assert tasks.load_week_days() is None
+
+
+def test_a_break_is_stored_and_replans_both_dashboards(live):
+    from runner_app import tasks
+
+    _build(live)
+    today = dt.date.today()
+    entry = {
+        'start': (today + dt.timedelta(days=10)).isoformat(),
+        'end': (today + dt.timedelta(days=20)).isoformat(),
+        'retained': 0,
+    }
+    reply = live.request('/api/breaks', 'POST', {'breaks': [entry]})
+    assert reply.status == 200 and reply.json() == [entry]
+    assert live.request('/api/status').json()['breaks'] == [entry]
+    assert _build(live)['payload']['break_inputs'] == [entry]
+    # forgetting a race leaves the break: it is not part of the race
+    live.request('/api/race', 'DELETE')
+    assert tasks.load_breaks() == [entry]
+    # removing it makes the plan stale again
+    assert live.request('/api/breaks', 'POST', {'breaks': []}).json() == []
+    assert live.request('/api/dashboard').json()['refreshing'] is True
+    assert live.wait_for_job()['state'] == 'done'
+
+
+def test_breaks_reject_what_cannot_be_planned_around(live):
+    cases = [
+        ('soon', 'list of dates'),
+        ([{'start': 'soon'}], 'Unreadable date'),
+        ([{'start': '2026-12-10', 'end': '2026-12-01'}], 'end before it starts'),
+        ([{'start': '2026-12-01', 'end': '2062-12-01'}], 'a year long'),
+        ([{'start': '2026-12-01', 'retained': '4'}], 'fraction from 0 to 1'),
+    ]
+    for breaks, expected in cases:
+        reply = live.request('/api/breaks', 'POST', {'breaks': breaks})
+        assert reply.status == 400, breaks
+        assert expected in reply.json()['error'], breaks
+    assert not paths.breaks_path().exists()
+
+
+def test_days_away_saved_with_an_old_race_are_carried_over(app_home):
+    import json
+
+    from runner_app import tasks
+
+    end = (dt.date.today() + dt.timedelta(days=30)).isoformat()
+    old = {'start': end, 'end': end, 'retained': 0.4}
+    paths.race_path().parent.mkdir(parents=True, exist_ok=True)
+    race = {'race_date': '2030-01-01', 'distance': 'half', 'unavailable': [old]}
+    paths.race_path().write_text(json.dumps(race), encoding='utf-8')
+    # editing the race drops the field, so they have to be moved before that
+    tasks.save_race_params({'race_date': '2030-02-01', 'distance': 'half'})
+    assert tasks.load_breaks() == [old]
+
+
+def test_a_break_long_over_is_forgotten(app_home):
+    from runner_app import tasks
+
+    def ago(days):
+        return (dt.date.today() - dt.timedelta(days=days)).isoformat()
+
+    assert tasks.save_breaks([{'start': ago(30), 'end': ago(30)}]) == []
+    # a long one still shapes the way back
+    assert len(tasks.save_breaks([{'start': ago(40), 'end': ago(20)}])) == 1
 
 
 def test_a_failed_rebuild_is_not_retried_on_every_page_load(live, monkeypatch):
@@ -522,22 +587,6 @@ def test_the_race_form_rejects_what_it_cannot_use(live):
         (
             {'race_date': '2027-01-01', 'distance': 'half', 'temp_c': 'warm'},
             'must be a number',
-        ),
-        (
-            {
-                'race_date': '2027-01-01',
-                'distance': 'half',
-                'unavailable': [{'start': '2026-12-10', 'end': '2026-12-01'}],
-            },
-            'end before it starts',
-        ),
-        (
-            {
-                'race_date': '2027-01-01',
-                'distance': 'half',
-                'unavailable': [{'start': '2026-12-01', 'retained': '4'}],
-            },
-            'fraction from 0 to 1',
         ),
     ]
     for payload, expected in cases:

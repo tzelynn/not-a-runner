@@ -13,6 +13,7 @@ tell different stories.
 
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass
 
 import pandas as pd
@@ -98,7 +99,9 @@ def _nightly(wellness: pd.DataFrame | None) -> pd.DataFrame:
 
 
 def read_recovery(
-    wellness: pd.DataFrame | None, cfg: AnalysisConfig = DEFAULTS
+    wellness: pd.DataFrame | None,
+    cfg: AnalysisConfig = DEFAULTS,
+    through: dt.date | None = None,
 ) -> Recovery | None:
     """Judge the last week of nights against what is normal.
 
@@ -110,11 +113,15 @@ def read_recovery(
     Args:
         wellness: The daily wellness frame.
         cfg: Analysis configuration.
+        through: The last night to read, for the reading as it stood on an
+            earlier day; every night on file when ``None``.
 
     Returns:
         The reading, or ``None`` when the export has no recovery data at all.
     """
     daily = _nightly(wellness)
+    if through is not None and not daily.empty:
+        daily = daily[daily.index <= pd.Timestamp(through)].copy()
     if daily.empty:
         return None
     signals: list[Signal] = []

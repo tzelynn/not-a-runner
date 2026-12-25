@@ -21,13 +21,20 @@ from dataclasses import dataclass, replace
 
 import pandas as pd
 
+from . import breaks as breaks_mod
 from . import insights as insights_mod
 from . import plan as plan_mod
 from . import raceplan
 from .athlete import AthleteProfile
+from .breaks import Window
 from .config import DEFAULTS, AnalysisConfig
 from .insights import GOOD, NEUTRAL
 from .plan import ScheduledDay, Session, WeekPlan, WeekSchedule
+
+EASING_BACK = 'Ease back in'
+_BACK_WORDS = (
+    'Short, easy runs first; the hard running returns with your usual distance.'
+)
 
 RACE_KIND = 'race'
 AWAY_KIND = 'away'
@@ -47,7 +54,7 @@ class RaceTarget:
     date: dt.date
     distance_m: float
     label: str
-    windows: tuple[raceplan.Window, ...] = ()
+    windows: tuple[Window, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -108,6 +115,8 @@ def _phase_words(
             f'Your {race.label} is {when}. The training is done: keep runs '
             'short and relaxed.',
         )
+    if week.returning:
+        return (plan_mod.HOLD, NEUTRAL, EASING_BACK, f'{to_go}. {_BACK_WORDS}')
     if week.inactive:
         return (
             plan_mod.HOLD,
@@ -176,6 +185,7 @@ def race_week_plan(
     reads: list,
     today: dt.date,
     cfg: AnalysisConfig = DEFAULTS,
+    recovery=None,
 ) -> WeekPlan:
     """This week, decided by its place in the block.
 
@@ -190,6 +200,8 @@ def race_week_plan(
         reads: Per-run readings, for the next-run choice.
         today: The day the week is planned on.
         cfg: Analysis configuration.
+        recovery: The recovery reading the week began on. Both heart signals
+            out of range ease the week; one holds it at the recent high.
 
     Returns:
         A ``WeekPlan`` with the block's distance, split and sessions, or an
@@ -197,7 +209,7 @@ def race_week_plan(
     """
     weekly = _through_this_week(insights_mod.weekly_summary(detail), today)
     strain, reasons, strain_why = plan_mod._stance(
-        weekly, training_load or {}, cfg, ramping=True
+        weekly, training_load or {}, cfg, ramping=True, recovery=recovery
     )
     stance, tier, headline, summary = _phase_words(week, race, today)
     volume, sessions = week.volume_km, week.sessions
@@ -206,7 +218,8 @@ def race_week_plan(
     volume_line = f'About {volume:.0f} km: {place}.'
 
     # A week that is already light needs no easing on top.
-    light = week.recovery or week.inactive or week.phase == 'taper'
+    light = week.recovery or week.inactive or week.returning or week.phase == 'taper'
+    high = float(weekly['distance_km'].iloc[-5:-1].max()) if len(weekly) > 1 else None
     if strain == plan_mod.EASE and not light:
         eased, _ = plan_mod._volume_target(weekly, plan_mod.EASE, cfg)
         volume = min(volume, eased) if eased is not None else volume
@@ -224,6 +237,23 @@ def race_week_plan(
             max(1, sum(s.count for s in week.sessions)),
             (profile.pace_zones or {}) if profile is not None else {},
             one_quality=True,
+            cfg=cfg,
+        )
+    elif plan_mod.strained_signals(recovery) and not light and high and volume > high:
+        volume = high
+        stance, tier = plan_mod.HOLD, plan_mod._STANCE_TIER[plan_mod.HOLD]
+        headline, summary = 'Hold this week', strain_why
+        volume_line = (
+            f'About {volume:.0f} km, your recent high, instead of the '
+            f'{week.volume_km:.0f} km the block had here ({place}).'
+        )
+        sessions = raceplan.sessions_for(
+            week.phase,
+            race.distance_m,
+            volume,
+            volume * (1.0 - easy_share),
+            max(1, sum(s.count for s in week.sessions)),
+            (profile.pace_zones or {}) if profile is not None else {},
             cfg=cfg,
         )
     reasons = [
@@ -263,27 +293,31 @@ def _on_days(
     run_days: list[str] | None,
     long_run_day: str | None,
     cfg: AnalysisConfig,
+    windows: tuple[Window, ...] = (),
 ) -> WeekSchedule:
     """Place one week's menu on days, around the race and any time away."""
     menu = _Menu(sessions)
     placed = plan_mod.week_schedule(menu, detail, monday, run_days, long_run_day, cfg)
-    if race is None:
-        return placed
     dates = [monday + dt.timedelta(days=i) for i in range(7)]
-    away = {d for d in dates if raceplan._retained_on(d, list(race.windows)) == 0.0}
-    in_week = race.date in dates
-    # nothing hard or long in the last days before the race, and nothing after
-    last = race.date - dt.timedelta(days=cfg.plan_min_hard_gap_days)
-    blocked = away | ({d for d in dates if d > last} if in_week else set())
+    # a gap read from the history is behind the athlete: those days were rest
+    declared = [w for w in windows if not w.observed]
+    away = {d for d in dates if breaks_mod.retained_on(d, declared) == 0.0}
+    in_week = race is not None and race.date in dates
+    blocked = set(away)
+    if in_week:
+        # nothing hard or long in the last days before the race, nothing after
+        last = race.date - dt.timedelta(days=cfg.plan_min_hard_gap_days)
+        blocked |= {d for d in dates if d > last}
     if not blocked:
         return placed
 
     usual = [plan_mod._weekday_index(d) for d in run_days or []]
     if not any(i is not None for i in usual):
-        if not placed.days and not in_week:
-            return placed
         shares = raceplan.weekday_volume_shares(detail, cfg)
-        usual = [i for i in range(7) if shares[i] > 0] if placed.days else []
+        known = plan_mod._history_weeks(detail) >= cfg.race_volume_window_weeks
+        if not known and not in_week:
+            return placed
+        usual = [i for i in range(7) if shares[i] > 0] if known else []
     left = [
         plan_mod.WEEKDAYS[i] for i in usual if i is not None and dates[i] not in blocked
     ]
@@ -309,9 +343,9 @@ class _Menu:
 
 
 def _special_day(
-    day: ScheduledDay, race: RaceTarget, away: set[dt.date]
+    day: ScheduledDay, race: RaceTarget | None, away: set[dt.date]
 ) -> ScheduledDay:
-    if day.date == race.date:
+    if race is not None and day.date == race.date:
         return replace(
             day,
             kind=RACE_KIND,
@@ -329,6 +363,155 @@ def _special_day(
     return day
 
 
+def _broken_week(
+    volume: float,
+    monday: dt.date,
+    detail: pd.DataFrame,
+    profile: AthleteProfile,
+    windows: tuple[Window, ...],
+    run_days: list[str] | None,
+    cfg: AnalysisConfig,
+) -> tuple[float, list[Session], breaks_mod.WeekShape] | None:
+    """An ordinary week cut to what time off leaves of it, without a race.
+
+    ``None`` when no break or return touches the week.
+    """
+    shares = raceplan.weekday_volume_shares(detail, cfg)
+    shape = breaks_mod.week_shape(monday, windows, shares, cfg)
+    if not shape.returning and (shape.kept is None or shape.kept >= 1.0):
+        return None
+    km = volume * sum(
+        w * (1.0 if s is None else s)
+        for w, s in zip(shares, shape.day_shares, strict=True)
+    )
+    usual = (
+        [plan_mod.WEEKDAYS.index(d) for d in run_days]
+        if run_days
+        else [i for i in range(7) if shares[i] > 0]
+    )
+    left = [
+        i
+        for i in usual
+        if breaks_mod.retained_on(monday + dt.timedelta(days=i), windows) != 0.0
+    ]
+    quality = 0.0 if shape.returning else km * (1.0 - cfg.easy_share_target)
+    sessions = raceplan.sessions_for(
+        'base',
+        0.0,
+        km,
+        quality,
+        len(left),
+        (profile.pace_zones or {}) if profile is not None else {},
+        one_quality=True,
+        cfg=cfg,
+    )
+    return km, sessions, shape
+
+
+def break_week_plan(
+    plan: WeekPlan | None,
+    detail: pd.DataFrame,
+    profile: AthleteProfile,
+    windows: tuple[Window, ...],
+    today: dt.date,
+    run_days: list[str] | None = None,
+    cfg: AnalysisConfig = DEFAULTS,
+) -> tuple[WeekPlan | None, float | None]:
+    """This week without a race, when a break or a return shapes it.
+
+    Args:
+        plan: The week recent training alone would give.
+        detail: Per-run detail frame.
+        profile: Supplies the pace zones.
+        windows: Every break, declared or observed.
+        today: The day the week is planned on.
+        run_days: The user's chosen weekdays, or ``None`` for habit.
+        cfg: Analysis configuration.
+
+    Returns:
+        ``(plan, normal_km)``: the week's plan, unchanged when no break bears
+        on it, and the volume of an ordinary week for the weeks after it, or
+        ``None`` when this week is the ordinary one.
+    """
+    if plan is None or plan.volume_km is None:
+        return plan, None
+    monday = breaks_mod.monday(today)
+    before = breaks_mod.training_before(windows, today, cfg)
+    base = plan.volume_km
+    if before < today:
+        # what was normal is what was run before the break, not inside it
+        weeks = raceplan._complete_weeks(insights_mod.weekly_summary(detail), before)
+        recent = pd.to_numeric(weeks['distance_km'].iloc[-4:], errors='coerce').dropna()
+        base = float(recent.mean()) if len(recent) else base
+    broken = _broken_week(base, monday, detail, profile, windows, run_days, cfg)
+    if broken is None:
+        # the first full week after a return goes back to that normal week
+        if before < today and base > plan.volume_km:
+            return _resized(plan, base, cfg, detail, profile, today), base
+        return plan, base if before < today else None
+    km, sessions, shape = broken
+    easy = sum((s.km or 0.0) * s.count for s in sessions if s.zone == 'E')
+    if shape.returning:
+        headline, summary = EASING_BACK, _BACK_WORDS
+        note = raceplan.RETURN_NOTE
+        line = f'About {km:.0f} km, on the way back to your usual {base:.0f} km.'
+    else:
+        headline = 'Time away this week'
+        summary = 'Run your other days as normal, and do not cram the missed runs in.'
+        note = 'Part of this week is time off, so its distance is not made up.'
+        line = f'About {km:.0f} km on the days you are here.'
+    _, why, chosen = plan_mod._next_run(detail, [], sessions, plan_mod.EASE)
+    return (
+        replace(
+            plan,
+            stance=plan_mod.HOLD,
+            tier=NEUTRAL,
+            headline=headline,
+            summary=summary,
+            reasons=[note, *plan.reasons],
+            volume_km=km,
+            volume_line=line,
+            easy_km=easy,
+            quality_km=max(0.0, km - easy),
+            intensity_line=(
+                'All of it easy.' if shape.returning else plan.intensity_line
+            ),
+            next_run=f'{chosen.name} — {chosen.detail}' if chosen else 'Rest',
+            next_run_reason=why,
+            next_session=chosen,
+            sessions=sessions,
+        ),
+        base,
+    )
+
+
+def _resized(plan, km, cfg, detail, profile, today) -> WeekPlan:
+    """``plan`` holding at ``km``, with its menu sized to match."""
+    quality = km * (1.0 - cfg.easy_share_target)
+    sessions = plan_mod._session_menu(
+        insights_mod.weekly_summary(detail),
+        profile,
+        plan_mod.HOLD,
+        km,
+        quality,
+        cfg,
+        detail,
+        today,
+    )
+    return replace(
+        plan,
+        stance=plan_mod.HOLD,
+        tier=NEUTRAL,
+        headline='Back to normal',
+        summary='Your return is done: this week goes back to your usual distance.',
+        volume_km=km,
+        volume_line=f'About {km:.0f} km, what you ran before the time off.',
+        easy_km=km - quality,
+        quality_km=quality,
+        sessions=sessions,
+    )
+
+
 def weeks_ahead(
     plan: WeekPlan | None,
     detail: pd.DataFrame,
@@ -340,6 +523,8 @@ def weeks_ahead(
     long_run_day: str | None = None,
     cfg: AnalysisConfig = DEFAULTS,
     this_week: OneWeek | None = None,
+    windows: tuple[Window, ...] | None = None,
+    normal_km: float | None = None,
 ) -> list[WeekAhead]:
     """This week and the ``cfg.plan_month_weeks`` after it, on days.
 
@@ -356,6 +541,9 @@ def weeks_ahead(
         cfg: Analysis configuration.
         this_week: Days chosen for this week alone. They place week one and
             nothing after it.
+        windows: Every break to place around; the race's own when ``None``.
+        normal_km: Without a race, the volume of an ordinary week when this
+            one is not ordinary, from :func:`break_week_plan`.
 
     Returns:
         Up to five weeks, this one first. Empty when there is no plan.
@@ -363,9 +551,13 @@ def weeks_ahead(
     if plan is None:
         return []
     monday = today - dt.timedelta(days=today.weekday())
+    if windows is None:
+        windows = race.windows if race is not None else ()
 
     def place(sessions: list[Session], start: dt.date) -> WeekSchedule:
-        return _on_days(sessions, detail, start, race, run_days, long_run_day, cfg)
+        return _on_days(
+            sessions, detail, start, race, run_days, long_run_day, cfg, windows
+        )
 
     if this_week is None:
         now = place(plan.sessions, monday)
@@ -379,6 +571,7 @@ def weeks_ahead(
                 list(this_week.run_days),
                 this_week.long_run_day,
                 cfg,
+                windows,
             ),
             source=plan_mod.THIS_WEEK,
         )
@@ -421,11 +614,26 @@ def weeks_ahead(
         sessions = plan_mod._session_menu(
             weekly, profile, plan_mod.HOLD, volume, quality, cfg
         )
+    if normal_km is not None and normal_km != volume:
+        volume = normal_km
+        sessions = plan_mod._session_menu(
+            insights_mod.weekly_summary(detail),
+            profile,
+            plan_mod.HOLD,
+            volume,
+            volume * (1.0 - cfg.easy_share_target),
+            cfg,
+        )
     for i in range(1, cfg.plan_month_weeks + 1):
         start = monday + dt.timedelta(days=7 * i)
-        out.append(
-            WeekAhead(
-                start, None, volume, False, None, sessions, place(sessions, start)
-            )
+        km, menu, note = volume, sessions, None
+        broken = (
+            _broken_week(volume, start, detail, profile, windows, run_days, cfg)
+            if volume and windows
+            else None
         )
+        if broken is not None:
+            km, menu, shape = broken
+            note = raceplan.RETURN_NOTE if shape.returning else None
+        out.append(WeekAhead(start, None, km, False, note, menu, place(menu, start)))
     return out

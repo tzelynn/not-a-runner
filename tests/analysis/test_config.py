@@ -1,4 +1,4 @@
-from running_analysis.config import DEFAULTS, AnalysisConfig
+from running_analysis.config import DEFAULTS
 
 
 def test_defaults_are_grounded():
@@ -16,10 +16,12 @@ def test_defaults_are_grounded():
 
 def test_config_is_frozen_and_overridable():
     import dataclasses
+
     cfg = dataclasses.replace(DEFAULTS, temp_opt_c=8.0)
     assert cfg.temp_opt_c == 8.0
     assert DEFAULTS.temp_opt_c == 10.0  # original unchanged
     import pytest
+
     with pytest.raises(dataclasses.FrozenInstanceError):
         cfg.temp_opt_c = 5.0  # type: ignore[misc]
 
@@ -68,7 +70,8 @@ def test_race_constants_are_internally_consistent():
     assert DEFAULTS.fitness_hr_frac_min < DEFAULTS.fitness_hr_frac_max
     assert 0.0 < DEFAULTS.race_taper_volume_share < 1.0
     assert 0.0 < DEFAULTS.race_down_week_share < 1.0
-    assert 0.0 < DEFAULTS.race_return_volume_share < 1.0
+    for steps in (DEFAULTS.return_steps_short, DEFAULTS.return_steps_long):
+        assert list(steps) == sorted(steps) and steps[0] > 0.0 and steps[-1] < 1.0
     assert DEFAULTS.race_volume_ceiling_multiple > 1.0
     # The tau grid must bracket the existing Banister defaults, or the search
     # cannot reproduce the behaviour the rest of the report already shows.

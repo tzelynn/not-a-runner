@@ -86,7 +86,6 @@ def _race_target(params: dict | None):
         date=parsed['race_date'],
         distance_m=parsed['distance_m'],
         label=parsed['distance_label'],
-        windows=tuple(parsed['windows']),
     )
 
 
@@ -106,6 +105,7 @@ def _analyse(settings: Settings, log: Callable[[str], None]) -> dict:
     settings.out_path.mkdir(parents=True, exist_ok=True)
     params = load_race_params()
     week = load_week_days()
+    time_off = load_breaks()
     payload = run_analysis(
         settings.data_path,
         settings.out_path,
@@ -118,6 +118,8 @@ def _analyse(settings: Settings, log: Callable[[str], None]) -> dict:
         race_inputs=params,
         this_week=_one_week(week),
         week_inputs=week,
+        windows=parse_breaks(time_off),
+        break_inputs=time_off,
     )
     week = payload.get('week') or {}
     return {**payload['summary'], 'headline': week.get('headline')}
@@ -129,6 +131,7 @@ def _project(settings: Settings, params: dict, log: Callable[[str], None]) -> di
 
     settings.out_path.mkdir(parents=True, exist_ok=True)
     parsed = parse_race_params(params)
+    time_off = load_breaks()
     log(f'Projecting a {parsed["distance_label"]} on {parsed["race_date"]}.')
     payload = run_race(
         settings.data_path,
@@ -138,11 +141,12 @@ def _project(settings: Settings, params: dict, log: Callable[[str], None]) -> di
         distance_label=parsed['distance_label'],
         goal_s=parsed['goal_s'],
         temp_c=parsed['temp_c'],
-        windows=parsed['windows'],
+        windows=parse_breaks(time_off),
         today=date.today().isoformat(),
         logger=log,
         cfg=_config(settings),
         inputs=params,
+        break_inputs=time_off,
     )
     summary = payload['summary']
     if summary.get('refused'):
@@ -334,11 +338,8 @@ def save_race_params(payload: dict) -> dict:
     """
     parse_race_params(payload)
     stored = {key: payload.get(key) for key in _RACE_FIELDS}
-    stored['unavailable'] = [
-        {k: entry.get(k) for k in ('start', 'end', 'retained')}
-        for entry in payload.get('unavailable') or []
-        if isinstance(entry, dict)
-    ]
+    # a race file from before breaks had their own holds them; move them first
+    load_breaks()
     path = paths.race_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(stored, indent=2), encoding='utf-8')
@@ -369,6 +370,129 @@ def clear_race(settings: Settings) -> bool:
             path.unlink()
             removed = True
     return removed
+
+
+# --- breaks from running ---------------------------------------------------
+
+#: Longest break accepted; anything longer is a mistyped year.
+_MAX_BREAK_DAYS = 366
+
+#: How long an ended break is kept, beyond its own length. The way back lasts
+#: as long as the break did and one week follows it, so until then it still
+#: explains the plan.
+_BREAK_KEEP_DAYS = 14
+
+
+def _write_breaks(stored: list[dict]) -> None:
+    path = paths.breaks_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(stored, indent=2), encoding='utf-8')
+
+
+def save_breaks(entries) -> list[dict]:
+    """Validate and store the whole list of breaks, replacing the last one.
+
+    Args:
+        entries: Mappings with ``start``, ``end`` and ``retained``, the share
+            of normal running kept (0 for none).
+
+    Returns:
+        The stored breaks, earliest first.
+
+    Raises:
+        ValueError: With a message meant for the user, if one cannot be read.
+    """
+    stored = [
+        {'start': start.isoformat(), 'end': end.isoformat(), 'retained': kept}
+        for start, end, kept in sorted(_break_dates(entries))
+    ]
+    _write_breaks(stored)
+    return load_breaks()
+
+
+def load_breaks() -> list[dict]:
+    """Return the declared breaks, without the ones long over.
+
+    Breaks used to be part of the saved race. Until this file exists they are
+    read from there, once, and kept here from then on.
+    """
+    try:
+        raw = json.loads(paths.breaks_path().read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        raw = (load_race_params() or {}).get('unavailable') or []
+        if raw:
+            try:
+                return save_breaks(raw)
+            except ValueError:
+                return []
+    except OSError, ValueError:
+        return []
+    try:
+        dates = _break_dates(raw)
+    except ValueError:
+        return []
+    today = date.today()
+    return [
+        {'start': start.isoformat(), 'end': end.isoformat(), 'retained': kept}
+        for start, end, kept in dates
+        if (today - end).days <= (end - start).days + _BREAK_KEEP_DAYS
+    ]
+
+
+def parse_breaks(entries) -> list:
+    """The breaks as the windows the analysis takes.
+
+    Raises:
+        ValueError: As :func:`_break_dates`.
+    """
+    from running_analysis.breaks import Window
+
+    return [
+        Window(start=start, end=end, retained=kept)
+        for start, end, kept in _break_dates(entries)
+    ]
+
+
+def _break_dates(entries) -> list[tuple[date, date, float]]:
+    """Check a list of breaks, without loading the analysis to do it.
+
+    Every page load compares the stored breaks with the dashboard's, so this
+    must not be what imports pandas.
+
+    Args:
+        entries: The breaks as the page sends or the file holds them.
+
+    Returns:
+        ``(start, end, share kept)`` per entry; one with no start is skipped.
+
+    Raises:
+        ValueError: With a message meant for the user, if one cannot be read.
+    """
+    if not isinstance(entries, list) or not all(isinstance(e, dict) for e in entries):
+        raise ValueError('Breaks must be a list of dates.')
+    out = []
+    for entry in entries:
+        start_raw = str(entry.get('start') or '').strip()
+        end_raw = str(entry.get('end') or '').strip() or start_raw
+        if not start_raw:
+            continue
+        try:
+            start = date.fromisoformat(start_raw)
+            end = date.fromisoformat(end_raw)
+        except ValueError as exc:
+            raise ValueError(f'Unreadable date in the break {start_raw!r}.') from exc
+        if end < start:
+            raise ValueError('A break cannot end before it starts.')
+        if (end - start).days > _MAX_BREAK_DAYS:
+            raise ValueError('A break can be at most a year long.')
+        try:
+            retained = float(entry.get('retained') or 0.0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError('Running kept must be a fraction from 0 to 1.') from exc
+        if not 0.0 <= retained <= 1.0:
+            raise ValueError('Running kept must be a fraction from 0 to 1.')
+        out.append((start, end, retained))
+    return out
 
 
 # --- run days for one week -------------------------------------------------
@@ -485,14 +609,12 @@ def parse_race_params(payload: dict) -> dict:
 
     Returns:
         A mapping with ``race_date``, ``distance_m``, ``distance_label``,
-        ``goal_s``, ``temp_c`` and ``windows``.
+        ``goal_s`` and ``temp_c``.
 
     Raises:
         ValueError: With a message meant for the user, if anything is
             missing, unparseable or out of range.
     """
-    from running_analysis.raceplan import Window
-
     raw_date = (payload.get('race_date') or '').strip()
     if not raw_date:
         raise ValueError('Pick a race date.')
@@ -521,36 +643,12 @@ def parse_race_params(payload: dict) -> dict:
         except (TypeError, ValueError) as exc:
             raise ValueError('Race-day temperature must be a number.') from exc
 
-    windows = []
-    for entry in payload.get('unavailable') or []:
-        start_raw = (entry.get('start') or '').strip()
-        end_raw = (entry.get('end') or '').strip() or start_raw
-        if not start_raw:
-            continue
-        try:
-            start = date.fromisoformat(start_raw)
-            end = date.fromisoformat(end_raw)
-        except ValueError as exc:
-            raise ValueError(
-                f'Unreadable date in the time-away period {start_raw!r}.'
-            ) from exc
-        if end < start:
-            raise ValueError('A time-away period cannot end before it starts.')
-        try:
-            retained = float(entry.get('retained') or 0.0)
-        except (TypeError, ValueError) as exc:
-            raise ValueError('Retained volume must be a fraction from 0 to 1.') from exc
-        if not 0.0 <= retained <= 1.0:
-            raise ValueError('Retained volume must be a fraction from 0 to 1.')
-        windows.append(Window(start=start, end=end, retained=retained))
-
     return {
         'race_date': race_date,
         'distance_m': distance_m,
         'distance_label': distance_label,
         'goal_s': goal_s,
         'temp_c': temp_c,
-        'windows': windows,
     }
 
 
@@ -650,6 +748,8 @@ def _stale(payload: dict | None, path: Path, inputs: list[Path]) -> bool:
     # the week is built towards the saved race, on this week's own days if it
     # has any; compared by content, because forgetting either deletes its file
     # and leaves no newer mtime behind
+    if payload.get('break_inputs') != load_breaks():
+        return True
     if payload.get('kind') == 'dashboard' and (
         payload.get('race_inputs') != load_race_params()
         or payload.get('week_inputs') != load_week_days()
@@ -678,7 +778,12 @@ def input_signature(settings: Settings, kind: str) -> tuple:
     Two equal signatures mean nothing a rebuild reads has changed, so a
     rebuild that failed would fail again.
     """
-    inputs = [*_inputs(settings), paths.race_path(), paths.week_days_path()]
+    inputs = [
+        *_inputs(settings),
+        paths.race_path(),
+        paths.week_days_path(),
+        paths.breaks_path(),
+    ]
     return (date.today().isoformat(), *(_mtime(p) for p in inputs))
 
 
@@ -792,7 +897,7 @@ def erase(settings: Settings, *, forget_credentials: bool = True) -> dict:
     """Delete everything this app stores on the machine.
 
     Removes the export directory (and the dashboards inside it), the sync
-    watermarks, the saved race, this week's own run days, the cached Garmin
+    watermarks, the saved race, the breaks, this week's own run days, the cached Garmin
     OAuth tokens and -- unless asked otherwise -- the keychain entry. Nothing
     is sent anywhere; nothing is kept back. Files the user exported on purpose
     are theirs and stay.
@@ -814,6 +919,7 @@ def erase(settings: Settings, *, forget_credentials: bool = True) -> dict:
         paths.state_path(),
         paths.race_path(),
         paths.week_days_path(),
+        paths.breaks_path(),
         Path(TOKEN_DIR).expanduser(),
     ]
     for target in targets:

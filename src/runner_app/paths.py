@@ -18,6 +18,7 @@ SETTINGS_NAME = 'settings.json'
 STATE_NAME = 'sync_state.json'
 RACE_NAME = 'race.json'
 WEEK_DAYS_NAME = 'week_days.json'
+BREAKS_NAME = 'breaks.json'
 
 #: Weekday names as the settings store them, Monday first.
 WEEKDAYS = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
@@ -47,6 +48,11 @@ def state_path() -> Path:
 def race_path() -> Path:
     """Return the path of the last-submitted race inputs."""
     return app_dir() / RACE_NAME
+
+
+def breaks_path() -> Path:
+    """Return the path of the declared breaks from running."""
+    return app_dir() / BREAKS_NAME
 
 
 def week_days_path() -> Path:

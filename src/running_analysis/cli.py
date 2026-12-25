@@ -7,14 +7,15 @@ import re
 import threading
 from collections import defaultdict
 from dataclasses import replace
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
 
 from . import loaders, athlete, load, trends, factors, progression
 from . import runs, insights, norms, readouts, plan
-from . import block, dashboard, efforts, progress, raceplan, recovery, zones
+from . import block, breaks, daily, dashboard, efforts, progress, raceplan
+from . import recovery, zones
 from .config import DEFAULTS, AnalysisConfig
 
 #: The two analysis outputs, and the only files `analyze` and `race` write.
@@ -187,7 +188,9 @@ def _load_context(data_dir, cfg: AnalysisConfig = DEFAULTS):
     return activities.copy(), wellness.copy(), streams_by_id, profile, detail.copy()
 
 
-def _training_vdots(context, race, today_date: date, cfg: AnalysisConfig) -> list:
+def _training_vdots(
+    context, race, windows, today_date: date, cfg: AnalysisConfig
+) -> list:
     """This week's training fitness, and each week's to the race if there is one."""
     activities, wellness, streams_by_id, profile, detail = context
     curve = efforts.mean_maximal_curve(streams_by_id, activities, profile, cfg)
@@ -199,7 +202,7 @@ def _training_vdots(context, race, today_date: date, cfg: AnalysisConfig) -> lis
         activities=activities,
         wellness=wellness,
         race_date=race.date if race else None,
-        windows=list(race.windows) if race else None,
+        windows=windows,
         cfg=cfg,
     )
 
@@ -216,6 +219,8 @@ def run_analysis(
     race_inputs: dict | None = None,
     this_week: block.OneWeek | None = None,
     week_inputs: dict | None = None,
+    windows=(),
+    break_inputs: list | None = None,
 ) -> dict:
     """Run the whole analysis and write `dashboard.json`.
 
@@ -236,6 +241,10 @@ def run_analysis(
             after it keep `run_days`.
         week_inputs: The one-week choice exactly as the caller stores it,
             echoed into the payload for the same reason as `race_inputs`.
+        windows: Declared breaks from running, as `breaks.Window`s. They
+            shape the weeks with or without a race.
+        break_inputs: Those breaks exactly as the caller stores them, echoed
+            into the payload for the same reason as `race_inputs`.
 
     Returns:
         The dashboard payload, exactly as written.
@@ -252,12 +261,18 @@ def run_analysis(
     context = _load_context(data_dir, cfg)
     activities, wellness, streams_by_id, profile, detail = context
     perf_table = runs.perf_table_from_details(detail)
+    declared = [*windows, *(race.windows if race is not None else ())]
+    time_off = tuple(
+        breaks.current_breaks(declared, detail, wellness, today_date, cfg)
+    )
 
     # Training paces come from fitness now, not from the best effort ever run,
     # and are settled first because the verdicts and the week both read them.
     week_vdots = []
     try:
-        week_vdots = _training_vdots(context, race, today_date, cfg)
+        week_vdots = _training_vdots(
+            context, race, list(time_off), today_date, cfg
+        )
         if week_vdots:
             profile = replace(profile, pace_zones=zones.pace_zones(week_vdots[0]))
     except Exception as exc:  # noqa: BLE001
@@ -334,8 +349,19 @@ def run_analysis(
     # the coming week, derived from everything above (best-effort: the report
     # still leads with the status panel if the plan cannot be built)
     week_plan = None
+    normal_km = None
+    # the week's target is read once, as at its Monday, so it holds still while
+    # each day is adjusted on its own
+    recovered = recovery.read_recovery(wellness, cfg)
+    began = recovery.read_recovery(wellness, cfg, breaks.monday(today_date))
     try:
-        week_plan = plan.build_week_plan(detail, training_load, profile, run_reads, cfg)
+        week_plan = plan.build_week_plan(
+            detail, training_load, profile, run_reads, cfg, began, today_date
+        )
+        if race is None:
+            week_plan, normal_km = block.break_week_plan(
+                week_plan, detail, profile, time_off, today_date, run_days, cfg
+            )
     except Exception as exc:  # noqa: BLE001
         logger(f"ERROR week plan: {exc}")
         errors += 1
@@ -351,7 +377,7 @@ def run_analysis(
                     race.distance_m,
                     race.date,
                     today=today_date,
-                    windows=list(race.windows),
+                    windows=list(time_off),
                     run_days=[plan.WEEKDAYS.index(d) for d in days] if days else None,
                     week_vdots=week_vdots or None,
                     cfg=cfg,
@@ -364,7 +390,7 @@ def run_analysis(
             if race_block:
                 week_plan = block.race_week_plan(
                     week_plan, race_block[0], race, detail, training_load,
-                    profile, run_reads, today_date, cfg,
+                    profile, run_reads, today_date, cfg, began,
                 )
         except Exception as exc:  # noqa: BLE001
             logger(f"ERROR race block: {exc}")
@@ -377,10 +403,30 @@ def run_analysis(
     try:
         ahead = block.weeks_ahead(
             week_plan, detail, profile, today_date, race, race_block,
-            run_days, long_run_day, cfg, this_week,
+            run_days, long_run_day, cfg, this_week, time_off, normal_km,
         )
     except Exception as exc:  # noqa: BLE001
         logger(f"ERROR week schedule: {exc}")
+        errors += 1
+
+    # today, adjusted to last night and to what has been run (best-effort: the
+    # week stands as planned without it)
+    today_plan = None
+    try:
+        readiness = daily.read_readiness(
+            recovered,
+            today_date,
+            rested_yesterday=not daily.ran_on(detail, today_date - timedelta(days=1)),
+            cfg=cfg,
+        )
+        today_plan = daily.adapt_week(
+            ahead[0].schedule if ahead else None,
+            readiness, detail, run_reads, today_date, cfg,
+        )
+        if ahead and today_plan.schedule is not None:
+            ahead[0] = replace(ahead[0], schedule=today_plan.schedule)
+    except Exception as exc:  # noqa: BLE001
+        logger(f"ERROR today: {exc}")
         errors += 1
 
     # pace and heart-rate traces for the runs the dashboard lists, read from
@@ -444,7 +490,10 @@ def run_analysis(
         "race_block": race_block,
         "race_inputs": race_inputs,
         "week_inputs": week_inputs,
-        "recovery": recovery.read_recovery(wellness, cfg),
+        "break_inputs": break_inputs,
+        "breaks": time_off,
+        "today_plan": today_plan,
+        "recovery": recovered,
         "traces": traces,
         "progress": progress_view,
         "wellness": wellness,
@@ -590,6 +639,7 @@ def run_race(
     logger=print,
     cfg: AnalysisConfig = DEFAULTS,
     inputs: dict | None = None,
+    break_inputs: list | None = None,
 ) -> dict:
     """Project a race, build the block to it, and write `race_dashboard.json`.
 
@@ -612,6 +662,8 @@ def run_race(
         inputs: The race inputs as the user gave them, echoed into the
             payload so the Race tab can show and edit them. Built from the
             arguments above when omitted.
+        break_inputs: The breaks as the caller stores them, echoed so the
+            caller can tell when they have changed.
 
     Returns:
         The race payload, exactly as written. Its `summary` carries `weeks`,
@@ -637,7 +689,9 @@ def run_race(
                 distance_m,
                 race_date,
                 today=today_date,
-                windows=list(windows),
+                windows=breaks.current_breaks(
+                    windows, detail, wellness, today_date, cfg
+                ),
                 goal_s=goal_s,
                 temp_c=temp_c,
                 curve=curve,
@@ -673,6 +727,7 @@ def run_race(
         "race": plan,
         "refusal": refusal,
         "inputs": inputs,
+        "break_inputs": break_inputs,
         "generated_at": datetime.now().strftime("%Y-%m-%dT%H:%M"),
         "caveats": _race_caveats(curve, cfg),
     }
@@ -752,6 +807,22 @@ def _race_caveats(curve, cfg: AnalysisConfig) -> list:
     return out
 
 
+def _add_unavailable(parser: argparse.ArgumentParser) -> None:
+    """The time-off flag, which both subcommands plan around."""
+    parser.add_argument(
+        "--unavailable",
+        action="extend",
+        nargs="+",
+        type=_parse_window,
+        default=None,
+        metavar="START[:END][:RETAINED]",
+        help="A period you will not be training normally. Repeatable, and "
+        "takes several periods at once. RETAINED is the fraction of normal "
+        "volume still run, 0 by default. Where declared periods overlap, the "
+        "most restrictive one applies.",
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="running_analysis")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -772,6 +843,7 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULTS.sex,
         help="Sex; selects the TRIMP coefficients and the reference distributions.",
     )
+    _add_unavailable(p)
     r = sub.add_parser(
         "race",
         help="Project a race, build the block to it, and write race_dashboard.json.",
@@ -810,18 +882,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Expected race-day temperature; without it the prediction is "
         "stated as temperate.",
     )
-    r.add_argument(
-        "--unavailable",
-        action="extend",
-        nargs="+",
-        type=_parse_window,
-        default=None,
-        metavar="START[:END][:RETAINED]",
-        help="A period you will not be training normally. Repeatable, and "
-        "takes several periods at once. RETAINED is the fraction of normal "
-        "volume still run, 0 by default. Where declared periods overlap, the "
-        "most restrictive one applies.",
-    )
+    _add_unavailable(r)
     r.add_argument(
         "--age",
         type=int,
@@ -880,7 +941,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     payload = run_analysis(
-        args.data_dir, args.out_dir, today=today, logger=errors_only, cfg=cfg
+        args.data_dir, args.out_dir, today=today, logger=errors_only, cfg=cfg,
+        windows=args.unavailable or [],
     )
     week = payload.get("week")
     stance = week["headline"] if week else "no plan"

@@ -111,7 +111,7 @@
 
         <section class="card danger">
           <h2>Erase everything</h2>
-          <p>Deletes the export, the dashboards, the saved race, the sync state and the cached Garmin sign-in from this Mac.</p>
+          <p>Deletes the export, the dashboards, the saved race and breaks, the sync state and the cached Garmin sign-in from this Mac.</p>
           <label class="check"><input id="erase-forget" type="checkbox" checked> Also remove the password from the keychain</label>
           <button type="button" class="destructive" id="btn-erase">Erase</button>
         </section>
@@ -175,6 +175,19 @@
   </div>
 </div>
 
+<div class="sheet-backdrop" id="break-sheet" hidden>
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="break-title" aria-describedby="break-lead">
+    <h2 id="break-title">Breaks from running</h2>
+    <p class="lead" id="break-lead">Travel, illness, or just time off. The weeks before stay normal, and the weeks after build back up to match how long you were away.</p>
+    <div id="break-rows"></div>
+    <button type="button" class="link" id="btn-break-add">+ Add another</button>
+    <div class="button-row end">
+      <button type="button" id="btn-break-cancel">Cancel</button>
+      <button type="button" class="primary" id="btn-break-save">Save</button>
+    </div>
+  </div>
+</div>
+
 <div class="sheet-backdrop" id="race-sheet" hidden>
   <div class="sheet" role="dialog" aria-labelledby="race-title">
     <h2 id="race-title">Your race</h2>
@@ -192,10 +205,6 @@
       <label>or goal pace <input id="race-goal-pace" type="text" placeholder="4:30 per km"></label>
       <label>Race-day temperature °C <input id="race-temp" type="number" step="1" placeholder="optional"></label>
     </div>
-    <h3>Days away</h3>
-    <p class="muted small">Or drag across the block on the Race screen.</p>
-    <div id="race-away"></div>
-    <button type="button" class="link" id="btn-race-add-away">+ Add days away</button>
     <div class="button-row end">
       <button type="button" class="destructive-link" id="btn-race-forget">Remove race</button>
       <button type="button" id="btn-race-cancel">Cancel</button>
