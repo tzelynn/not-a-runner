@@ -330,10 +330,11 @@
     return h('section', { class: 'hero' },
       h('div', { class: 'hero-main' },
         h('p', { class: 'hero-stance' }, dot(week.tier), h('strong', { text: ` ${week.headline}. ` }), week.summary),
-        h('div', { class: 'hero-label', text: 'Next run' }),
+        h('div', { class: 'hero-label', text: n.when ? `Next run · ${n.when}` : 'Next run' }),
         h('h1', { text: n.title }),
         n.pace ? h('div', { class: 'hero-pace num', text: n.pace.label }) : null,
-        h('p', { class: 'hero-why', text: n.why })),
+        h('p', { class: 'hero-why' }, n.planned ? h('strong', { text: 'Changed. ' }) : null, n.why),
+        week.readiness ? h('p', { class: 'hero-ready' }, dot(week.readiness.tier), ` ${week.readiness.text}`) : null),
       h('div', { class: 'hero-side' },
         vol.target
           ? [track(vol),
@@ -359,7 +360,7 @@
       ? h('button', { class: cls, type: 'button', text, on: { click: () => state.actions[action]() } })
       : null);
     if (!days.length) {
-      return section('The week', button('editRunDays', 'Choose your run days', 'small'),
+      return section('The week', h('div', { class: 'card-aside' }, button('editBreaks', 'Plan a break', 'link small'), button('editRunDays', 'Choose your run days', 'small')),
         h('p', { class: 'muted', text: 'Not enough history yet to know which days you run. Here is the week as a menu.' }),
         menu(week.sessions),
         monthAhead(week));
@@ -401,6 +402,7 @@
       h('span', { class: 'muted small', text: `km · outlined is planned${own ? '' : ' · your usual days'}` }),
       own ? h('span', { class: 'badge', text: 'This week only' }) : null,
       own ? button('resetWeek', 'Back to usual days', 'link small') : null,
+      button('editBreaks', 'Plan a break', 'link small'),
       button('editWeek', 'Change this week’s days', 'small')),
       row, (src.notes || []).map((n) => h('p', { class: 'note', text: n })), detail, monthAhead(week));
   }
@@ -1179,7 +1181,7 @@
     put(panel, card('The block', {
       aside: h('div', { class: 'legend' }, Object.entries(PHASE_COLOURS).map(([k, c]) => h('span', {}, h('span', { class: 'ch-swatch', style: `background:${c}` }), ` ${k[0].toUpperCase()}${k.slice(1)}`)), h('span', {}, h('span', { class: 'ch-swatch hatch' }), ' Away')),
     },
-    h('p', { class: 'lead', text: state.actions && state.actions.addAway ? 'Click a week to see it. Drag across days you will be away to add them to the plan.' : 'Each week of the block, coloured by phase.' }),
+    h('p', { class: 'lead', text: state.actions && state.actions.addAway ? 'Click a week to see it. Drag across days you will not run to plan a break.' : 'Each week of the block, coloured by phase.' }),
     tl,
     awayList()));
     requestAnimationFrame(() => C.timeline(tl, {
@@ -1221,11 +1223,11 @@
   }
 
   function awayList() {
-    const windows = ((state.params || {}).unavailable) || [];
+    const windows = (state.race && state.race.break_inputs) || [];
     if (!windows.length) return null;
-    return h('div', { class: 'away-list' }, 'Away: ', windows.map((w, i) => h('span', { class: 'pill' },
+    return h('div', { class: 'away-list' }, 'Breaks: ', windows.map((w) => h('span', { class: 'pill' },
       `${C.fmtDateLong(C.parseDate(w.start))}${w.end && w.end !== w.start ? ` – ${C.fmtDateLong(C.parseDate(w.end))}` : ''}`,
-      state.actions && state.actions.removeAway ? h('button', { class: 'link small', type: 'button', title: 'Remove', text: '×', on: { click: () => state.actions.removeAway(i) } }) : null)));
+      state.actions && state.actions.removeAway ? h('button', { class: 'link small', type: 'button', title: 'Remove', text: '×', on: { click: () => state.actions.removeAway(w) } }) : null)));
   }
 
   function caveatCard(panel, caveats) {

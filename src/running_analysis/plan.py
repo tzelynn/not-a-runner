@@ -28,6 +28,7 @@ from . import readouts as readouts_mod
 from .athlete import AthleteProfile
 from .config import DEFAULTS, AnalysisConfig
 from .insights import GOOD, NEUTRAL, WARNING
+from .recovery import HRV, RESTING_HR, Recovery
 
 BUILD = 'build'
 HOLD = 'hold'
@@ -156,6 +157,7 @@ def _stance(
     cfg: AnalysisConfig,
     *,
     ramping: bool = False,
+    recovery: Recovery | None = None,
 ) -> tuple[str, list[str], str]:
     """Decide whether the coming week should build, hold or ease off.
 
@@ -167,6 +169,8 @@ def _stance(
             week is then judged against the highest of the four before it, at
             ``cfg.race_ramp_ease_pct``: a planned ramp always sits well above
             the four-week mean and would otherwise flag itself.
+        recovery: The recovery reading the week began on. Both heart signals
+            out of range ease the week; one of them stops it from building.
 
     Returns:
         ``(stance, reasons, summary)`` — the stance, one sentence per driver
@@ -174,20 +178,46 @@ def _stance(
         sentence for the driver that decided it.
     """
     reasons: list[str] = []
-    ease = build = False
+    ease = build = steady = False
     plain: dict[str, str] = {}
+
+    flagged = strained_signals(recovery)
+    if flagged:
+        ease = len(flagged) == 2
+        steady = True
+        what = ' and '.join(
+            {
+                RESTING_HR: 'resting heart rate above',
+                HRV: 'heart-rate variability below',
+            }[key]
+            for key in flagged
+        )
+        plain[EASE if ease else HOLD] = (
+            f'You began the week with your {what} your normal range.'
+        )
+        reasons.append(
+            f'The week began with your seven-day {what} your own normal range — '
+            + (
+                'two signals agreeing, so the load comes down.'
+                if ease
+                else 'a reason not to add load yet.'
+            )
+        )
 
     acwr = _latest_acwr(training_load)
     if acwr is not None:
         if acwr > cfg.acwr_sweet_high:
-            ease = True
+            # not a reason to ease on its own: in the largest cohort of runners
+            # a high ratio did not go with more injuries (Frandsen 2025)
+            steady = True
             plain.setdefault(
-                EASE, f'Your training load is climbing fast — {acwr:.1f}× your usual.'
+                HOLD, f'Your training load is climbing fast — {acwr:.1f}× your usual.'
             )
             reasons.append(
                 f'Acute:chronic load is {acwr:.2f}, above the '
                 f'{cfg.acwr_sweet_high:.1f} top of the sweet spot — the last '
-                'week has outrun the last month.'
+                'week has outrun the last month. The ratio is a weak guide to '
+                'injury, so it stops the week growing and no more.'
             )
         elif acwr < cfg.acwr_sweet_low:
             build = True
@@ -267,9 +297,18 @@ def _stance(
     fallback = 'Not enough history to call it, so hold steady.'
     if ease:
         return EASE, reasons, plain.get(EASE, fallback)
-    if build:
+    if build and not steady:
         return BUILD, reasons, plain.get(BUILD, fallback)
     return HOLD, reasons, plain.get(HOLD, fallback)
+
+
+def strained_signals(recovery: Recovery | None) -> list[str]:
+    """Which heart signals are on the strained side of their line."""
+    if recovery is None:
+        return []
+    return [
+        s.key for s in recovery.signals if s.key in (RESTING_HR, HRV) and s.ok is False
+    ]
 
 
 def _volume_target(
@@ -353,6 +392,8 @@ def _session_menu(
     target_km: float | None,
     quality_km: float | None,
     cfg: AnalysisConfig,
+    detail: pd.DataFrame | None = None,
+    today: dt.date | None = None,
 ) -> list[Session]:
     """Shape the week into sessions, sized from the athlete's own run frequency."""
     zones = (profile.pace_zones or {}) if profile is not None else {}
@@ -382,13 +423,22 @@ def _session_menu(
         per_easy = (pool - long_km) / n_easy if n_easy > 0 else None
 
     sessions: list[Session] = []
+    from .raceplan import LongestRun, interval_detail, threshold_detail
+
+    if long_km is not None and detail is not None and today is not None:
+        furthest = LongestRun(detail, cfg).limit(today - dt.timedelta(today.weekday()))
+        long_km = max(pool / (n_easy + 1), min(long_km, furthest or long_km))
+        per_easy = (pool - long_km) / n_easy if n_easy > 0 else None
     if n_quality:
-        block = f'about {per_quality:.1f} km' if per_quality else 'a defined block'
+        sized = per_quality is not None
         sessions.append(
             Session(
                 'Threshold session',
                 1,
-                f'{block}{_pace(zones.get("T"))}, inside an easy warm-up and cool-down',
+                threshold_detail(per_quality, target_km, zones.get('T'), cfg)
+                if sized
+                else f'a defined block{_pace(zones.get("T"))}, inside an easy '
+                'warm-up and cool-down',
                 'The one session that should feel controlled-hard: comfortably '
                 'uncomfortable, held, not raced.',
                 'T',
@@ -401,7 +451,10 @@ def _session_menu(
             Session(
                 'Interval session',
                 1,
-                f'repetitions{_pace(zones.get("I"))} with equal-time easy recoveries',
+                interval_detail(per_quality, target_km, zones.get('I'), cfg)
+                if sized
+                else f'repetitions{_pace(zones.get("I"))} with equal-time easy '
+                'recoveries',
                 "The week's top end, run as short repeats rather than as one "
                 'long hard effort.',
                 'I',
@@ -501,6 +554,8 @@ def build_week_plan(
     profile: AthleteProfile,
     reads: list[readouts_mod.RunReadout] | None = None,
     cfg: AnalysisConfig = DEFAULTS,
+    recovery: Recovery | None = None,
+    today: dt.date | None = None,
 ) -> WeekPlan | None:
     """Turn the analysis into a plan for the coming week.
 
@@ -514,6 +569,10 @@ def build_week_plan(
         reads: Per-run readings from ``readouts.run_readouts``, for the next-run
             choice and the recurring fixes.
         cfg: Analysis configuration.
+        recovery: The recovery reading the week began on, so the week's target
+            holds still while each day is adjusted on its own.
+        today: The day the week is planned on; without it the long run is not
+            held to the longest of the last month.
 
     Returns:
         The plan, or ``None`` when there are no runs to build one from.
@@ -522,10 +581,14 @@ def build_week_plan(
         return None
     reads = reads or []
     weekly = insights_mod.weekly_summary(detail)
-    stance, reasons, summary = _stance(weekly, training_load or {}, cfg)
+    stance, reasons, summary = _stance(
+        weekly, training_load or {}, cfg, recovery=recovery
+    )
     target_km, volume_line = _volume_target(weekly, stance, cfg)
     easy_km, quality_km, intensity_line = _intensity_target(detail, target_km, cfg)
-    sessions = _session_menu(weekly, profile, stance, target_km, quality_km, cfg)
+    sessions = _session_menu(
+        weekly, profile, stance, target_km, quality_km, cfg, detail, today
+    )
     next_run, next_reason, next_session = _next_run(detail, reads, sessions, stance)
     headline = {
         BUILD: 'Build on this week',
@@ -807,6 +870,10 @@ def week_schedule(
         weights = [shares[i] for i in easy_days]
         if have_habit and sum(weights) > 0:
             split = [total * w / sum(weights) for w in weights]
+            longest = long_slot[1].km if long_slot is not None else None
+            if longest and max(split) > longest:
+                # habit may not make an easy run longer than the long one
+                split = [total / len(easy_days)] * len(easy_days)
         else:
             split = [total / len(easy_days)] * len(easy_days)
     else:

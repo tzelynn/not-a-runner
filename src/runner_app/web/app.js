@@ -17,7 +17,7 @@ const app = {
   seen: 0,
   polling: null,
   lastState: null,
-  awayDraft: [],
+  breakDraft: [],
 };
 
 // --- plumbing ----------------------------------------------------------------
@@ -77,16 +77,9 @@ const actions = {
   resetWeek,
   editRunDays: openDays,
   editRace: openRace,
-  addAway: (start, end) => {
-    const params = { ...(app.params || {}) };
-    params.unavailable = [...(params.unavailable || []), { start, end, retained: 0 }];
-    submitRace(params);
-  },
-  removeAway: (i) => {
-    const params = { ...(app.params || {}) };
-    params.unavailable = (params.unavailable || []).filter((_, j) => j !== i);
-    submitRace(params);
-  },
+  editBreaks: openBreaks,
+  addAway: (start, end) => postBreaks([...app.status.breaks, { start, end, retained: 0 }], 'Break added.'),
+  removeAway: (gone) => postBreaks(app.status.breaks.filter((w) => w.start !== gone.start || w.end !== gone.end), 'Break removed.'),
 };
 
 async function loadDashboards() {
@@ -365,8 +358,72 @@ $('btn-days-save').addEventListener('click', () => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
-  for (const id of ['week-sheet', 'days-sheet']) if (!$(id).hidden) closeSheet(id);
+  for (const id of ['week-sheet', 'days-sheet', 'break-sheet']) if (!$(id).hidden) closeSheet(id);
 });
+
+// --- breaks ------------------------------------------------------------------
+
+const KEPT = [[0, 'No running'], [0.25, 'A quarter of usual'], [0.5, 'Half of usual'], [0.75, 'Most of usual']];
+
+function openBreaks() {
+  app.breakDraft = app.status.breaks.map((w) => ({ ...w }));
+  if (!app.breakDraft.length) app.breakDraft.push({ start: '', end: '', retained: 0 });
+  drawBreaks();
+  openSheet('break-sheet');
+}
+
+function drawBreaks() {
+  const box = $('break-rows');
+  box.textContent = '';
+  app.breakDraft.forEach((w, i) => {
+    const row = document.createElement('div');
+    row.className = 'away-row';
+    const field = (words, input) => {
+      const label = document.createElement('label');
+      label.append(document.createTextNode(words), input);
+      return label;
+    };
+    const day = (key) => {
+      const input = document.createElement('input');
+      input.type = 'date';
+      input.value = w[key] || '';
+      input.addEventListener('change', () => { w[key] = input.value; });
+      return input;
+    };
+    const kept = document.createElement('select');
+    // a share set elsewhere is kept as it is
+    const known = KEPT.some(([v]) => v === Number(w.retained));
+    for (const [v, words] of known ? KEPT : [...KEPT, [Number(w.retained), `${Math.round(w.retained * 100)}% of usual`]]) {
+      const o = document.createElement('option');
+      o.value = v;
+      o.textContent = words;
+      o.selected = v === Number(w.retained);
+      kept.appendChild(o);
+    }
+    kept.addEventListener('change', () => { w.retained = Number(kept.value); });
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'link';
+    remove.textContent = 'Remove';
+    remove.addEventListener('click', () => { app.breakDraft.splice(i, 1); drawBreaks(); });
+    row.append(field('First day off', day('start')), field('Last day off', day('end')), field('Running', kept), remove);
+    box.appendChild(row);
+  });
+}
+
+async function postBreaks(breaks, message) {
+  try {
+    await api('/api/breaks', 'POST', { breaks });
+    if (!$('break-sheet').hidden) closeSheet('break-sheet');
+    toast(message);
+    await refreshStatus();
+    await loadDashboards();
+  } catch (err) { toast(err.message, true); }
+}
+
+$('btn-break-add').addEventListener('click', () => { app.breakDraft.push({ start: '', end: '', retained: 0 }); drawBreaks(); });
+$('btn-break-cancel').addEventListener('click', () => closeSheet('break-sheet'));
+$('btn-break-save').addEventListener('click', () => postBreaks(app.breakDraft.filter((w) => w.start), 'Saved. Your plan is adjusting around it.'));
 
 // --- the race ----------------------------------------------------------------
 
@@ -377,39 +434,10 @@ function openRace(params) {
   $('race-goal-time').value = p.goal_time || '';
   $('race-goal-pace').value = p.goal_pace || '';
   $('race-temp').value = p.temp_c === null || p.temp_c === undefined ? '' : p.temp_c;
-  app.awayDraft = (p.unavailable || []).map((w) => ({ ...w }));
-  drawAway();
   $('btn-race-forget').hidden = !app.params;
   $('race-sheet').hidden = false;
 }
 
-function drawAway() {
-  const box = $('race-away');
-  box.textContent = '';
-  app.awayDraft.forEach((w, i) => {
-    const row = document.createElement('div');
-    row.className = 'away-row';
-    const field = (label, key, type) => {
-      const l = document.createElement('label');
-      const input = document.createElement('input');
-      input.type = type;
-      input.value = w[key] === null || w[key] === undefined ? '' : w[key];
-      if (type === 'number') { input.min = '0'; input.max = '1'; input.step = '0.1'; }
-      input.addEventListener('change', () => { w[key] = input.value; });
-      l.append(document.createTextNode(label), input);
-      return l;
-    };
-    const remove = document.createElement('button');
-    remove.type = 'button';
-    remove.className = 'link';
-    remove.textContent = 'Remove';
-    remove.addEventListener('click', () => { app.awayDraft.splice(i, 1); drawAway(); });
-    row.append(field('From', 'start', 'date'), field('To', 'end', 'date'), field('Share of normal running kept', 'retained', 'number'), remove);
-    box.appendChild(row);
-  });
-}
-
-$('btn-race-add-away').addEventListener('click', () => { app.awayDraft.push({ start: '', end: '', retained: 0 }); drawAway(); });
 $('btn-race-cancel').addEventListener('click', () => { $('race-sheet').hidden = true; });
 $('btn-race-save').addEventListener('click', () => submitRace({
   distance: $('race-distance').value,
@@ -417,7 +445,6 @@ $('btn-race-save').addEventListener('click', () => submitRace({
   goal_time: $('race-goal-time').value,
   goal_pace: $('race-goal-pace').value,
   temp_c: $('race-temp').value,
-  unavailable: app.awayDraft.filter((w) => w.start),
 }));
 $('btn-race-forget').addEventListener('click', async () => {
   try {

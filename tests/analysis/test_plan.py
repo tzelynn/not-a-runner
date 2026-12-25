@@ -72,11 +72,12 @@ def test_no_runs_means_no_plan():
     assert plan.build_week_plan(pd.DataFrame(), {}, PROFILE) is None
 
 
-def test_a_ratio_over_the_sweet_spot_says_ease_off():
+def test_a_ratio_over_the_sweet_spot_stops_the_week_growing_and_no_more():
+    # the ratio does not predict running injury (Frandsen 2025), so on its own
+    # it may hold a week but not cut one
     week = _plan(training_load=_load(acwr=1.6))
-    assert week.stance == plan.EASE
-    assert week.headline == 'Ease off this week'
-    assert week.tier == 'warning'
+    assert week.stance == plan.HOLD
+    assert 'climbing fast' in week.summary
     assert any('1.60' in reason and 'above' in reason for reason in week.reasons)
 
 
@@ -159,7 +160,7 @@ def test_the_sessions_carry_the_athletes_own_paces_in_min_per_km():
 
 
 def test_easing_off_keeps_one_quality_session_rather_than_two():
-    hard = _plan(training_load=_load(acwr=1.6))
+    hard = _plan(training_load=_load(form=-120.0))
     steady = _plan(training_load=_load(acwr=1.0))
     assert sum(1 for s in hard.sessions if s.zone in ('T', 'I')) == 1
     assert sum(1 for s in steady.sessions if s.zone in ('T', 'I')) == 2
@@ -388,3 +389,28 @@ def test_back_to_back_hard_days_are_stated_not_hidden():
 
 def test_no_menu_no_schedule():
     assert week_schedule(None, _habit_detail(), _MONDAY).days == []
+
+
+# --- recovery -----------------------------------------------------------------
+
+
+def _began(**change):
+    from running_analysis import recovery
+    from tests.analysis.test_recovery import _nights
+
+    return recovery.read_recovery(_nights(**change))
+
+
+def test_one_strained_signal_stops_a_week_building_and_two_ease_it():
+    load = _load(acwr=0.6)
+
+    def stance(**change):
+        return plan.build_week_plan(
+            _detail(), load, PROFILE, [], recovery=_began(**change)
+        )
+
+    assert stance().stance == plan.BUILD
+    held = stance(hrv=40)
+    assert held.stance == plan.HOLD
+    assert 'heart-rate variability' in held.summary
+    assert stance(hr=58, hrv=40).stance == plan.EASE

@@ -27,6 +27,7 @@ from dataclasses import fields, is_dataclass
 import numpy as np
 import pandas as pd
 
+from . import daily as daily_mod
 from . import endurance as endurance_mod
 from . import formatting as fmt
 from . import glossary, norms
@@ -358,14 +359,7 @@ def _week(results: dict, cfg: AnalysisConfig, terms: _Terms) -> dict | None:
         else 0.0
     )
     schedule = results.get('schedule')
-    next_session = plan.next_session
-    if next_session is not None:
-        title = next_session.name
-        if next_session.km:
-            title += f', about {next_session.km:.0f} km'
-        pace = _band(next_session.pace)
-    else:
-        title, pace = plan.next_run, None
+    today_plan = results.get('today_plan')
     terms.ref('easy_share')
     return {
         'stance': plan.stance,
@@ -383,13 +377,16 @@ def _week(results: dict, cfg: AnalysisConfig, terms: _Terms) -> dict | None:
             'easy_share': _easy_share(plan, week_runs, cfg),
             'week_start': (today - dt.timedelta(days=today.weekday())).isoformat(),
         },
-        'next_run': {
-            'title': title,
-            'detail': plan.next_run,
-            'pace': pace,
-            'zone': next_session.zone if next_session else None,
-            'why': plan.next_run_reason,
-        },
+        'next_run': _next_run(results, plan, today),
+        'readiness': (
+            {
+                'level': today_plan.readiness.level,
+                'tier': today_plan.readiness.tier,
+                'text': today_plan.readiness.text,
+            }
+            if today_plan is not None
+            else None
+        ),
         'sessions': [_session(s, terms) for s in plan.sessions],
         'run_days': {
             'source': schedule.source if schedule else 'habit',
@@ -401,6 +398,64 @@ def _week(results: dict, cfg: AnalysisConfig, terms: _Terms) -> dict | None:
         'month': _month(results, terms),
         'changes': _changes(plan, results.get('insights') or [], reads, cfg),
     }
+
+
+def _next_run(results: dict, plan, today: dt.date) -> dict:
+    """What to run next: the schedule's own next day, so the two agree.
+
+    The plan's own choice from the menu stands in when nothing could be placed
+    on days.
+    """
+    today_plan = results.get('today_plan')
+    change = today_plan.change if today_plan else None
+    weeks = [w.schedule for w in results.get('ahead') or []]
+    days = [d for week in weeks if week is not None for d in week.days]
+    now = next((d for d in days if d.date == today), None)
+    if change and now is not None and now.kind == 'rest':
+        day = now
+    else:
+        day = daily_mod.next_day(weeks, results['detail'], today)
+    if day is None:
+        session = plan.next_session
+        tired = today_plan is not None and today_plan.readiness.level in (
+            daily_mod.STRAINED,
+            daily_mod.REST_DAY,
+        )
+        why = plan.next_run_reason
+        if tired and session is not None and session.zone != 'E':
+            session = next((s for s in plan.sessions if s.zone == 'E'), None)
+            why = 'Easy until your overnight numbers are back in their normal range.'
+        return {
+            'title': _sized(session.name, session.km) if session else plan.next_run,
+            'when': None,
+            'pace': _band(session.pace) if session else None,
+            'zone': session.zone if session else None,
+            'why': why,
+            'planned': None,
+        }
+    is_today = day.date == today
+    ahead = (day.date - today).days
+    when = (
+        'Today'
+        if is_today
+        else 'Tomorrow'
+        if ahead == 1
+        else f'{day.date:%A}'
+        if ahead < 7
+        else f'{day.date:%a} {_day_label(day.date)}'
+    )
+    return {
+        'title': 'Rest day' if day.kind == 'rest' else _sized(day.session, day.km),
+        'when': when,
+        'pace': _band(day.pace),
+        'zone': day.zone,
+        'why': change if is_today and change else day.note,
+        'planned': today_plan.planned if is_today and change else None,
+    }
+
+
+def _sized(name: str, km: float | None) -> str:
+    return f'{name}, about {km:.0f} km' if km else name
 
 
 def _day_label(day: dt.date) -> str:
@@ -1372,8 +1427,8 @@ def _progress_form(prog, cfg, terms) -> dict:
                 else {
                     'value': _round(c['value'] * scale, 2),
                     'label': fmt.fmt_signed(
-                    round(c['value'] * scale, digits) + 0.0, digits, f' {unit}'
-                ),
+                        round(c['value'] * scale, digits) + 0.0, digits, f' {unit}'
+                    ),
                 }
             )
         out['metrics'].append(
@@ -1589,6 +1644,7 @@ def build_dashboard(results: dict, cfg: AnalysisConfig = DEFAULTS) -> dict:
         'race': _countdown(results, terms),
         'race_inputs': results.get('race_inputs'),
         'week_inputs': results.get('week_inputs'),
+        'break_inputs': results.get('break_inputs') or [],
         'week': _week(results, cfg, terms),
         'recent_runs': recent,
         'runs': every,
@@ -1797,6 +1853,7 @@ def build_race_dashboard(bundle: dict, cfg: AnalysisConfig = DEFAULTS) -> dict:
         'generated_at': bundle.get('generated_at')
         or dt.datetime.now().strftime('%Y-%m-%dT%H:%M'),
         'inputs': bundle.get('inputs') or {},
+        'break_inputs': bundle.get('break_inputs') or [],
         'refusal': bundle.get('refusal'),
         'caveats': list(bundle.get('caveats') or []),
         'prediction': None,

@@ -119,7 +119,16 @@ def test_a_race_decides_the_week():
 
 
 def test_a_body_that_is_behind_overrules_the_block():
-    load = {'acwr': pd.DataFrame({'date': [MONDAY], 'acwr': [1.6]})}
+    load = {
+        'fitness_fatigue': pd.DataFrame(
+            {
+                'date': [MONDAY],
+                'fitness': 100.0,
+                'fatigue': 300.0,
+                'performance': -200.0,
+            }
+        )
+    }
     planned, _ = _ahead(_race(22))
     eased, _ = _ahead(_race(22), load=load)
     assert eased.stance == plan.EASE

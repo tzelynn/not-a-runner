@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from running_analysis import raceplan, racetime
+from running_analysis import breaks, raceplan, racetime
 from running_analysis.athlete import AthleteProfile
 from running_analysis.config import DEFAULTS
 
@@ -215,8 +215,9 @@ def test_an_inactivity_window_empties_the_weeks_it_covers():
 def test_a_partial_window_scales_rather_than_empties():
     # Compared against the same week of the same plan without the window, which
     # is exactly what "retained fraction of normal volume" means.
+    # Week five, because a recovery week beside a break is dropped.
     normal = _plan(race_in_weeks=12)
-    reduced = _plan(race_in_weeks=12, windows=[_window(4, retained=0.4)])
+    reduced = _plan(race_in_weeks=12, windows=[_window(5, retained=0.4)])
     away = next(i for i, w in enumerate(reduced.weeks) if w.inactive)
 
     assert reduced.weeks[away].volume_km == pytest.approx(
@@ -268,8 +269,9 @@ def test_the_week_back_is_capped_rather_than_resuming_at_full_volume():
     before = weeks[away_end - 2].volume_km
     back = weeks[away_end + 1].volume_km
 
-    assert back <= before * DEFAULTS.race_return_volume_share + 1e-6
-    assert back > 0
+    # a fortnight off comes back at half load for its first week
+    assert back == pytest.approx(before * DEFAULTS.return_steps_short[0])
+    assert plan.weeks[away_end + 2].volume_km > back
 
 
 def test_two_separate_windows_each_empty_their_own_weeks():
@@ -287,7 +289,7 @@ def test_two_separate_windows_each_empty_their_own_weeks():
         assert (
             0
             < plan.weeks[back].volume_km
-            <= (before * DEFAULTS.race_return_volume_share + 1e-6)
+            <= before * DEFAULTS.return_steps_short[-1] + 1e-6
         )
 
 
@@ -695,8 +697,8 @@ def test_leaving_midweek_keeps_the_runs_already_done_that_week():
     # running days are behind them by then, so three quarters of the week
     # stands — it is not a zero week.
     normal = _plan(race_in_weeks=12)
-    partial = _plan(race_in_weeks=12, windows=[_days(4, 3, 13)])
-    week = partial.weeks[4]
+    partial = _plan(race_in_weeks=12, windows=[_days(5, 3, 13)])
+    week = partial.weeks[5]
     # What the athlete normally runs on the three days before they leave.
     kept = (
         1.0
@@ -707,7 +709,7 @@ def test_leaving_midweek_keeps_the_runs_already_done_that_week():
 
     assert 0.7 < kept < 0.8
     assert week.inactive
-    assert week.volume_km == pytest.approx(normal.weeks[4].volume_km * kept, rel=0.02)
+    assert week.volume_km == pytest.approx(normal.weeks[5].volume_km * kept, rel=0.02)
     assert week.trimp > 0
     assert week.sessions
     assert 'seven days' in week.note
@@ -735,9 +737,8 @@ def test_a_window_covering_a_whole_week_still_empties_it():
 
 def test_a_week_only_partly_away_is_detrained_only_for_what_it_lost():
     shares = raceplan.weekday_volume_shares(_detail())
-    kept = raceplan._week_retained_share(
-        TODAY + dt.timedelta(weeks=4), [_days(4, 3, 13)], shares
-    )
+    monday = breaks.monday(TODAY + dt.timedelta(weeks=4))
+    kept = breaks.week_shape(monday, [_days(4, 3, 13)], shares).kept
     expected = 1.0 - shares[(TODAY + dt.timedelta(days=3)).weekday()]
 
     assert kept == pytest.approx(expected)
@@ -746,16 +747,15 @@ def test_a_week_only_partly_away_is_detrained_only_for_what_it_lost():
     assert 1.0 < raceplan._days_off([None, kept])[2] < 2.5
 
 
-def test_the_return_cap_is_priced_by_what_the_break_actually_cost():
-    # A full week off returns at `race_return_volume_share`; a week that only
-    # gave up its last day has almost nothing to re-enter from and is not held
-    # back as though it did.
+def test_a_short_trip_needs_no_return():
+    # A full week off comes back in steps; up to five days off costs nothing
+    # (Daniels), so the week after a long weekend is an ordinary one.
     full = _plan(race_in_weeks=14, windows=[_days(4, 0, 6)])
     slight = _plan(race_in_weeks=14, windows=[_days(4, 3, 6)])
     before = full.weeks[3].volume_km
 
-    assert full.weeks[5].volume_km <= before * DEFAULTS.race_return_volume_share + 1e-6
-    assert slight.weeks[5].volume_km > full.weeks[5].volume_km
+    assert full.weeks[5].volume_km < before * DEFAULTS.return_steps_short[-1]
+    assert slight.weeks[5].volume_km >= before
 
 
 def test_leaving_midweek_costs_less_than_the_whole_week():

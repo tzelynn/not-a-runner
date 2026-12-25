@@ -202,7 +202,6 @@ class AnalysisConfig:
     race_down_week_every: int = 4          # recovery-week cadence in the build
     race_down_week_share: float = 0.75     # volume retained in a down week
     race_volume_ceiling_multiple: float = 1.6  # cap vs the current 4-week mean
-    race_return_volume_share: float = 0.60     # first week back after a layoff
     race_long_run_cap_km: float = 32.0     # longest single run, any distance
 
     # Impulse-response fit. The grid is centred on banister_tau_fitness /
@@ -342,6 +341,41 @@ class AnalysisConfig:
     recovery_min_baseline_nights: int = 14  # ... and for a baseline. Heuristic.
     recovery_hrv_sd: float = 0.5
     recovery_sleep_min_h: float = 7.0
+
+    # --- Daily readiness and breaks ----------------------------------------
+    # (spec: 2026-12-24-daily-readiness-and-breaks-design.md)
+    # Returning after time off: Daniels' Running Formula, "time off" table. Up
+    # to 5 days costs nothing; 6-28 days returns over as many days, easy only,
+    # half at 50% of the load and half at 75%; longer breaks start at 33%.
+    # Spreading a return over at most 8 weeks is this app's reading of the
+    # table's open-ended last row.
+    return_free_days: int = 5
+    return_short_max_days: int = 28
+    return_steps_short: tuple[float, ...] = (0.50, 0.75)
+    return_steps_long: tuple[float, ...] = (0.33, 0.50, 0.75)
+    return_max_days: int = 56
+    # Running at least this much is maintenance, not time off: endurance holds
+    # for weeks on a volume cut by up to two thirds if some intensity stays.
+    # Spiering et al., J Strength Cond Res 35(5):1449-1458, 2021.
+    return_maintained_share: float = 1.0 / 3.0
+    # Rest days a gap in the runs may add at either end of a declared break
+    # before it counts as a longer one. Heuristic.
+    break_slack_days: int = 3
+    # A single run more than 10% longer than the longest of the last 30 days
+    # raised overuse-injury rate by 64%; the weekly ratio and the acute:chronic
+    # ratio did not predict it. Frandsen et al., Br J Sports Med
+    # 59(17):1203-1210, 2025 (5,205 runners).
+    long_run_spike_pct: float = 10.0
+    long_run_spike_days: int = 30
+    # The most of a week to run at threshold / interval pace in one session.
+    # Daniels' Running Formula.
+    threshold_week_share: float = 0.10
+    interval_week_share: float = 0.08
+    # A night short enough to blunt a hard session: Craven et al., Sports Med
+    # 52(11):2669-2690, 2022 define sleep loss as six hours or less.
+    ready_short_night_h: float = 6.0
+    # How old the latest night may be and still speak for today. Heuristic.
+    ready_max_age_days: int = 1
 
     # Progress: now against 3/6/12 months ago. Citations and the measured
     # out-of-sample score of every condition are in
