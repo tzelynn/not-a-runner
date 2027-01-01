@@ -232,6 +232,7 @@ def test_every_payload_field_the_renderer_reads_is_written(payloads):
         'data_dir',
         'run_days',
         'long_run_day',
+        'threshold_hr',
         'week_days',
         'race_date',
         'goal_time',

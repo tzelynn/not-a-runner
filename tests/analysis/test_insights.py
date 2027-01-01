@@ -148,13 +148,21 @@ def test_intensity_insight_praises_an_eighty_twenty_split():
     assert found.tier == 'good'
 
 
-def test_easy_pace_insight_flags_fast_easy_runs():
+def test_easy_pace_insight_flags_easy_runs_by_heart_rate():
     detail = _detail(easy=1000.0, moderate=0.0, hard=0.0)
-    detail['gap_pace_s_per_km'] = 250.0  # faster than the E fast bound of 300
+    detail['settled_hr'] = 165.0  # the ceiling is 155
     found = insights._easy_pace_insight(detail, _profile(), DEFAULTS)
     assert found.tier == 'warning'
-    assert found.action.startswith('Run your easy days at 5:00')
+    assert 'under 155 bpm' in found.action and '5:00/km' in found.action
     assert found.summary and 'easy' in found.summary
+    detail['settled_hr'] = 157.0  # within day-to-day variation
+    assert insights._easy_pace_insight(detail, _profile(), DEFAULTS).tier == 'good'
+
+
+def test_easy_pace_insight_leaves_hard_sessions_out():
+    detail = _detail(easy=500.0, moderate=0.0, hard=500.0)
+    detail['settled_hr'] = 180.0
+    assert insights._easy_pace_insight(detail, _profile(), DEFAULTS) is None
 
 
 def test_easy_pace_insight_absent_without_pace_zones():

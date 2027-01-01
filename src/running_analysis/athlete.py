@@ -18,6 +18,20 @@ class AthleteProfile:
     vdot: float | None
     hr_zones: dict[str, tuple[float, float]]
     pace_zones: dict[str, tuple[float, float]]
+    #: The tested threshold heart rate the zones are cut from, or ``None`` when
+    #: they come from heart-rate reserve.
+    hr_threshold: float | None = None
+
+    @property
+    def easy_ceiling(self) -> float | None:
+        """The top of Z2, where easy running ends, or ``None`` without zones."""
+        zone = (self.hr_zones or {}).get('Z2')
+        return None if zone is None else zone[1]
+
+    def easy_hr_limit(self, cfg: AnalysisConfig = DEFAULTS) -> float | None:
+        """The ceiling plus what heart rate varies by from one day to the next."""
+        ceiling = self.easy_ceiling
+        return None if ceiling is None else ceiling + cfg.easy_hr_tolerance_bpm
 
 
 def _max_hr(activities: pd.DataFrame, wellness: pd.DataFrame, cfg: AnalysisConfig) -> float | None:
@@ -85,6 +99,15 @@ def derive_profile(
         if vdots:
             vdot = max(vdots)
 
-    hrz = zones.hr_zones(hr_max, hr_rest) if hr_max is not None and hr_rest is not None else {}
+    # a threshold at or above the highest heart rate on file is a typing error
+    threshold = cfg.hr_threshold
+    if threshold is not None and hr_max is not None and threshold >= hr_max:
+        threshold = None
+    if threshold is not None:
+        hrz = zones.threshold_hr_zones(float(threshold), hr_max)
+    elif hr_max is not None and hr_rest is not None:
+        hrz = zones.hr_zones(hr_max, hr_rest)
+    else:
+        hrz = {}
     pz = zones.pace_zones(vdot) if vdot is not None else {}
-    return AthleteProfile(hr_max, hr_rest, vdot, hrz, pz)
+    return AthleteProfile(hr_max, hr_rest, vdot, hrz, pz, threshold)

@@ -15,7 +15,7 @@ import pandas as pd
 from . import loaders, athlete, load, trends, factors, progression
 from . import runs, insights, norms, readouts, plan
 from . import block, breaks, daily, dashboard, efforts, progress, raceplan
-from . import recovery, zones
+from . import heartpace, recovery
 from .config import DEFAULTS, AnalysisConfig
 
 #: The two analysis outputs, and the only files `analyze` and `race` write.
@@ -269,12 +269,17 @@ def run_analysis(
     # Training paces come from fitness now, not from the best effort ever run,
     # and are settled first because the verdicts and the week both read them.
     week_vdots = []
+    easy_fast_s = None
+    steady = None
     try:
+        steady = heartpace.recent_minutes(detail, streams_by_id, today_date, cfg)
+        easy_fast_s = heartpace.easy_fast_pace(steady, profile, cfg)
         week_vdots = _training_vdots(
             context, race, list(time_off), today_date, cfg
         )
         if week_vdots:
-            profile = replace(profile, pace_zones=zones.pace_zones(week_vdots[0]))
+            priced = raceplan.training_zones(week_vdots[:1], easy_fast_s)
+            profile = replace(profile, pace_zones=priced[0])
     except Exception as exc:  # noqa: BLE001
         logger(f"ERROR training paces: {exc}")
         errors += 1
@@ -380,6 +385,7 @@ def run_analysis(
                     windows=list(time_off),
                     run_days=[plan.WEEKDAYS.index(d) for d in days] if days else None,
                     week_vdots=week_vdots or None,
+                    easy_fast_s=easy_fast_s,
                     cfg=cfg,
                 )
 
@@ -472,6 +478,11 @@ def run_analysis(
         caveats.append(
             "No sex-specific comparison: pass --sex M or --sex F."
         )
+    if cfg.hr_threshold is not None and profile.hr_threshold is None:
+        caveats.append(
+            f"Your threshold heart rate of {cfg.hr_threshold:.0f} bpm was not used: "
+            f"it is not below the highest on file ({profile.hr_max:.0f} bpm)."
+        )
     results = {
         "factors": factor_result,
         "progression": prog,
@@ -511,6 +522,12 @@ def run_analysis(
             "training_vdot": week_vdots[0] if week_vdots else None,
             "hr_zones": profile.hr_zones,
             "pace_zones": profile.pace_zones,
+            "hr_threshold": profile.hr_threshold,
+            "easy_measured": easy_fast_s is not None,
+            "usual_hr": {
+                zone: heartpace.usual_hr(steady, band, cfg)
+                for zone, band in profile.pace_zones.items()
+            },
         },
     }
     payload = dashboard.build_dashboard(results, cfg)
@@ -699,6 +716,11 @@ def run_race(
                 activities=activities,
                 wellness=wellness,
                 distance_label=distance_label,
+                easy_fast_s=heartpace.easy_fast_pace(
+                    heartpace.recent_minutes(detail, streams_by_id, today_date, cfg),
+                    profile,
+                    cfg,
+                ),
                 cfg=cfg,
             )
         except Exception as exc:  # noqa: BLE001
@@ -807,6 +829,17 @@ def _race_caveats(curve, cfg: AnalysisConfig) -> list:
     return out
 
 
+def _add_threshold_hr(parser: argparse.ArgumentParser) -> None:
+    """The tested threshold heart rate, which both subcommands cut zones from."""
+    parser.add_argument(
+        "--threshold-hr",
+        type=float,
+        default=None,
+        help="Tested threshold heart rate: the average of the last 20 minutes "
+        "of a 30-minute time trial. Heart-rate zones are cut from it.",
+    )
+
+
 def _add_unavailable(parser: argparse.ArgumentParser) -> None:
     """The time-off flag, which both subcommands plan around."""
     parser.add_argument(
@@ -843,6 +876,7 @@ def main(argv: list[str] | None = None) -> int:
         default=DEFAULTS.sex,
         help="Sex; selects the TRIMP coefficients and the reference distributions.",
     )
+    _add_threshold_hr(p)
     _add_unavailable(p)
     r = sub.add_parser(
         "race",
@@ -882,6 +916,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Expected race-day temperature; without it the prediction is "
         "stated as temperate.",
     )
+    _add_threshold_hr(r)
     _add_unavailable(r)
     r.add_argument(
         "--age",
@@ -899,7 +934,12 @@ def main(argv: list[str] | None = None) -> int:
 
     from dataclasses import replace
 
-    cfg = replace(DEFAULTS, age=args.age, sex=args.sex.upper())
+    cfg = replace(
+        DEFAULTS,
+        age=args.age,
+        sex=args.sex.upper(),
+        hr_threshold=args.threshold_hr,
+    )
     today = date.today().isoformat()
 
     def errors_only(message: str) -> None:

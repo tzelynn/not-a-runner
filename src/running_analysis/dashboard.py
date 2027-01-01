@@ -850,7 +850,19 @@ def _zones(results: dict, recent: list[dict], terms: _Terms) -> dict:
     for zone, band in (athlete.get('pace_zones') or {}).items():
         entry = _band(band)
         if entry is not None:
-            pace.append({'zone': zone, 'name': pace_names.get(zone, zone), **entry})
+            beats = _num((athlete.get('usual_hr') or {}).get(zone))
+            pace.append(
+                {
+                    'zone': zone,
+                    'name': pace_names.get(zone, zone),
+                    **entry,
+                    'usual_hr': {
+                        'bpm': _round(beats, 0),
+                        'label': fmt.MISSING if beats is None else f'{beats:.0f} bpm',
+                    },
+                    'hr_target': _hr_target(zone, athlete.get('hr_zones') or {}),
+                }
+            )
     hr = []
     for zone, (lo, hi) in (athlete.get('hr_zones') or {}).items():
         lo_n, hi_n = _num(lo), _num(hi)
@@ -880,7 +892,48 @@ def _zones(results: dict, recent: list[dict], terms: _Terms) -> dict:
         for r in recent
         if r['pace'] is not None
     ]
-    return {'pace': pace, 'hr': hr, 'runs': dots}
+    return {
+        'pace': pace,
+        'hr': hr,
+        'runs': dots,
+        'source': _zone_source(athlete) if hr else None,
+        'easy_source': _easy_source(athlete) if pace else None,
+    }
+
+
+#: The heart-rate zones each pace zone is run in. Repetitions are over before
+#: heart rate catches up, so they have none.
+_PACE_TO_HR = {'E': ('Z1', 'Z2'), 'M': ('Z3',), 'T': ('Z4',), 'I': ('Z5',)}
+
+
+def _hr_target(zone: str, hr_zones: dict) -> dict:
+    """The heart rate that goes with a pace zone, in zones and in bpm."""
+    names = [name for name in _PACE_TO_HR.get(zone, ()) if name in hr_zones]
+    if not names:
+        return {'zones': None, 'label': fmt.MISSING}
+    label = f'{hr_zones[names[0]][0]:.0f}–{hr_zones[names[-1]][1]:.0f} bpm'
+    return {'zones': '–'.join(names), 'label': label}
+
+
+def _zone_source(athlete: dict) -> str:
+    """Where the heart-rate zones come from, in one sentence."""
+    threshold = _num(athlete.get('hr_threshold'))
+    if threshold is not None:
+        return f'Cut from your threshold heart rate of {threshold:.0f} bpm.'
+    hr_max, hr_rest = _num(athlete.get('hr_max')), _num(athlete.get('hr_rest'))
+    if hr_max is None or hr_rest is None:
+        return 'Estimated.'
+    return (
+        f'Estimated from your max of {hr_max:.0f} and resting {hr_rest:.0f} bpm. '
+        'A tested threshold heart rate, added in Settings, is more exact.'
+    )
+
+
+def _easy_source(athlete: dict) -> str:
+    """Where the easy pace comes from, in one sentence."""
+    if athlete.get('easy_measured'):
+        return 'Easy pace is checked against your own heart rate on recent runs.'
+    return 'Easy pace comes from fitness alone: too few recent steady runs to check it.'
 
 
 # --- where you stand ----------------------------------------------------------
@@ -1125,6 +1178,7 @@ def _details(results: dict, terms: _Terms) -> dict:
         'athlete': {
             'hr_max': _round(athlete.get('hr_max'), 0),
             'hr_rest': _round(athlete.get('hr_rest'), 0),
+            'hr_threshold': _round(athlete.get('hr_threshold'), 0),
             'vdot': _round(athlete.get('vdot'), 1),
             'training_vdot': _round(athlete.get('training_vdot'), 1),
         },

@@ -1,10 +1,12 @@
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from running_analysis import cli
+from running_analysis.config import DEFAULTS
 
 
 def _make_data(data_dir: Path):
@@ -284,3 +286,9 @@ def test_run_analysis_carries_the_zones_and_the_vdot_gloss(tmp_path):
     vdot = payload["glossary"]["vdot"]
     assert "threshold pace" in vdot["improve"]
     assert "Daniels" in vdot["definition"] + vdot["source"]
+
+
+def test_a_threshold_that_cannot_be_used_is_reported(tmp_path):
+    payload, _ = _analyse(tmp_path, cfg=replace(DEFAULTS, hr_threshold=219.0))
+    assert any('219 bpm was not used' in c for c in payload['caveats'])
+    assert payload['details']['athlete']['hr_threshold'] is None

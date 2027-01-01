@@ -37,3 +37,5 @@ to six VDOT below an effort in the same data.
 - `zones.pace_zones` reads Daniels' %VO2max as a percentage of velocity, which
   makes every zone slower than his tables. Known, separate, unchanged here:
   correcting it alone would make easy pace too fast in heat.
+  Corrected together with an easy pace held to heart rate in
+  `2027-01-01-zones-that-agree-design.md`.

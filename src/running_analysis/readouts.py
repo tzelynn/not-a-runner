@@ -115,12 +115,25 @@ def _shares(row) -> dict[str, float] | None:
     return {key: (value or 0.0) / total for key, value in parts.items()}
 
 
-def classify_session(row, cfg: AnalysisConfig = DEFAULTS) -> str:
-    """Name the kind of session a run was, from its time-in-zone split.
+def _over(hr: float | None, limit: float | None) -> bool | None:
+    """Whether a heart rate is over the easy limit; ``None`` if unknown."""
+    return None if hr is None or limit is None else hr > limit
+
+
+def classify_session(
+    row, cfg: AnalysisConfig = DEFAULTS, easy_limit: float | None = None
+) -> str:
+    """Name the kind of session a run was.
+
+    Hard is a share of time at Z4 or above. Below that, a run is easy if the
+    heart rate it settled at was: 80% easy is how a *week* should be split, and
+    asking it of every run fails one whose heart rate sat a beat over the line.
+    The time split decides only when there is no settled heart rate to read.
 
     Args:
         row: One row of the run detail frame (anything with ``.get``).
         cfg: Analysis configuration.
+        easy_limit: ``AthleteProfile.easy_hr_limit``.
 
     Returns:
         One of ``Easy``, ``Long easy``, ``Steady``, ``Hard`` or
@@ -131,7 +144,10 @@ def classify_session(row, cfg: AnalysisConfig = DEFAULTS) -> str:
         return UNCLASSIFIED
     if shares['hard'] >= cfg.readout_hard_share:
         return HARD
-    if shares['easy'] >= cfg.easy_share_target:
+    over = _over(_num(row.get('settled_hr')), easy_limit)
+    if over:
+        return STEADY
+    if over is False or shares['easy'] >= cfg.easy_share_target:
         duration = _num(row.get('duration_s')) or 0.0
         return LONG_EASY if duration >= cfg.long_run_min_s else EASY
     if shares['moderate'] >= cfg.grey_zone_share_warn:
@@ -178,37 +194,25 @@ def _form_sentence(delta: float | None, direction: str | None, n: int) -> str:
 
 
 def _easy_reading(row, session, profile, cfg):
-    """Verdict for a run that was mostly spent below the moderate zone."""
+    """Verdict for an easy run.
+
+    Its pace is not judged. Heart rate already said the run was easy, and the
+    easy pace is itself read off heart rate, so a fast easy run is a good day.
+    """
     shares = _shares(row) or {'easy': 0.0}
-    zone = (profile.pace_zones or {}).get('E')
-    gap = _num(row.get('gap_pace_s_per_km'))
+    ceiling = profile.easy_ceiling
+    settled = _num(row.get('settled_hr'))
+    late = _num(row.get('late_hr'))
     decoupling = _num(row.get('decoupling_pct'))
     duration = _num(row.get('duration_s')) or 0.0
-    if zone and gap is not None:
-        bound = zone[0] * (1.0 - cfg.easy_pace_tolerance_pct / 100.0)
-        if gap < bound:
-            return (
-                WARNING,
-                'Run too hard for an easy day',
-                (
-                    f'Ran at {fmt.fmt_pace(gap)}, faster than your easy zone of '
-                    f'{fmt.fmt_pace_range(*zone)}.'
-                ),
-                (
-                    f'Grade-adjusted {fmt.fmt_pace(gap)} is faster than the top '
-                    f'of your easy zone ({fmt.fmt_pace(zone[0])}), so this cost '
-                    'recovery it did not need to.'
-                ),
-                (
-                    f'Hold easy days to {fmt.fmt_pace_range(*zone)}. The aerobic '
-                    'benefit is the same and it leaves the quality days intact.'
-                ),
-                'easy_pace',
-            )
+    drifted = settled is not None and _over(late, profile.easy_hr_limit(cfg))
+    # a climb in heart rate and a moderate fade are one finding, said once; a
+    # large fade is about endurance and comes first
+    faded_over = cfg.decoupling_threshold_pct * (2.0 if drifted else 1.0)
     if (
         duration >= cfg.long_run_min_s
         and decoupling is not None
-        and decoupling > cfg.decoupling_threshold_pct
+        and decoupling > faded_over
     ):
         return (
             WARNING,
@@ -229,6 +233,30 @@ def _easy_reading(row, session, profile, cfg):
             ),
             'durability',
         )
+    if drifted:
+        faded = (
+            f' Efficiency slipped {decoupling:.1f}% with it.'
+            if decoupling is not None and decoupling > cfg.decoupling_threshold_pct
+            else ''
+        )
+        return (
+            NEUTRAL,
+            'Easy, drifted high at the end',
+            (
+                f'Heart rate settled at {settled:.0f} bpm, then climbed to '
+                f'{late:.0f} by the end.'
+            ),
+            (
+                f'Heart rate settled at {settled:.0f} bpm, in line with your easy '
+                f'ceiling of {ceiling:.0f}, and averaged {late:.0f} over the last '
+                f'quarter.{faded} Some climb is normal in heat or on a longer run.'
+            ),
+            (
+                f'Ease the pace as your heart rate climbs, to stay near '
+                f'{ceiling:.0f} bpm to the end.'
+            ),
+            'easy_drift',
+        )
     easy_pct = shares['easy'] * 100.0
     tail = (
         f' Decoupling of {decoupling:.1f}% says the effort held to the end.'
@@ -236,11 +264,23 @@ def _easy_reading(row, session, profile, cfg):
         else ''
     )
     label = 'long run' if session == LONG_EASY else 'easy run'
+    if settled is not None and ceiling is not None:
+        summary = (
+            f'Heart rate settled at {settled:.0f} bpm; your easy ceiling is '
+            f'{ceiling:.0f}.'
+        )
+        text = (
+            f'{summary} {easy_pct:.0f}% of the time was under it, warm-up '
+            f'included.{tail}'
+        )
+    else:
+        summary = f'{easy_pct:.0f}% of the run stayed easy.'
+        text = f'{easy_pct:.0f}% of the time stayed below the moderate zone.{tail}'
     return (
         GOOD,
         f'Aerobic {label} done properly',
-        f'{easy_pct:.0f}% of the run stayed easy.',
-        f'{easy_pct:.0f}% of the time stayed below the moderate zone.{tail}',
+        summary,
+        text,
         None,
         None,
     )
@@ -250,11 +290,21 @@ def _steady_reading(row, profile, cfg):
     """Verdict for a run that lived in the moderate grey zone."""
     shares = _shares(row) or {'moderate': 0.0}
     threshold = (profile.pace_zones or {}).get('T')
+    settled = _num(row.get('settled_hr'))
+    ceiling = profile.easy_ceiling
+    under = f' (under {ceiling:.0f} bpm)' if ceiling is not None else ''
+    where = (
+        f' Heart rate settled at {settled:.0f} bpm, above your easy ceiling of '
+        f'{ceiling:.0f}.'
+        if settled is not None and ceiling is not None
+        else ''
+    )
     target = (
-        f' either slow it into Z1–Z2, or commit and run it as a threshold block '
+        f' either slow it into Z1–Z2{under}, or commit and run it as a threshold block '
         f'at {fmt.fmt_pace_range(*threshold)}'
         if threshold
-        else ' either slow it into Z1–Z2, or commit and run it at threshold pace'
+        else f' either slow it into Z1–Z2{under}, or commit and run it at threshold '
+        'pace'
     )
     return (
         WARNING,
@@ -267,7 +317,7 @@ def _steady_reading(row, profile, cfg):
             f'{shares["moderate"] * 100:.0f}% of the time sat in Z3 — hard '
             'enough to cost recovery, easy enough to miss both the aerobic '
             'adaptation of an easy run and the threshold stimulus of a hard '
-            'one.'
+            f'one.{where}'
         ),
         f'Pick a side on this session:{target}.',
         'intensity',
@@ -381,7 +431,7 @@ def run_readouts(
     out: list[RunReadout] = []
     baseline: list[float] = []
     for _, row in detail.iterrows():
-        session = classify_session(row, cfg)
+        session = classify_session(row, cfg, profile.easy_hr_limit(cfg))
         if session == UNCLASSIFIED:
             reading = _unclassified_reading()
         elif session == HARD:
