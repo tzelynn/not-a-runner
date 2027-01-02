@@ -229,7 +229,9 @@ TERMS: dict[str, Term] = dict(
                     'The span between resting and maximum heart rate. Zones are '
                     'percentages of this span rather than of max heart rate, '
                     'which keeps them comparable between people with different '
-                    'resting rates.'
+                    'resting rates. Once you enter a tested threshold heart '
+                    'rate, zones are cut from that instead: Z2 then ends at 89% '
+                    'of it and Z4 at 100% (Friel).'
                 ),
                 direction='neither',
                 improve=(
@@ -255,7 +257,9 @@ TERMS: dict[str, Term] = dict(
                     'off your recent runs rather than your best ever, each with a '
                     'physiological purpose: E builds aerobic base, M is race '
                     'rehearsal, T sits at the lactate threshold, I develops '
-                    'VO2max, R is neuromuscular speed. They are flat-ground '
+                    'VO2max, R is neuromuscular speed. E is then slowed, where '
+                    'needed, to the pace that usually keeps your own heart rate '
+                    'easy. They are flat-ground '
                     'targets for your usual weather — on hills or in unusual '
                     'heat, run the effort rather than the number.'
                 ),

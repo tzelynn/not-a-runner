@@ -1,3 +1,5 @@
+import dataclasses
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -60,12 +62,58 @@ def test_a_long_easy_run_is_named_as_a_long_run():
     assert 'long run' in read.verdict
 
 
-def test_an_easy_run_above_the_easy_zone_is_flagged_with_the_pace_to_hold():
-    read = _one(gap_pace_s_per_km=330.0)
-    assert read.tier == 'warning'
-    assert read.verdict == 'Run too hard for an easy day'
-    assert '5:30/km' in read.detail and '6:58/km' in read.detail
-    assert '6:58–8:45/km' in read.advice
+ZONED = dataclasses.replace(
+    PROFILE, hr_zones={'Z1': (131.0, 147.0), 'Z2': (147.0, 163.0)}
+)
+
+
+def _zoned(**overrides):
+    row = {'easy_s': 1400.0, 'moderate_s': 2200.0, 'hard_s': 0.0, **overrides}
+    return readouts.run_readouts(_frame(_run(**row)), ZONED)[0]
+
+
+def test_a_run_settled_a_beat_over_the_ceiling_is_easy():
+    # 39% of its time was in Z1-Z2, but it sat at 164 against a ceiling of 163
+    read = _zoned(settled_hr=164.0, late_hr=165.0)
+    assert read.session == readouts.EASY
+    assert read.tier == 'good'
+    assert 'settled at 164 bpm' in read.summary and '163' in read.summary
+
+
+def test_a_run_settled_clearly_over_the_ceiling_is_not_easy():
+    read = _zoned(settled_hr=168.0, late_hr=168.0)
+    assert read.session == readouts.STEADY
+    assert 'settled at 168 bpm' in read.detail
+    assert 'under 163 bpm' in read.advice
+
+
+def test_an_easy_run_that_climbed_late_says_so_without_failing_it():
+    read = _zoned(
+        settled_hr=164.0, late_hr=170.0, duration_s=3700.0, decoupling_pct=8.3
+    )
+    assert read.session == readouts.LONG_EASY
+    assert read.tier == 'neutral'
+    assert read.verdict == 'Easy, drifted high at the end'
+    assert '8.3%' in read.detail and '163 bpm' in read.advice
+    assert len(read.summary.split()) <= DEFAULTS.dashboard_max_words
+
+
+def test_a_large_fade_still_reads_as_a_fade():
+    read = _zoned(
+        settled_hr=164.0, late_hr=170.0, duration_s=7200.0, decoupling_pct=12.0
+    )
+    assert read.verdict == 'Faded over the second half'
+
+
+def test_hard_work_makes_a_run_hard_wherever_heart_rate_settled():
+    read = _zoned(settled_hr=150.0, late_hr=150.0, hard_s=1000.0)
+    assert read.session == readouts.HARD
+
+
+def test_an_easy_heart_rate_is_never_failed_on_pace():
+    assert _zoned(settled_hr=150.0, late_hr=152.0, gap_pace_s_per_km=330.0).tier == (
+        'good'
+    )
 
 
 def test_a_long_run_that_decouples_is_told_why_and_what_to_do():
@@ -168,14 +216,14 @@ def test_an_unscored_run_has_no_form_reading_and_does_not_poison_the_baseline():
 
 def test_advice_summary_collapses_repeats_and_orders_by_count():
     frame = _frame(
-        _run(activity_id='a', gap_pace_s_per_km=330.0),
+        _run(activity_id='a', easy_s=1200.0, moderate_s=1800.0),
         _run(activity_id='b', duration_s=5400.0, decoupling_pct=9.0),
-        _run(activity_id='c', gap_pace_s_per_km=330.0),
+        _run(activity_id='c', easy_s=1200.0, moderate_s=1800.0),
         _run(activity_id='d'),
     )
     items = readouts.advice_summary(readouts.run_readouts(frame, PROFILE))
     assert [(i.verdict, i.runs) for i in items] == [
-        ('Run too hard for an easy day', 2),
+        ('Stuck in the moderate middle', 2),
         ('Faded over the second half', 1),
     ]
     assert all(item.advice for item in items)

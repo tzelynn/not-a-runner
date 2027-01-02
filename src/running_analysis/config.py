@@ -61,8 +61,14 @@ class AnalysisConfig:
     easy_share_target: float = 0.80        # fraction of run time that should be easy
     grey_zone_share_warn: float = 0.25     # Z3 share that flags grey-zone drift
 
-    # Easy-pace discipline — Daniels E zone, with a tolerance for GPS/HR noise.
-    easy_pace_tolerance_pct: float = 3.0   # % faster than the E fast bound still "easy"
+    # Easy running, judged by heart rate (spec:
+    # 2027-01-01-zones-that-agree-design.md). The tolerance is the day-to-day
+    # variation of heart rate at a fixed effort (Achten & Jeukendrup 2003). The
+    # minimums and the reference time are this spec's own heuristics.
+    easy_hr_tolerance_bpm: float = 3.0
+    easy_ref_elapsed_s: float = 1800.0     # how far into a run easy pace is read
+    easy_min_minutes: int = 60
+    easy_min_runs: int = 8
 
     # Weekly progression — the "10% rule" (Johnston 2003 / Daniels).
     weekly_ramp_warn_pct: float = 10.0     # week-over-week volume increase that flags
@@ -402,6 +408,7 @@ class AnalysisConfig:
 
     # Athlete profile.
     hr_rest_percentile: float = 5.0   # percentile of wellness resting_hr for HRrest
+    hr_threshold: float | None = None  # tested threshold HR; None = use HR reserve
     sex: str = "M"                    # "M"/"F" for TRIMP coefficients
     age: int | None = None            # only used for Tanaka HRmax fallback
 

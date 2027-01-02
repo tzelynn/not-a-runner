@@ -2,6 +2,7 @@ import warnings
 from dataclasses import replace
 
 import pandas as pd
+import pytest
 
 from running_analysis import athlete
 from running_analysis.config import DEFAULTS
@@ -72,3 +73,24 @@ def test_vdot_ignores_short_efforts():
     p = athlete.derive_profile(activities, wellness)
     assert p.vdot is None
     assert p.pace_zones == {}
+
+
+def _with_threshold(threshold):
+    acts = pd.DataFrame(
+        {'distance_m': [5000.0], 'duration_s': [1500.0], 'max_hr': [200.0]}
+    )
+    well = pd.DataFrame({'resting_hr': [50.0, 50.0], 'max_hr': [150.0, 150.0]})
+    return athlete.derive_profile(acts, well, replace(DEFAULTS, hr_threshold=threshold))
+
+
+def test_a_tested_threshold_sets_the_zones_and_the_easy_limit():
+    profile = _with_threshold(180.0)
+    assert profile.hr_threshold == 180.0
+    assert profile.easy_ceiling == pytest.approx(160.2)
+    assert profile.easy_hr_limit() == pytest.approx(160.2 + 3.0)
+
+
+def test_a_threshold_above_the_highest_heart_rate_is_not_used():
+    profile = _with_threshold(205.0)
+    assert profile.hr_threshold is None
+    assert profile.hr_zones == _with_threshold(None).hr_zones

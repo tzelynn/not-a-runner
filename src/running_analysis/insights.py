@@ -386,40 +386,42 @@ def _intensity_insight(detail: pd.DataFrame, cfg: AnalysisConfig) -> Insight | N
 def _easy_pace_insight(
     detail: pd.DataFrame, profile: AthleteProfile, cfg: AnalysisConfig
 ) -> Insight | None:
+    """Whether runs that were not hard sessions were kept easy, by heart rate."""
     zone = (profile.pace_zones or {}).get('E')
-    if not zone:
+    limit = profile.easy_hr_limit(cfg)
+    end = _last_time(detail)
+    if not zone or limit is None or end is None or 'settled_hr' not in detail:
         return None
-    fast_bound = zone[0] * (1.0 - cfg.easy_pace_tolerance_pct / 100.0)
-    candidates = detail[detail['gap_pace_s_per_km'].notna() & detail['easy_s'].notna()]
-    if candidates.empty:
+    recent = _window(detail, 28, end)
+    settled = pd.to_numeric(recent['settled_hr'], errors='coerce')
+    total = recent[['easy_s', 'moderate_s', 'hard_s']].sum(axis=1)
+    not_hard = (total > 0) & (recent['hard_s'] < cfg.readout_hard_share * total)
+    settled = settled[not_hard & settled.notna()]
+    if len(settled) < 3:
         return None
-    zone_total = candidates[['easy_s', 'moderate_s', 'hard_s']].sum(axis=1)
-    easy_runs = candidates[
-        (zone_total > 0) & (candidates['easy_s'] / zone_total >= 0.6)
-    ]
-    if len(easy_runs) < 3:
-        return None
-    too_fast = easy_runs[easy_runs['gap_pace_s_per_km'] < fast_bound]
-    share = len(too_fast) / len(easy_runs)
+    over = int((settled > limit).sum())
+    ceiling = profile.easy_ceiling
     detail_text = (
-        f'{len(too_fast)} of {len(easy_runs)} predominantly easy runs were run '
-        f'faster than the top of the Daniels E zone '
-        f'({fmt.fmt_pace(zone[0])}), on grade-adjusted pace.'
+        f'Over the last 28 days, heart rate settled above your easy ceiling of '
+        f'{ceiling:.0f} bpm on {over} of {len(settled)} runs that were not hard '
+        f'sessions, allowing {cfg.easy_hr_tolerance_bpm:.0f} bpm for day-to-day '
+        'variation.'
     )
-    if share >= 0.5:
+    if over / len(settled) >= 0.5:
         tier = WARNING
-        title = 'Easy runs are being run too fast'
-        action = f'Run your easy days at {fmt.fmt_pace_range(zone[0], zone[1])}.'
+        title = 'Easy runs are being run too hard'
+        action = (
+            f'Keep easy days under {ceiling:.0f} bpm. That is usually '
+            f'{fmt.fmt_pace(zone[0])} or slower for you.'
+        )
+        summary = (
+            f'{over} of your last {len(settled)} easier runs settled above your '
+            'easy heart rate.'
+        )
     else:
         tier = GOOD
         title = 'Easy-day discipline is holding'
-        action = None
-    summary = (
-        f'{len(too_fast)} of your last {len(easy_runs)} easy runs were faster '
-        'than your easy zone.'
-        if tier == WARNING
-        else None
-    )
+        action = summary = None
     return Insight('easy_pace', title, detail_text, action, tier, 'observed', summary)
 
 

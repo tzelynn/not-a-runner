@@ -873,15 +873,18 @@
       rec.map((r) => [r.date_label].concat(shown.flatMap(([k, spec]) => [r[k], r[`${k}_avg`], r[`${k}_${spec.side}`]].map((v) => (v === null ? '—' : spec.fmt(v)))))))));
 
     const zones = tr.zones || {};
-    put(panel, chartCard('Where your runs land', { id: 'chart-zones', lead: 'Your pace zones, slow to fast, with your recent runs’ average paces as dots.', aside: term(board.glossary, 'pace_zones', 'what are these?') },
+    const match = () => table(['Zone', 'Pace', 'Heart rate to aim for', 'Your usual heart rate at that pace'],
+      (zones.pace || []).map((z) => [`${z.name} (${z.zone})`, z.label, z.hr_target.zones ? `${z.hr_target.zones}, ${z.hr_target.label}` : '—', z.usual_hr.label]));
+    put(panel, chartCard('Where your runs land', { id: 'chart-zones', lead: 'Your pace zones, slow to fast, with your recent runs’ average paces as dots. On easy days go by heart rate; on fast ones, by pace.', aside: term(board.glossary, 'pace_zones', 'what are these?') },
       (el) => {
         C.paceRuler(el, { zones: zones.pace || [], dots: (zones.runs || []).map((r) => ({ s: r.pace.s_per_km, label: r.pace.label, title: `${r.date_label} · ${r.session || ''}`, colour: `var(--${r.tier === 'neutral' ? 'muted' : r.tier})` })), empty: 'No pace zones yet: they need one hard effort of 1500 m or more.' });
+        if ((zones.pace || []).length) put(el, match());
         if ((zones.hr || []).length) {
           put(el, h('div', { class: 'hr-zones' }, zones.hr.map((z, i) => h('span', { class: 'hr-zone' }, h('span', { class: 'ch-swatch', style: `background:${ZONE_COLOURS[i]}` }), ` ${z.zone} ${z.label}`))));
         }
+        put(el, h('p', { class: 'muted small', text: [zones.source, zones.easy_source].filter(Boolean).join(' ') }));
       },
-      () => table(['Zone', 'Pace', ''], (zones.pace || []).map((z) => [`${z.name} (${z.zone})`, z.label, ''])
-        .concat((zones.hr || []).map((z) => [z.zone, z.label, 'heart rate'])))));
+      () => h('div', {}, match(), table(['Heart-rate zone', 'Range'], (zones.hr || []).map((z) => [z.zone, z.label])))));
   }
 
   // --- Progress --------------------------------------------------------------
@@ -1298,6 +1301,7 @@
     sections.push(fold('Your profile', '', h('div', { class: 'metrics' },
       h('div', { class: 'metric' }, term(g, 'hr_max', 'Max heart rate'), h('strong', { text: a.hr_max ? `${a.hr_max} bpm` : '—' })),
       h('div', { class: 'metric' }, term(g, 'hr_rest', 'Resting heart rate'), h('strong', { text: a.hr_rest ? `${a.hr_rest} bpm` : '—' })),
+      a.hr_threshold ? h('div', { class: 'metric' }, h('span', { text: 'Threshold heart rate' }), h('strong', { text: `${a.hr_threshold} bpm` })) : null,
       h('div', { class: 'metric' }, term(g, 'vdot', 'VDOT, best ever'), h('strong', { text: a.vdot ? String(a.vdot) : '—' })),
       h('div', { class: 'metric' }, term(g, 'pace_zones', 'VDOT behind your paces'), h('strong', { text: a.training_vdot ? String(a.training_vdot) : '—' })))));
     const terms = Object.entries(g).sort((x, y) => x[1].name.localeCompare(y[1].name));

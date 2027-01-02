@@ -64,6 +64,10 @@ Design specs and plans:
   recovery, breaks and the return from them, and the citation source for
   `return_*`, `long_run_spike_*`, `threshold_week_share`,
   `interval_week_share`, `ready_short_night_h` and `ready_max_age_days`)
+- `docs/superpowers/specs/2027-01-01-zones-that-agree-design.md`
+  (why pace zones, heart-rate zones and run labels disagreed, easy pace held to
+  the athlete's own heart rate, and the citation source for `easy_hr_*`,
+  `easy_ref_*`, `easy_min_*` and the threshold heart-rate zones)
 
 ## Environment
 
@@ -167,8 +171,9 @@ orchestration, and everything between them is a pure metric module.
 | `loaders.py` | The only reader of the export CSVs, and the inverse of `writers.append_rows`: reads as strings, blanks → NaN, everything not listed as string/datetime → float. `load_activities` (filters to running by default), `load_splits`, `load_wellness`, `load_stream`, `iter_streams`. Numeric columns are parsed by the C reader with `float_precision='high'` (bit-identical to the old text-then-`to_numeric` read, ~3x faster), and `iter_streams` keeps parsed frames per file keyed on mtime+size, handing out copies, so a sync's second pass (the race) and later syncs re-parse only new streams; the misses are parsed on `_PARSE_THREADS` threads. |
 | `gap.py` | Grade-adjusted pace off the Minetti 2002 cost-of-running polynomial: `grade_adjust_factor`, `gap_series`, `gap_pace` (sec per flat-equivalent km). Altitude is rolling-median smoothed; grade clamped to ±`cfg.grade_clamp`. |
 | `environment.py` | `temp_slowdown_pct` and `neutralize_pace_for_temp` — El Helou 2012 / Ely 2007 local linear approximation, zero at or below `cfg.temp_opt_c`. |
-| `zones.py` | Daniels–Gilbert VDOT primitives (`vo2_at_velocity`, `pct_vo2max_at_time`, `vdot_from_effort`, `velocity_at_vdot`) plus `hr_zones` (%HR-reserve Z1–Z5) and `pace_zones` (Daniels E/M/T/I/R, in sec/km). Unit discipline: velocity in m/min, time in minutes. |
+| `zones.py` | Daniels–Gilbert VDOT primitives (`vo2_at_velocity`, `pct_vo2max_at_time`, `vdot_from_effort`, `velocity_at_vdot`) plus `hr_zones` (%HR-reserve Z1–Z5), `threshold_hr_zones` (Friel, off a tested threshold) and `pace_zones` (Daniels E/M/T/I/R, in sec/km, with E slowed by `easy_factor`). Unit discipline: velocity in m/min, time in minutes. |
 | `athlete.py` | `AthleteProfile` + `derive_profile`: HRmax from the observed max across activities/wellness (Tanaka `208 − 0.7·age` only as a fallback), HRrest from the `cfg.hr_rest_percentile` percentile of wellness `resting_hr`, VDOT from the best effort ≥ 1500 m, and both zone sets. |
+| `heartpace.py` | Heart rate given pace, from the steady minutes of the last `train_recent_days`: `easy_fast_pace` (the fastest pace that usually keeps heart rate easy) and `usual_hr` (the median in a pace band) |
 | `performance.py` | `performance_index` — grade- and temperature-neutralized speed per fraction of HR reserve — and `performance_table`, which scores every run it can and silently skips the rest. |
 | `load.py` | `trimp_from_stream` (Banister exponential, sex-specific coefficients), `daily_load_series` (calendar-dense, zero-filled), `acwr_series` (EWMA acute/chronic), `fitness_fatigue` (Banister two-component). |
 | `efficiency.py` | `efficiency_factor` (flat-equivalent m/min per bpm), `decoupling_pct`, `hr_drift` — the latter two split first vs. second half by elapsed time. |
@@ -225,7 +230,7 @@ nothing here decides a number.
 
 | File | Responsibility |
 |------|----------------|
-| `paths.py` | `Settings` (frozen dataclass: `data_dir`, `age`, `sex`, `email`, `run_days`, `long_run_day`) plus load/save/normalise (`normalise_run_days`, `normalise_weekday`; a long-run day outside the chosen days is dropped). `race_path()` is the saved race, `week_days_path()` the run days for one week, `breaks_path()` the declared breaks. Everything the app writes lives under one directory (`~/.not-a-runner`, or `$NOT_A_RUNNER_HOME`) so "erase everything" is enumerable. Corrupt or partial settings degrade to defaults rather than raising — the app must start so the user can fix them |
+| `paths.py` | `Settings` (frozen dataclass: `data_dir`, `age`, `sex`, `email`, `run_days`, `long_run_day`, `threshold_hr`) plus load/save/normalise (`normalise_run_days`, `normalise_weekday`; a long-run day outside the chosen days is dropped). `race_path()` is the saved race, `week_days_path()` the run days for one week, `breaks_path()` the declared breaks. Everything the app writes lives under one directory (`~/.not-a-runner`, or `$NOT_A_RUNNER_HOME`) so "erase everything" is enumerable. Corrupt or partial settings degrade to defaults rather than raising — the app must start so the user can fix them |
 | `credentials.py` | The Garmin password, and only it. `store`/`load`/`clear` over the OS keychain via `keyring`; `GARMIN_EMAIL`/`GARMIN_PASSWORD` stay a *read* fallback, reported as the weaker `source`. With no keychain backend, `store` **raises** rather than inventing a plaintext file of its own. |
 | `jobs.py` | `JobRunner` — one background task at a time on a worker thread, a capped log the page polls, a `stage` line for the toolbar pill (set through `emit.stage`), and the MFA gate: `request_mfa` is handed to `auth.get_client` in place of `input`, parks the worker on a `threading.Event`, and `submit_mfa` releases it. `cancel_mfa` releases it *without* a code and `request_mfa` then raises `MfaAbandoned` (also on timeout), so a prompt the user cannot answer does not hold the runner, and `_displace_mfa_prompt` does the same automatically for any job that is not a sync — the analysis and the race projection touch Garmin nowhere and must never sit behind a code box |
 | `tasks.py` | The ONLY module that imports `garmin_export` / `running_analysis`. `sync` is one job — pull, then `run_analysis`, then re-project the saved race — that analyses what is on disk even when the pull fails (and says so in `pull_error`), but not when the code prompt was abandoned. `analyze`, `race`; the saved race (`save_race_params` / `load_race_params` / `clear_race`); the breaks (`save_breaks` / `load_breaks`, which also moves the ones an older `race.json` held); this week's own run days (`save_week_days` / `load_week_days` / `clear_week_days`); `warm_up`, which the launcher runs on a thread to have the slow stages ready; the race form parsers (`parse_race_params`, `parse_duration`); `dashboard` / `race_dashboard` read a payload and say whether it is stale (`_stale`: missing, built for another day, or older than an input) and `input_signature` fingerprints those inputs; `web_file` reads the page files; `export_html`; `data_summary`, `erase` and `archive` |
@@ -246,8 +251,8 @@ functions with the same arguments the CLI would pass, so the payloads it
 writes are the CLI's, and the page draws them without deciding anything.
 
 Tests mirror modules: `tests/` covers `garmin_export` (49 tests),
-`tests/analysis/` covers `running_analysis` (632), `tests/app/` covers
-`runner_app` (176). Pure logic is unit-tested against fixtures; network is
+`tests/analysis/` covers `running_analysis` (660), `tests/app/` covers
+`runner_app` (177). Pure logic is unit-tested against fixtures; network is
 exercised via injected fakes (no real API in the suite). The app tests are the
 exception to "fakes": `tests/app/conftest.py` starts **a real uvicorn server on
 a real port** and drives it over real HTTP with `urllib`, because the cookie,
@@ -462,6 +467,12 @@ layer and a mocked transport would assert nothing.
   `profile.pace_zones` with this week's before anything reads them;
   `profile.vdot` stays the historical best and prices nothing. A new consumer
   of paces reads the zones it is handed, never `pace_zones(profile.vdot)`.
+  `raceplan.training_zones` turns those VDOTs into zones for both screens.
+- **Easy is one limit, in heart rate.** `AthleteProfile.easy_hr_limit` labels
+  the runs and is what the easy pace is solved for, so pace and label cannot
+  disagree. Don't judge an easy run by its pace, don't hold one run to the
+  80% weekly share, and don't read easy pace as "the pace of minutes at an easy
+  heart rate": that selects the best days and comes out too fast.
 - **The block must survive being rebuilt on every sync.** Recovery weeks count
   back from race day (`is_recovery_week`), or they are forever three weeks
   away; the ramp starts from `ramp_base`, not the four-week mean, or it stalls
@@ -722,8 +733,8 @@ layer and a mocked transport would assert nothing.
   `wellness['date']` can carry incompatible dtypes depending on how each frame
   was built, and a raw dtype-mismatched merge raises `ValueError`. Don't
   "simplify" it back to a direct merge.
-- **`zones.pace_zones` solves `vo2_at_velocity(v) == vdot` directly with
-  `brentq`** for vVO2max, rather than calling `velocity_at_vdot`. Going through
+- **`zones.pace_zones` solves `vo2_at_velocity(v) == fraction * vdot` directly
+  with `brentq`** (the fractions are of VO2max, not of speed), rather than calling `velocity_at_vdot`. Going through
   the time-based helper reintroduces the `pct_vo2max_at_time` term and gives
   wrong zone bounds.
 - **`factors.attribute_factors` is gated on ≥ 20 scored runs** in `run_analysis`,
@@ -1017,7 +1028,7 @@ payload and every chart has a table toggle.
 
 ### App (under `~/.not-a-runner/`, or `$NOT_A_RUNNER_HOME`)
 
-`settings.json` (data directory, age, sex, e-mail, run days, long-run day —
+`settings.json` (data directory, age, sex, threshold heart rate, e-mail, run days, long-run day —
 never a password), `race.json` (the saved race the sync re-projects),
 `breaks.json` (declared breaks from running),
 `week_days.json` (run days for the current week only) and `sync_state.json` (the watermarks; the app's own copy, so it does not depend on
@@ -1033,7 +1044,7 @@ user's file, made on purpose, and `erase` leaves it alone.
 
 ## Status / known follow-ups
 
-- Fully unit-tested (857 tests: 49 export + 632 analysis + 176 app).
+- Fully unit-tested (886 tests: 49 export + 660 analysis + 177 app).
 - **The Mac app is built** — `src/runner_app/`, console script
   `not-a-runner`, spec at
   `docs/superpowers/specs/2026-12-14-mac-app-dashboards-design.md`. Against the

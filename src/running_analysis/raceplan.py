@@ -440,6 +440,7 @@ def build_race_plan(
     activities: pd.DataFrame | None = None,
     wellness: pd.DataFrame | None = None,
     distance_label: str | None = None,
+    easy_fast_s: float | None = None,
     cfg: AnalysisConfig = DEFAULTS,
 ) -> RacePlan | None:
     """Build the block to race day and project what it delivers.
@@ -461,6 +462,8 @@ def build_race_plan(
             conditions each run's fitness estimate on how loaded the athlete
             was that day. Without it that covariate is simply dropped.
         distance_label: Display name for the distance.
+        easy_fast_s: ``heartpace.easy_fast_pace``, which the easy sessions are
+            held to.
         cfg: Analysis configuration.
 
     Returns:
@@ -519,7 +522,9 @@ def build_race_plan(
         skeleton,
         trimps,
         trajectory,
-        _pace_vdots(trajectory, profile, activities, today, cfg),
+        training_zones(
+            _pace_vdots(trajectory, profile, activities, today, cfg), easy_fast_s
+        ),
         distance_m,
         runs_per_week,
         curve,
@@ -839,6 +844,27 @@ def training_vdots(
     return _pace_vdots(trajectory, profile, activities, today, cfg)
 
 
+def training_zones(
+    week_vdots: list[float], easy_fast_s: float | None = None
+) -> list[dict[str, tuple[float, float]]]:
+    """Pace zones for each week, the easy one held to the athlete's heart rate.
+
+    How much slower than the table easy has to be is settled at today's fitness
+    and carried through the block, so easy pace still improves as fitness does.
+
+    Args:
+        week_vdots: :func:`training_vdots`, this week first.
+        easy_fast_s: ``heartpace.easy_fast_pace``, or ``None`` if unmeasured.
+
+    Returns:
+        One ``zones.pace_zones`` mapping per week.
+    """
+    if not week_vdots:
+        return []
+    easy = zones_mod.easy_factor(week_vdots[0], easy_fast_s)
+    return [zones_mod.pace_zones(vdot, easy) for vdot in week_vdots]
+
+
 def _pace_vdots(
     trajectory: pd.DataFrame,
     profile: AthleteProfile,
@@ -870,6 +896,7 @@ def block_weeks(
     windows: list[Window] | None = None,
     run_days: list[int] | None = None,
     week_vdots: list[float] | None = None,
+    easy_fast_s: float | None = None,
     cfg: AnalysisConfig = DEFAULTS,
 ) -> list[BlockWeek]:
     """The same block :func:`build_race_plan` projects, without projecting it.
@@ -890,6 +917,8 @@ def block_weeks(
             from the history when ``None``.
         week_vdots: :func:`training_vdots` for this race, to price each week's
             sessions from; the profile's zones are used for every week without.
+        easy_fast_s: ``heartpace.easy_fast_pace``, which the easy sessions are
+            held to.
         cfg: Analysis configuration.
 
     Returns:
@@ -906,6 +935,7 @@ def block_weeks(
     shares = weekday_volume_shares(detail, cfg)
     usual = run_days or [day for day in range(7) if shares[day] > 0]
     zones = (profile.pace_zones or {}) if profile is not None else {}
+    week_zones = training_zones(week_vdots or [], easy_fast_s)
     total = len(skeleton.volumes)
     longest = LongestRun(detail, cfg)
     out = []
@@ -926,7 +956,7 @@ def block_weeks(
             volume,
             volume - easy_km,
             min(per_week, len(left)) if skeleton.inactive[i] else per_week,
-            zones_mod.pace_zones(week_vdots[i]) if week_vdots else zones,
+            week_zones[i] if week_zones else zones,
             one_quality=skeleton.inactive[i],
             race_week=i == total - 1,
             longest_km=longest.limit(skeleton.week_starts[i]),
@@ -1084,7 +1114,7 @@ def _assemble(
     skeleton: _Skeleton,
     trimps: list[float],
     trajectory: pd.DataFrame,
-    pace_vdots: list[float],
+    week_zones: list[dict],
     distance_m: float,
     runs_per_week: int,
     curve,
@@ -1127,7 +1157,7 @@ def _assemble(
             volumes[index],
             quality_km,
             runs_per_week,
-            zones_mod.pace_zones(pace_vdots[index]),
+            week_zones[index],
             one_quality=skeleton.inactive[index],
             race_week=index == total_weeks - 1,
             longest_km=longest.limit(skeleton.week_starts[index]),

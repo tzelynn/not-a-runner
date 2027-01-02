@@ -46,6 +46,8 @@ RUN_DETAIL_COLUMNS = [
     'easy_s',
     'moderate_s',
     'hard_s',
+    'settled_hr',
+    'late_hr',
 ]
 
 
@@ -81,6 +83,49 @@ def hr_zone_seconds(
     for i, name in enumerate(names):
         out[name] = float(dt[valid][idx == i].sum())
     return out
+
+
+def settled_heart_rate(
+    stream: pd.DataFrame, cfg: AnalysisConfig = DEFAULTS
+) -> tuple[float | None, float | None]:
+    """Where heart rate settled after the warm-up, and where it ended up.
+
+    The median, because it is what a run was mostly run at: the climb at the
+    start and a late drift or a hill do not move it.
+
+    Args:
+        stream: Activity stream with ``hr`` and ``elapsed_s`` columns.
+        cfg: Analysis configuration.
+
+    Returns:
+        ``(settled, late)`` in bpm: the time-weighted median after
+        ``cfg.progress_skip_s`` (or the second half of a run too short for
+        that) and the mean of the last quarter of that stretch. Both ``None``
+        without heart rate.
+    """
+    if 'hr' not in stream or 'elapsed_s' not in stream or len(stream) < 2:
+        return None, None
+    hr = stream['hr'].to_numpy(dtype=float)
+    t = stream['elapsed_s'].to_numpy(dtype=float)
+    dt = np.diff(t)
+    mid = (hr[:-1] + hr[1:]) / 2.0
+    valid = np.isfinite(mid) & np.isfinite(dt) & (dt > 0)
+    if not valid.any():
+        return None, None
+    start, end = t[:-1][valid], t[1:][valid].max()
+    warm = min(start[0] + cfg.progress_skip_s, (start[0] + end) / 2.0)
+    late_from = end - (end - warm) / 4.0
+    mid, dt = mid[valid], dt[valid]
+    settled, late = start >= warm, start >= late_from
+    if not settled.any():
+        return None, None
+    order = np.argsort(mid[settled])
+    passed = np.cumsum(dt[settled][order])
+    middle = np.searchsorted(passed, passed[-1] / 2.0)
+    return (
+        float(mid[settled][order][middle]),
+        float(np.average(mid[late], weights=dt[late])) if late.any() else None,
+    )
 
 
 def _avg_pace(row, distance_m: float | None, duration_s: float | None) -> float | None:
@@ -166,6 +211,7 @@ def run_detail_table(
                     if zone_s
                     else None
                 )
+            row['settled_hr'], row['late_hr'] = settled_heart_rate(stream, cfg)
             rows.append(row)
         except Exception:  # noqa: BLE001
             continue

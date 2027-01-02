@@ -353,6 +353,20 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
             if not 10 <= age <= 100:
                 return _bad('Age must be between 10 and 100.')
 
+        # only when sent: a form without the field must not erase it
+        threshold = current.threshold_hr
+        if 'threshold_hr' in body:
+            raw_threshold = body.get('threshold_hr')
+            threshold = None
+            if raw_threshold not in (None, ''):
+                threshold = paths.normalise_threshold_hr(raw_threshold)
+                if threshold is None:
+                    low, high = paths.THRESHOLD_HR_RANGE
+                    return _bad(
+                        'Threshold heart rate must be a whole number between '
+                        f'{low} and {high}.'
+                    )
+
         sex = str(body.get('sex') or current.sex).upper()
         if sex not in ('M', 'F'):
             return _bad('Sex must be M or F.')
@@ -376,6 +390,7 @@ def _register(app: FastAPI) -> None:  # noqa: C901 - a flat table of routes
                 data_dir=str(resolved),
                 run_days=run_days,
                 long_run_day=long_day,
+                threshold_hr=threshold,
             )
         )
         request.app.state.settings = saved

@@ -23,6 +23,9 @@ BREAKS_NAME = 'breaks.json'
 #: Weekday names as the settings store them, Monday first.
 WEEKDAYS = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
 
+#: What a threshold heart rate can plausibly be, in bpm.
+THRESHOLD_HR_RANGE = (100, 220)
+
 
 def app_dir() -> Path:
     """Return the directory holding settings, sync state and (by default) data.
@@ -76,6 +79,8 @@ class Settings:
         run_days: The weekdays the user chose to run on (``'Tue'`` ...), or
             ``None`` to place the week on the days they habitually run.
         long_run_day: The weekday chosen for the long run, or ``None``.
+        threshold_hr: Tested threshold heart rate in bpm, or ``None`` to
+            estimate the heart-rate zones from max and resting heart rate.
     """
 
     data_dir: str
@@ -84,6 +89,7 @@ class Settings:
     email: str | None = None
     run_days: tuple[str, ...] | None = None
     long_run_day: str | None = None
+    threshold_hr: int | None = None
 
     @property
     def data_path(self) -> Path:
@@ -152,6 +158,15 @@ def normalise_run_days(values) -> tuple[str, ...] | None:
     return tuple(d for d in WEEKDAYS if d in days) or None
 
 
+def normalise_threshold_hr(value) -> int | None:
+    """A threshold heart rate in whole bpm, or ``None`` when implausible."""
+    try:
+        bpm = int(value)
+    except TypeError, ValueError, OverflowError:
+        return None
+    return bpm if THRESHOLD_HR_RANGE[0] <= bpm <= THRESHOLD_HR_RANGE[1] else None
+
+
 def normalise(settings: Settings) -> Settings:
     """Return ``settings`` with out-of-range values brought back in range.
 
@@ -181,6 +196,7 @@ def normalise(settings: Settings) -> Settings:
         email=email,
         run_days=run_days,
         long_run_day=long_day,
+        threshold_hr=normalise_threshold_hr(settings.threshold_hr),
     )
 
 

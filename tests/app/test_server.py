@@ -4,7 +4,7 @@ import datetime as dt
 import time
 from pathlib import Path
 
-from runner_app import paths, security
+from runner_app import paths, security, tasks
 
 from .conftest import TOKEN, Client
 
@@ -658,6 +658,22 @@ def test_settings_reject_what_the_analysis_cannot_use(live):
         reply = live.request('/api/settings', 'POST', payload)
         assert reply.status == 400, payload
         assert expected in reply.json()['error'], payload
+
+
+def test_a_threshold_heart_rate_is_saved_kept_and_cleared(live):
+    def post(**body):
+        return live.request('/api/settings', 'POST', body)
+
+    assert post(age=30, threshold_hr='185').json()['threshold_hr'] == 185
+    assert tasks._config(paths.load_settings()).hr_threshold == 185
+    # a save that does not mention it, and a run-days save, both leave it alone
+    assert post(age=31).json()['threshold_hr'] == 185
+    assert post(run_days=['Tue']).json()['threshold_hr'] == 185
+    assert post(age=31, threshold_hr='').json()['threshold_hr'] is None
+    for bad in ('fast', 40, 300):
+        reply = post(age=31, threshold_hr=bad)
+        assert reply.status == 400
+        assert 'between 100 and 220' in reply.json()['error']
 
 
 def test_a_blank_age_means_no_age_rather_than_an_error(live):

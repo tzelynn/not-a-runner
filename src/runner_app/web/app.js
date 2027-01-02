@@ -123,6 +123,7 @@ function renderSettings(status) {
   const s = status.settings;
   $('set-age').value = s.age === null ? '' : s.age;
   $('set-sex').value = s.sex;
+  $('set-threshold-hr').value = s.threshold_hr === null ? '' : s.threshold_hr;
   $('set-data-dir').value = s.data_dir;
   $('settings-days').textContent = s.run_days
     ? `You run on ${s.run_days.join(', ')}${s.long_run_day ? `, long run on ${s.long_run_day}` : ''}.`
@@ -150,6 +151,7 @@ $('btn-settings-save').addEventListener('click', async () => {
     await api('/api/settings', 'POST', {
       age: $('set-age').value,
       sex: $('set-sex').value,
+      threshold_hr: $('set-threshold-hr').value,
       data_dir: $('set-data-dir').value,
     });
     toast('Saved. The dashboard rebuilds with it.');

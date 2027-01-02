@@ -35,3 +35,37 @@ def test_pace_zones_vvo2max_matches_direct_solve():
     assert min(zones.pace_zones(vdot)["I"]) == pytest.approx(
         expected_fast_bound, abs=1.0
     )
+
+
+def test_pace_zone_fractions_are_of_vo2max_not_of_speed():
+    for name, fraction in (('E', 0.74), ('M', 0.84), ('T', 0.88)):
+        fast = zones.pace_zones(40.0)[name][0]
+        assert zones.vo2_at_velocity(60000.0 / fast) == pytest.approx(fraction * 40.0)
+
+
+def test_threshold_pace_matches_daniels_table():
+    # Daniels' published T pace for VDOT 50 is 4:15/km
+    fast, slow = zones.pace_zones(50.0)['T']
+    assert fast <= 255.0 + 2.0 and slow >= 255.0 - 2.0
+
+
+def test_the_easy_factor_slows_easy_alone_and_never_speeds_it_up():
+    table = zones.pace_zones(40.0)
+    factor = zones.easy_factor(40.0, table['E'][0] * 1.1)
+    assert factor == pytest.approx(1.1)
+    slowed = zones.pace_zones(40.0, factor)
+    assert slowed['E'] == pytest.approx([v * 1.1 for v in table['E']])
+    assert {k: v for k, v in slowed.items() if k != 'E'} == {
+        k: v for k, v in table.items() if k != 'E'
+    }
+    assert zones.easy_factor(40.0, table['E'][0] * 0.9) == 1.0
+    assert zones.easy_factor(40.0, None) == 1.0
+
+
+def test_threshold_zones_are_contiguous_and_end_easy_at_89_percent():
+    z = zones.threshold_hr_zones(190.0, 210.0)
+    assert z['Z2'][1] == pytest.approx(0.89 * 190.0)
+    assert z['Z4'][1] == 190.0 and z['Z5'] == (190.0, 210.0)
+    names = list(z)
+    for low, high in zip(names, names[1:], strict=False):
+        assert z[low][1] == z[high][0]

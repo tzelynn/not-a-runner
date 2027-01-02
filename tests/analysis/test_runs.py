@@ -198,3 +198,26 @@ def test_the_smoothed_pace_is_missing_where_the_pace_is():
     stream = _paced_stream(np.full(60, 360.0)).drop(columns='distance_m')
     trace = runs.run_trace(stream)
     assert trace['pace_smooth'] == [None] * len(trace['t_s'])
+
+
+def test_settled_heart_rate_skips_the_warm_up_and_reads_the_late_climb():
+    t = np.arange(0.0, 3600.0)
+    hr = np.where(t < 600, 120.0, np.where(t < 2850, 150.0, 170.0))
+    settled, late = runs.settled_heart_rate(pd.DataFrame({'elapsed_s': t, 'hr': hr}))
+    assert settled == 150.0
+    assert late == pytest.approx(170.0, abs=0.1)
+
+
+def test_settled_heart_rate_weighs_time_not_samples():
+    # dense samples at 180 for a minute, sparse ones at 150 for half an hour
+    t = np.concatenate([np.arange(600.0, 660.0, 0.1), np.arange(660.0, 2460.0, 60.0)])
+    hr = np.where(t < 660, 180.0, 150.0)
+    frame = pd.DataFrame({'elapsed_s': np.r_[0.0, t], 'hr': np.r_[100.0, hr]})
+    assert runs.settled_heart_rate(frame)[0] == 150.0
+
+
+def test_settled_heart_rate_of_a_short_run_and_of_none():
+    t = np.arange(0.0, 600.0)
+    hr = np.where(t < 300, 120.0, 150.0)
+    assert runs.settled_heart_rate(pd.DataFrame({'elapsed_s': t, 'hr': hr}))[0] == 150
+    assert runs.settled_heart_rate(pd.DataFrame({'elapsed_s': t})) == (None, None)

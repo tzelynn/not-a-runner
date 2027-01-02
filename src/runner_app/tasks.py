@@ -49,15 +49,20 @@ def _config(settings: Settings):
     """Build an `AnalysisConfig` from the user's settings.
 
     Args:
-        settings: The app settings holding age and sex.
+        settings: The app settings holding age, sex and threshold heart rate.
 
     Returns:
-        A config with `age` and `sex` replaced and every science constant
+        A config with those three replaced and every science constant
         left at its published default.
     """
     from running_analysis.config import DEFAULTS
 
-    return replace(DEFAULTS, age=settings.age, sex=settings.sex)
+    return replace(
+        DEFAULTS,
+        age=settings.age,
+        sex=settings.sex,
+        hr_threshold=settings.threshold_hr,
+    )
 
 
 def _stage(log: Callable[[str], None], message: str) -> None:

@@ -532,6 +532,29 @@ def test_today_and_race_give_the_same_paces_for_the_same_week(tmp_path, weeks):
         assert _easy(ahead['sessions']) == _easy(projected['sessions'])
 
 
+def test_an_easy_pace_held_to_heart_rate_is_the_same_on_both_screens(
+    tmp_path, monkeypatch
+):
+    _make_data(tmp_path / 'data')
+    plain, _ = _today_and_race(tmp_path)
+    monkeypatch.setattr(cli.heartpace, 'easy_fast_pace', lambda *a: 600.0)
+    board, race = _today_and_race(tmp_path)
+
+    assert _easy(board['week']['sessions']).startswith('10:00')
+    assert _easy(board['week']['sessions']) != _easy(plain['week']['sessions'])
+    assert _easy(board['week']['sessions']) == _easy(race['weeks'][0]['sessions'])
+
+
+def test_zones_say_where_they_come_from_and_which_go_together(tmp_path):
+    _make_data(tmp_path / 'data')
+    board, _ = _today_and_race(tmp_path, with_race=False)
+    zoned = board['trends']['zones']
+    assert 'Estimated from your max' in zoned['source']
+    matched = {z['zone']: z['hr_target']['zones'] for z in zoned['pace']}
+    assert matched['E'] == 'Z1–Z2' and matched['R'] is None
+    assert all(z['usual_hr']['label'] for z in zoned['pace'])
+
+
 def test_the_paces_do_not_depend_on_having_a_race(tmp_path):
     _make_data(tmp_path / 'data')
     board, race = _today_and_race(tmp_path, with_race=False)
